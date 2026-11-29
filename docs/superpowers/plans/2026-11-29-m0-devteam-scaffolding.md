@@ -19,7 +19,7 @@
 - LLM agents are text-only: agents must never read image/PDF files; E2E asserts on DOM text/a11y only.
 - No secrets in the repo (`secret-scan` gate enforces; Supabase/hosting keys stay outside).
 - Agents work ONLY in the worktree on `devteam/*` branches; the human checkout is never touched.
-- Dashboard serves on **127.0.0.1:7789** (7788 is taken by the Learning Tool dashboard).
+- Dashboard serves on **127.0.0.1:7790** (7788 is taken by the Learning Tool dashboard; 7789 by the Business Team dashboard) [(amended 2026-11-30: was 7789, Business Team collision)].
 - Model config: `dahl/zai-org/GLM-5.3-Flash` default (free tier); token-discipline rules carry over.
 - No Docker on this machine — nothing in M0 may require Docker.
 
@@ -116,10 +116,10 @@
 
 **Interfaces:**
 - Consumes: `devteam/state/state.json` + `workspace/queue.json` (same shapes as Learning Tool).
-- Produces: read-only status page at `http://127.0.0.1:7789`.
+- Produces: read-only status page at `http://127.0.0.1:7790`.
 
-- [ ] **Step 1:** Copy the three dashboard files + `dashboard.cmd`; retitle "Learning Tool" → "Groundwork"; change port 7788 → 7789 everywhere; re-point state/workspace paths to this project's `devteam\`.
-- [ ] **Step 2:** Run `node devteam\dashboard\serve.mjs` in background; fetch `http://127.0.0.1:7789` — expect 200 and HTML mentioning "Groundwork"; run `dom-check.mjs` if the Learning Tool one exists — expected pass. Stop server.
+- [ ] **Step 1:** Copy the three dashboard files + `dashboard.cmd`; retitle "Learning Tool" → "Groundwork"; change port 7788 → 7790 everywhere; re-point state/workspace paths to this project's `devteam\`.
+- [ ] **Step 2:** Run `node devteam\dashboard\serve.mjs` in background; fetch `http://127.0.0.1:7790` — expect 200 and HTML mentioning "Groundwork"; run `dom-check.mjs` if the Learning Tool one exists — expected pass. Stop server.
 - [ ] **Step 3:** Commit.
 
 ### Task 7: Seed workspace + start the team
@@ -133,5 +133,5 @@
 
 - [ ] **Step 1:** Write `queue.json` with F-001: `{ id: "F-001", title: "M1 groundwork: app shell polish + data-layer abstraction + login screen skeleton", kind: "build", milestone: "M1", status: "planned" }` — deliberately small; the gv-planner splits M1 into F-00x from the design doc. Leave F-002+ to the planner.
 - [ ] **Step 2:** Sanity-run the planner once manually: `opencode run --agent gv-planner` against the workspace (the orchestrator does this too; a manual run proves the agent is installed and can read the design doc). Expected: `QUEUE_UPDATED` with M1 features queued; specs written under `workspace/features/`.
-- [ ] **Step 3:** Start the team: launch `devteam\run.cmd` in a background console. Verify within ~2 minutes that `devteam\state\logs\orchestrator.log` shows the orchestrator picked up F-001 (or the planner's first feature) and that the dashboard at 7789 reflects it.
-- [ ] **Step 4:** Do NOT commit state changes (state/ is gitignored). Final commit of anything pending; report to Joseph: what's running, where to look (dashboard 7789, MORNING-REVIEW path), how to stop.
+- [ ] **Step 3:** Start the team: launch `devteam\run.cmd` in a background console. Verify within ~2 minutes that `devteam\state\logs\orchestrator.log` shows the orchestrator picked up F-001 (or the planner's first feature) and that the dashboard at 7790 reflects it.
+- [ ] **Step 4:** Do NOT commit state changes (state/ is gitignored). Final commit of anything pending; report to Joseph: what's running, where to look (dashboard 7790, MORNING-REVIEW path), how to stop.

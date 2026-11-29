@@ -7,6 +7,6 @@ const { app, BrowserWindow } = require("electron");
 
 app.whenReady().then(() => {
   const win = new BrowserWindow({ show: false, width: 1400, height: 900 });
-  win.loadURL(process.env.DASH_URL ?? "http://127.0.0.1:7789");
+  win.loadURL(process.env.DASH_URL ?? "http://127.0.0.1:7790");
 });
 app.on("window-all-closed", () => app.quit());

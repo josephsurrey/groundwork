@@ -299,4 +299,9 @@ enforces).
   text only, no behavior changes. (c) Tester/PM prompt adaptations (oracle
   re-anchoring to design doc §1–§2, RST pointer moved to §9, PM risk checklist
   rewritten to Groundwork values) recorded as diverging from the M0 plan's
-  literal "unchanged except" clause, per Task 2 review.
+  literal "unchanged except" clause, per Task 2 review. (d) Dev-team
+  dashboard port moved 7789 → 7790: 7789 is occupied by the Business Team
+  project's dashboard (a running service on this machine); the pinned port
+  would have collided with it. `devteam\dashboard\serve.mjs` /
+  `dashboard.cmd` / `dom-check.mjs` now default to 7790; the `DASHBOARD_PORT`
+  env override is unchanged.

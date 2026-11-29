@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const DEVTEAM = dirname(dirname(fileURLToPath(import.meta.url)));
-const URL = process.env.DASH_URL ?? "http://127.0.0.1:7789";
+const URL = process.env.DASH_URL ?? "http://127.0.0.1:7790";
 const errors = [];
 let failures = 0;
 const check = (name, ok, detail = "") => {

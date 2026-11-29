@@ -10,9 +10,10 @@
  *   GET /            -> index.html (single page, polls /api/summary)
  *   GET /api/summary -> one JSON blob with everything the UI needs
  *
- * Binds to 127.0.0.1 only (not exposed to the network). Default port 7789.
- * (7788 belongs to the Learning Tool Dev Team's dashboard — both may run at
- * the same time, so the ports must never collide.)
+ * Binds to 127.0.0.1 only (not exposed to the network). Default port 7790.
+ * (7788 is the Learning Tool Dev Team's dashboard; 7789 was amended away —
+ * it collided with the Business Team dashboard. Both may run at the same
+ * time as this one.)
  */
 
 import http from "node:http";
@@ -27,7 +28,7 @@ const cfg = JSON.parse(
   readFileSync(join(rootDir, "config.json"), "utf8").replace(/^\uFEFF/, ""),
 );
 
-const PORT = Number(process.env.DASHBOARD_PORT ?? 7789);
+const PORT = Number(process.env.DASHBOARD_PORT ?? 7790);
 // Bind: 127.0.0.1 only. The dashboard exposes pipeline internals, not secrets,
 // but it is still an internal surface — keep it off the network.
 const HOST = process.env.DASHBOARD_HOST ?? "127.0.0.1";
