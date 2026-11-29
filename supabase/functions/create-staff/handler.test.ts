@@ -13,27 +13,56 @@ function makeDeps(
     listUsers?: CreateStaffUser[];
     createdUser?: CreateStaffUser | null;
     createUserError?: { message: string; status?: number } | null;
+    getUserError?: { message: string } | null;
+    adminKeyMissing?: boolean;
   } = {},
 ) {
-  const createUser = vi.fn((_init: {
-    email: string;
-    password: string;
-    email_confirm?: boolean;
-    user_metadata?: Record<string, unknown>;
-    app_metadata?: Record<string, unknown>;
-  }) =>
-    Promise.resolve({
-      data: { user: options.createdUser ?? null },
-      error: options.createUserError ?? null,
-    }),
+  const createUser = vi.fn(
+    (init: {
+      email: string;
+      password: string;
+      email_confirm?: boolean;
+      user_metadata?: Record<string, unknown>;
+      app_metadata?: Record<string, unknown>;
+    }) => {
+      // Echo the request into the created user when the test supplies no
+      // explicit fixture, mirroring what GoTrue stores.
+      const user: CreateStaffUser = options.createdUser ?? {
+        id: "created-1",
+        email: init.email,
+        app_metadata: init.app_metadata ?? null,
+        user_metadata: init.user_metadata ?? null,
+        banned_until: null,
+      };
+      return Promise.resolve({ data: { user }, error: options.createUserError ?? null });
+    },
+  );
+  const updateUserById = vi.fn(
+    (id: string, attributes: { ban_duration: string }) =>
+      Promise.resolve({
+        data: {
+          user: {
+            id,
+            email: "gardener@groundwork.test",
+            app_metadata: { role: "gardening-team" },
+            // Simulate GoTrue: a ban duration is reflected as banned_until.
+            banned_until:
+              attributes.ban_duration === "none"
+                ? null
+                : "2099-01-01T00:00:00Z",
+          } satisfies CreateStaffUser,
+        },
+        error: null,
+      }),
   );
   const admin: CreateStaffAdminClient = {
     auth: {
       getUser: vi.fn(() =>
-        Promise.resolve({
-          data: { user: options.caller ?? null },
-          error: null,
-        }),
+        Promise.resolve(
+          options.getUserError
+            ? { data: { user: null }, error: options.getUserError }
+            : { data: { user: options.caller ?? null }, error: null },
+        ),
       ),
       admin: {
         listUsers: vi.fn(() =>
@@ -45,19 +74,20 @@ function makeDeps(
           }),
         ),
         createUser,
-        updateUserById: vi.fn(() =>
-          Promise.resolve({ data: { user: null }, error: null }),
-        ),
+        updateUserById,
       },
     },
   };
   const deps: CreateStaffDeps = {
     env: {
-      get: (name) => (name === "STAFF_ADMIN_KEY" ? "test-admin-key" : undefined),
+      get: (name) =>
+        !options.adminKeyMissing && name === "STAFF_ADMIN_KEY"
+          ? "test-admin-key"
+          : undefined,
     },
     createAdminClient: vi.fn(() => admin),
   };
-  return { deps, createUser };
+  return { deps, createUser, updateUserById, createAdminClient: deps.createAdminClient };
 }
 
 function post(body: unknown, token = "caller-jwt"): Request {
@@ -177,5 +207,108 @@ describe("create-staff authorization (F-003 rework, mocked admin client)", () =>
     };
     expect(body.ok).toBe(true);
     expect(body.accounts?.[0]?.role).toBe("gardening-team");
+  });
+
+  it("denies 401 when the request carries no Authorization header and dispatches nothing (gv-tester)", async () => {
+    const { deps, createUser } = makeDeps({
+      caller: callerUser({ role: "property-manager" }),
+    });
+    const request = new Request(
+      "https://example.supabase.co/functions/v1/create-staff",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "list" }),
+      },
+    );
+    const response = await handleCreateStaffRequest(request, deps);
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it("denies 401 when the JWT fails verification and dispatches nothing (gv-tester)", async () => {
+    const { deps, createUser } = makeDeps({
+      getUserError: { message: "invalid JWT" },
+      caller: callerUser({ role: "property-manager" }),
+    });
+    const response = await handleCreateStaffRequest(
+      post({ action: "list" }),
+      deps,
+    );
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it("refuses 500 not-configured when STAFF_ADMIN_KEY is absent, before any dispatch (gv-tester)", async () => {
+    const { deps, createAdminClient, createUser } = makeDeps({
+      adminKeyMissing: true,
+      caller: callerUser({ role: "property-manager" }),
+    });
+    const response = await handleCreateStaffRequest(
+      post({ action: "list" }),
+      deps,
+    );
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+    });
+    expect(createAdminClient).not.toHaveBeenCalled();
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it("set-enabled maps enabled to ban_duration none and disable to the long ban, and reports not-found (gv-tester)", async () => {
+    const target: CreateStaffUser = {
+      id: "target-1",
+      email: "gardener@groundwork.test",
+      app_metadata: { role: "gardening-team" },
+    };
+    const { deps, updateUserById } = makeDeps({
+      caller: callerUser({ role: "property-manager" }),
+      listUsers: [target],
+    });
+    const disabled = await handleCreateStaffRequest(
+      post({ action: "set-enabled", id: "gardener@groundwork.test", enabled: false }),
+      deps,
+    );
+    expect(disabled.status).toBe(200);
+    expect(updateUserById).toHaveBeenCalledWith("target-1", {
+      ban_duration: "876000h",
+    });
+    await expect(disabled.json()).resolves.toMatchObject({
+      ok: true,
+      account: { enabled: false },
+    });
+
+    const enabled = await handleCreateStaffRequest(
+      post({ action: "set-enabled", id: "gardener@groundwork.test", enabled: true }),
+      deps,
+    );
+    expect(enabled.status).toBe(200);
+    expect(updateUserById).toHaveBeenLastCalledWith("target-1", {
+      ban_duration: "none",
+    });
+    await expect(enabled.json()).resolves.toMatchObject({
+      ok: true,
+      account: { enabled: true },
+    });
+
+    const ghost = await handleCreateStaffRequest(
+      post({ action: "set-enabled", id: "ghost@groundwork.test", enabled: false }),
+      deps,
+    );
+    expect(ghost.status).toBe(404);
+    await expect(ghost.json()).resolves.toMatchObject({
+      ok: false,
+      reason: "not-found",
+    });
   });
 });
