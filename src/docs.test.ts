@@ -2,7 +2,9 @@
 // claims, pinned as permanent checks. The verify feature (F-005) confirms
 // these by hand once; these tests keep them true afterwards — if a required
 // amendment entry, guide step, or text-only guarantee is removed, the suite
-// fails instead of the evidence pack silently rotting.
+// fails instead of the evidence pack silently rotting. F-006 (M1 stage
+// checkpoint) updated the AGENTS.md-state and amendment-record pins when the
+// documents deliberately moved on (stage review passed, F-006 entry added).
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -16,18 +18,24 @@ const read = (relativePath: string): string =>
   readFileSync(new URL(relativePath, repoRoot), "utf8");
 
 describe("M1 evidence-pack doc guards (F-005)", () => {
-  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework)", () => {
+  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework; F-006 stage checkpoint)", () => {
     const doc = read("docs/superpowers/specs/2026-11-29-groundwork-design.md");
     const sectionStart = doc.indexOf("## Amendment record");
     expect(sectionStart).toBeGreaterThan(-1);
     const amendments = doc.slice(sectionStart);
     const datedEntries = amendments.match(/^- \*\*2026-11-30\*\*/gm) ?? [];
-    expect(datedEntries.length).toBeGreaterThanOrEqual(2);
+    expect(datedEntries.length).toBeGreaterThanOrEqual(3);
     // (d) of the first 2026-11-30 entry: the F-001 seam decision. Whitespace
     // is tolerant because the doc hard-wraps prose mid-phrase.
     expect(amendments).toMatch(/Data-layer\s+abstraction\s+decision\s+\(F-001/);
     // The second 2026-11-30 entry: F-003's authorization-source rework.
     expect(amendments).toMatch(/app_metadata\.role/);
+    // The third 2026-11-30 entry: the F-006 M1 stage checkpoint — the
+    // router supersession, the deploy-list scoping, and the two accepted
+    // proposals (live-path coverage; selective gates in the dev loop).
+    expect(amendments).toMatch(/F-006,\s+M1\s+stage\s+checkpoint/);
+    expect(amendments).toMatch(/PROP-5-supabase-live-path-coverage/);
+    expect(amendments).toMatch(/PROP-2-selective-gates-in-dev-loop/);
   });
 
   it("m1 manual guide covers steps 1–10, each with an expected result (F-004 AC4)", () => {
@@ -55,10 +63,45 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).toContain("## Phone check");
   });
 
-  it("AGENTS.md current state points at the M1 stage review and the testing guide (F-004 AC5)", () => {
+  it("AGENTS.md current state records the M1 stage-review pass and the M2 queue (F-004 AC5, updated by F-006)", () => {
     const agents = read("AGENTS.md");
-    expect(agents).toMatch(/pending\s+PM\s+stage\s+review/);
+    // Dated M1-stage-review-passed record (2026-11-30, pm-verdict.json).
+    // Whitespace-tolerant: the doc hard-wraps prose mid-phrase.
+    expect(agents).toMatch(/M1\s+stage\s+review\s+PASSED/);
+    expect(agents).toMatch(/2026-11-30/);
+    expect(agents).toMatch(/pm-verdict\.json/);
+    // M2 (Quick capture) is named the next milestone and queued F-007..F-012.
+    expect(agents).toMatch(/M2\s+\(Quick\s+capture\)/);
+    expect(agents).toContain("F-007..F-012");
+    // The testing guide pointer stays (F-004 AC5).
     expect(agents).toContain("docs/testing/m1.md");
+  });
+
+  it("m1 guide step-4 row-count nit is fixed and the live-adapter-path note is present (F-006 AC3)", () => {
+    const guide = read("docs/testing/m1.md");
+    // The misleading unconditional row count is gone: the old step 4 claimed
+    // a fixed three-row table, which is wrong on a re-used browser profile
+    // (F-005 verdict's known first-run-only doc nit).
+    expect(guide).not.toMatch(/three\s+starter\s+accounts/);
+    // Step 4 now distinguishes a first run from a re-used profile and marks
+    // extra rows as expected, not a bug. Split index 4 = step 4 (index 0 is
+    // the preamble before step 1). The re-used-profile concept is pinned in
+    // the guide's own words ("if you have run this guide before on the same
+    // browser profile") — the spec phrases it as "re-used browser profile",
+    // not as required verbatim text.
+    const step4 = guide.split(/\*\*Step \d+ [—–-]/g)[4];
+    expect(step4).toMatch(/first\s+run/);
+    expect(step4).toMatch(
+      /run\s+this\s+guide\s+before\s+on\s+the\s+same\s+browser\s+profile/,
+    );
+    expect(step4).toMatch(/not\s+a\s+bug/);
+    // Live-adapter-path note (F-006 amendment (c) in plain tester language):
+    // the live connection is verified by hand at review time with runtime
+    // credentials, never by the automated checks, never written into the
+    // project.
+    expect(guide).toMatch(/live\s+adapter\s+path/i);
+    expect(guide).toMatch(/never\s+by\s+the\s+automated\s+checks/);
+    expect(guide).toMatch(/never\s+written\s+into\s+the\s+project/);
   });
 });
 
