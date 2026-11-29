@@ -7,14 +7,13 @@
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
 import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+/** Repo root, as a file URL (ends with "/"), derived from this file's location. */
+const repoRoot = new URL("../", import.meta.url);
 
 const read = (relativePath: string): string =>
-  readFileSync(join(repoRoot, relativePath), "utf8");
+  readFileSync(new URL(relativePath, repoRoot), "utf8");
 
 describe("M1 evidence-pack doc guards (F-005)", () => {
   it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework)", () => {
@@ -73,16 +72,15 @@ describe("text-only repo guard (F-005 checklist item 9, static aspect)", () => {
     "devteam", // orchestrator runtime dir; untracked (see .gitignore)
   ]);
 
-  function walk(dir: string): string[] {
+  function walk(dir: URL): string[] {
     const found: string[] = [];
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue; // .git, .superpowers, …
-      const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue;
-        found.push(...walk(full));
+        found.push(...walk(new URL(`${entry.name}/`, dir)));
       } else if (entry.isFile() && BANNED.test(entry.name)) {
-        found.push(full);
+        found.push(new URL(entry.name, dir).href);
       }
       // Symlinks (entry.isSymbolicLink()) are skipped: a linked tree is not a
       // committed file.
