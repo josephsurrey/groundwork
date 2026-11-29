@@ -157,6 +157,39 @@ describe("AccountsScreen (F-003)", () => {
     );
   });
 
+  it("still shows the new row when the post-create refetch fails (gv-tester rework)", async () => {
+    // Regression: create succeeds, the follow-up listAccounts() fails —
+    // the row used to be silently missing until a reload.
+    const accounts = mockAccounts();
+    accounts.createAccount = vi.fn(async () => ({
+      ok: true as const,
+      account: {
+        email: "nora@groundwork.test",
+        displayName: "Nora Newgardener",
+        role: "gardening-team" as const,
+        enabled: true,
+      },
+    }));
+    accounts.listAccounts = vi.fn(async () => ({
+      ok: false as const,
+      reason: "unavailable" as const,
+      message: "The account service is unavailable",
+    }));
+    render(<AccountsScreen session={sessionFor("property-manager")} accounts={accounts} />);
+
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    await waitFor(() => {
+      const row = screen
+        .getAllByTestId("account-row")
+        .find((candidate) =>
+          candidate.textContent?.includes("nora@groundwork.test"),
+        );
+      expect(row).toBeDefined();
+    });
+  });
+
   it("tells other roles they are not authorized without touching the data layer", () => {
     const accounts = mockAccounts();
     render(<AccountsScreen session={sessionFor("gardening-team")} accounts={accounts} />);

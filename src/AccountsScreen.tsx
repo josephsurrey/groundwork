@@ -111,7 +111,19 @@ function AccountsManager({ accounts }: { accounts: GroundworkAccounts }) {
       setPassword("");
       setRole("gardening-team");
       const listed = await accounts.listAccounts();
-      if (listed.ok) setRows(listed.accounts);
+      if (listed.ok) {
+        setRows(listed.accounts);
+      } else {
+        // The create succeeded but the refetch failed: still show the new
+        // account's row so it is not silently invisible.
+        setRows((current) =>
+          current === null
+            ? [result.account]
+            : [...current, result.account].sort((a, b) =>
+                a.email.localeCompare(b.email),
+              ),
+        );
+      }
     } catch {
       setFormError("Could not create the account. Please try again.");
     } finally {

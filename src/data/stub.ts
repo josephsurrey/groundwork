@@ -101,23 +101,36 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
   let memorySession: GroundworkSession | null = null;
 
   /**
+   * Fresh copies of account records. The seed fixtures are module-level
+   * objects: without copying, a disable that mutates a returned record is
+   * reflected as applied even when the storage write fails, and leaks into
+   * every later stub instance in the same JS context (seed-aliasing
+   * regression, gv-tester 2026-11-30).
+   */
+  function copyAccounts(accounts: StubSeedUser[]): StubSeedUser[] {
+    return accounts.map((account) => ({ ...account }));
+  }
+
+  /**
    * Reads the current account list. Persisted storage is authoritative once
    * written; until then (or when storage is unavailable/unreadable) the
    * configured seed users stand in. Re-read on every call so a second stub
-   * instance over the same storage observes created accounts.
+   * instance over the same storage observes created accounts. Every return
+   * is a fresh copy: callers must never hold or mutate the shared seed
+   * fixtures or in-memory state, so a failed write leaves nothing behind.
    */
   function readAccounts(): StubSeedUser[] {
-    if (!storage) return memoryAccounts ?? [...seedUsers];
+    if (!storage) return copyAccounts(memoryAccounts ?? seedUsers);
     let raw: string | null;
     try {
       raw = storage.getItem(STUB_ACCOUNTS_STORAGE_KEY);
     } catch {
-      return [...seedUsers];
+      return copyAccounts(seedUsers);
     }
-    if (raw === null) return [...seedUsers];
+    if (raw === null) return copyAccounts(seedUsers);
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [...seedUsers];
+      if (!Array.isArray(parsed)) return copyAccounts(seedUsers);
       const accounts: StubSeedUser[] = [];
       for (const entry of parsed) {
         if (entry === null || typeof entry !== "object") continue;
@@ -136,9 +149,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
             typeof record.password === "string" ? record.password : "",
         });
       }
-      return accounts.length > 0 ? accounts : [...seedUsers];
+      return accounts.length > 0 ? accounts : copyAccounts(seedUsers);
     } catch {
-      return [...seedUsers];
+      return copyAccounts(seedUsers);
     }
   }
 
