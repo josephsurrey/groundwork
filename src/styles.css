@@ -1,0 +1,79 @@
+/*
+ * Groundwork base styles — utilitarian design language (design doc §11):
+ * plain backgrounds, 1px borders, flat surfaces, square corners; large
+ * text, high contrast, glove/tap friendly targets (44px minimum).
+ */
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-family: system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+main[data-testid="app-shell"] {
+  max-width: 32rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+[data-testid="login-screen"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="login-screen"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="login-screen"] label {
+  display: block;
+  margin: 0.75rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="login-screen"] input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
+
+[data-testid="login-screen"] button {
+  margin-top: 1rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="login-screen"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}
+
+[role="alert"] {
+  margin: 1rem 0 0;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
