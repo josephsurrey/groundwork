@@ -6,13 +6,14 @@ agreement every agent reads first.
 
 ## Current state
 
-M1 (Accounts & setup) build features are implemented and **pending PM stage
-review**: stub/Supabase sign-in (F-002), PM-gated staff account management
-(F-003), and the signed-in shell with phone-usable chrome plus the M1 manual
-testing guide (F-004). Follow `docs/testing/m1.md` for the milestone manual
-test pass. The five dev-team gates (`lint`, `typecheck`, `test`,
-`secret-scan`, `smoke`) pass. Still absent: task capture (M2), offline
-support (M4), deploy enablement (hosting credentials are a human step).
+M1 (Accounts & setup) is complete — **M1 stage review PASSED** (2026-11-30;
+`nextStageOk: true` in `devteam/workspace/features/pm-verdict.json`, on the
+strength of the F-005 verification pass). The M1 manual testing guide lives
+at `docs/testing/m1.md`; follow it for the milestone manual test pass. The
+five dev-team gates (`lint`, `typecheck`, `test`, `secret-scan`, `smoke`)
+pass. Next milestone: **M2 (Quick capture)**, queued as F-007..F-012.
+Still absent: task capture (M2, next), offline support (M4), deploy
+enablement (hosting credentials are a human step).
 
 ## Working agreement
 

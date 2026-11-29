@@ -2,7 +2,9 @@
 // claims, pinned as permanent checks. The verify feature (F-005) confirms
 // these by hand once; these tests keep them true afterwards — if a required
 // amendment entry, guide step, or text-only guarantee is removed, the suite
-// fails instead of the evidence pack silently rotting.
+// fails instead of the evidence pack silently rotting. F-006 (M1 stage
+// checkpoint) updated the AGENTS.md-state and amendment-record pins when the
+// documents deliberately moved on (stage review passed, F-006 entry added).
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -16,18 +18,24 @@ const read = (relativePath: string): string =>
   readFileSync(new URL(relativePath, repoRoot), "utf8");
 
 describe("M1 evidence-pack doc guards (F-005)", () => {
-  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework)", () => {
+  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework; F-006 stage checkpoint)", () => {
     const doc = read("docs/superpowers/specs/2026-11-29-groundwork-design.md");
     const sectionStart = doc.indexOf("## Amendment record");
     expect(sectionStart).toBeGreaterThan(-1);
     const amendments = doc.slice(sectionStart);
     const datedEntries = amendments.match(/^- \*\*2026-11-30\*\*/gm) ?? [];
-    expect(datedEntries.length).toBeGreaterThanOrEqual(2);
+    expect(datedEntries.length).toBeGreaterThanOrEqual(3);
     // (d) of the first 2026-11-30 entry: the F-001 seam decision. Whitespace
     // is tolerant because the doc hard-wraps prose mid-phrase.
     expect(amendments).toMatch(/Data-layer\s+abstraction\s+decision\s+\(F-001/);
     // The second 2026-11-30 entry: F-003's authorization-source rework.
     expect(amendments).toMatch(/app_metadata\.role/);
+    // The third 2026-11-30 entry: the F-006 M1 stage checkpoint — the
+    // router supersession, the deploy-list scoping, and the two accepted
+    // proposals (live-path coverage; selective gates in the dev loop).
+    expect(amendments).toMatch(/F-006,\s+M1\s+stage\s+checkpoint/);
+    expect(amendments).toMatch(/PROP-5-supabase-live-path-coverage/);
+    expect(amendments).toMatch(/PROP-2-selective-gates-in-dev-loop/);
   });
 
   it("m1 manual guide covers steps 1–10, each with an expected result (F-004 AC4)", () => {
@@ -55,9 +63,17 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).toContain("## Phone check");
   });
 
-  it("AGENTS.md current state points at the M1 stage review and the testing guide (F-004 AC5)", () => {
+  it("AGENTS.md current state records the M1 stage-review pass and the M2 queue (F-004 AC5, updated by F-006)", () => {
     const agents = read("AGENTS.md");
-    expect(agents).toMatch(/pending\s+PM\s+stage\s+review/);
+    // Dated M1-stage-review-passed record (2026-11-30, pm-verdict.json).
+    // Whitespace-tolerant: the doc hard-wraps prose mid-phrase.
+    expect(agents).toMatch(/M1\s+stage\s+review\s+PASSED/);
+    expect(agents).toMatch(/2026-11-30/);
+    expect(agents).toMatch(/pm-verdict\.json/);
+    // M2 (Quick capture) is named the next milestone and queued F-007..F-012.
+    expect(agents).toMatch(/M2\s+\(Quick\s+capture\)/);
+    expect(agents).toContain("F-007..F-012");
+    // The testing guide pointer stays (F-004 AC5).
     expect(agents).toContain("docs/testing/m1.md");
   });
 });

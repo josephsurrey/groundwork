@@ -321,3 +321,21 @@ enforces).
   Supabase dashboard. Human setup consequence: the hosted property-manager
   account must be provisioned with `app_metadata.role = 'property-manager'`
   before the Supabase provider goes live.
+- **2026-11-30** — (F-006, M1 stage checkpoint) The M1 PM stage review
+  PASSED (`nextStageOk: true` in `devteam/workspace/features/pm-verdict.json`).
+  Stage-review decisions carried into the standing documents: (a) the
+  minimal router's hash-prefix matching (`'#/' + route` via `startsWith`)
+  is superseded in M2 by an exact-match route table (F-008) — carried over
+  from the F-004 verdict. (b) The deploy-enablement/HTTPS items stay on the
+  deploy list; no scope drift into M2 — hosting credentials remain a human
+  setup step (§8). (c) The Supabase adapter's live network path is verified
+  at verify-features passes and manual passes only, with credentials
+  supplied at runtime — never by routine gates and never committed
+  (accepted from proposal PROP-5-supabase-live-path-coverage; credentials
+  are human-gated). (d) Working-agreement amendment (accepted from proposal
+  PROP-2-selective-gates-in-dev-loop): during build/test iteration, run
+  only the gates the change can affect (default `typecheck` + `test` for
+  src edits; `lint` for config/format-only edits). Before proposing any
+  commit, and at every verify/PM/stage boundary, all five gates (`lint
+  typecheck test secret-scan smoke`) remain mandatory — this de-duplicates
+  the loop only; the "gates before proposals" guarantee is unchanged.
