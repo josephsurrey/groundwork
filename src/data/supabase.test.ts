@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
-  SupabaseAuthClient,
+  SupabaseDataClient,
   SupabaseAuthSession,
+  SupabaseTaskRow,
+  SupabaseTasksInsert,
+  SupabaseTasksSelectQuery,
 } from "./supabase";
 import { createSupabaseData } from "./supabase";
+import { DEFAULT_VILLAGE_KEY } from "./types";
+import type { GroundworkNewTask } from "./types";
 
 const CONFIG = {
   supabaseUrl: "https://example.supabase.co",
@@ -22,6 +27,14 @@ function sbSession(
   };
 }
 
+/** Per-test behavior overrides for the tasks-path mocks. */
+interface MockTaskOptions {
+  upload?: { data: { path: string } | null; error: { message: string } | null };
+  insertError?: { message: string } | null;
+  rows?: SupabaseTaskRow[];
+  selectError?: { message: string } | null;
+}
+
 /** Deterministic mock client (no network) with per-test behavior overrides. */
 function mockClient(
   options: {
@@ -34,6 +47,7 @@ function mockClient(
       error: { message: string; status?: number } | null;
     };
     throwOnSignIn?: unknown;
+    tasks?: MockTaskOptions;
   } = {},
 ) {
   const callbacks: Array<
@@ -47,7 +61,43 @@ function mockClient(
     );
   });
   const signOut = vi.fn(() => Promise.resolve({ error: null }));
-  const client: SupabaseAuthClient = {
+  type UploadFn = (
+    path: string,
+    body: Uint8Array,
+    opts?: { contentType?: string },
+  ) => Promise<{
+    data: { path: string } | null;
+    error: { message: string } | null;
+  }>;
+  type InsertFn = (row: SupabaseTasksInsert) => Promise<{
+    error: { message: string } | null;
+  }>;
+  const upload = vi.fn<UploadFn>(() =>
+    Promise.resolve(
+      options.tasks?.upload ?? {
+        data: { path: "default/task/1-photo.jpg" },
+        error: null,
+      },
+    ),
+  );
+  const insert = vi.fn<InsertFn>(() =>
+    Promise.resolve({ error: options.tasks?.insertError ?? null }),
+  );
+  const selectResult = {
+    data: options.tasks?.rows ?? null,
+    error: options.tasks?.selectError ?? null,
+  };
+  const selectQuery: SupabaseTasksSelectQuery = {
+    eq: vi.fn(() => selectQuery),
+    order: vi.fn(() => selectQuery),
+    limit: vi.fn(() => selectQuery),
+    then: (onFulfilled, onRejected) =>
+      Promise.resolve(selectResult).then(onFulfilled, onRejected),
+  };
+  const select = vi.fn(() => selectQuery);
+  const storageFrom = vi.fn(() => ({ upload }));
+  const from = vi.fn(() => ({ insert, select }));
+  const client: SupabaseDataClient = {
     auth: {
       signInWithPassword,
       signOut,
@@ -61,6 +111,8 @@ function mockClient(
         return { data: { subscription: { unsubscribe } } };
       }),
     },
+    from,
+    storage: { from: storageFrom },
   };
   return {
     client,
@@ -69,6 +121,11 @@ function mockClient(
     signInWithPassword,
     signOut,
     createClient: vi.fn(() => client),
+    upload,
+    insert,
+    from,
+    storageFrom,
+    selectQuery,
   };
 }
 
@@ -603,5 +660,236 @@ describe("supabase session role precedence (F-003 rework, Amendment 2026-11-30)"
     const layer = createSupabaseData(CONFIG, { createClient });
     const session = await layer.auth.getSession();
     expect(session?.user.role).toBe("property-manager");
+  });
+});
+
+function gardenerSession(): SupabaseAuthSession {
+  return {
+    user: {
+      email: "gardener@groundwork.test",
+      user_metadata: { display_name: "Gina Gardener", role: "gardening-team" },
+    },
+  };
+}
+
+const TASK_INPUT = {
+  description: "Trim the hedge by villa 4",
+  location: { source: "gps" as const, lat: 51.4, lon: -0.1 },
+  resident: { unit: "Villa 4", luminRef: "LUM-123" },
+};
+
+function taskRow(overrides: Partial<SupabaseTaskRow> = {}): SupabaseTaskRow {
+  return {
+    id: "11111111-1111-1111-1111-111111111111",
+    village_key: DEFAULT_VILLAGE_KEY,
+    description: "Trim the hedge by villa 4",
+    photo_refs: ["default/11111111-1111-1111-1111-111111111111/1-hedge.jpg"],
+    location_source: "gps",
+    location_lat: 51.4,
+    location_lon: -0.1,
+    location_accuracy_m: 5,
+    location_note: "by the gate",
+    status: "new",
+    resident_unit: "Villa 4",
+    resident_lumin_ref: null,
+    resident_requester_name: null,
+    created_by: "gardener@groundwork.test",
+    created_at: "2026-11-30T09:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("supabase tasks adapter (F-007, mocked client)", () => {
+  const CONFIG = {
+    supabaseUrl: "https://example.supabase.co",
+    supabaseAnonKey: "anon-key",
+  };
+
+  function signedInLayer(taskOptions: MockTaskOptions = {}) {
+    const mock = mockClient({
+      getSession: { data: { session: gardenerSession() }, error: null },
+      tasks: taskOptions,
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    return { layer, mock };
+  }
+
+  it("creates a task: uploads each photo, then inserts a village-scoped row", async () => {
+    const { layer, mock } = signedInLayer();
+    const result = await layer.tasks.createTask({
+      ...TASK_INPUT,
+      photos: [
+        { bytes: new Uint8Array([1, 2, 3]), filename: "hedge.jpg", mime: "image/jpeg" },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(mock.storageFrom).toHaveBeenCalledWith("task-photos");
+    const path = mock.upload.mock.calls[0]?.[0];
+    expect(path).toMatch(/^default\/[\w-]+\/1-hedge\.jpg$/);
+    expect(mock.upload.mock.calls[0]?.[1]).toEqual(new Uint8Array([1, 2, 3]));
+    expect(mock.upload.mock.calls[0]?.[2]).toEqual({ contentType: "image/jpeg" });
+    expect(mock.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        village_key: "default",
+        description: "Trim the hedge by villa 4",
+        photo_refs: [path],
+        location_source: "gps",
+        location_lat: 51.4,
+        location_lon: -0.1,
+        location_accuracy_m: null,
+        location_note: null,
+        status: "new",
+        resident_unit: "Villa 4",
+        resident_lumin_ref: "LUM-123",
+        resident_requester_name: null,
+        created_by: "gardener@groundwork.test",
+      }),
+    );
+    const row = mock.insert.mock.calls[0]?.[0];
+    expect(result.task.photoRefs).toEqual(row?.photo_refs);
+    expect(result.task).toMatchObject({
+      villageKey: "default",
+      description: "Trim the hedge by villa 4",
+      location: { source: "gps", lat: 51.4, lon: -0.1 },
+      status: "new",
+      resident: { unit: "Villa 4", luminRef: "LUM-123" },
+      createdBy: "gardener@groundwork.test",
+    });
+    expect(result.task.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("refuses signed-out callers before any network call", async () => {
+    const mock = mockClient({ getSession: { data: { session: null }, error: null } });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const created = await layer.tasks.createTask(TASK_INPUT);
+    expect(created).toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Sign in to capture tasks",
+    });
+    const listed = await layer.tasks.listRecentTasks(10);
+    expect(listed).toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Sign in to see recent tasks",
+    });
+    expect(mock.upload).not.toHaveBeenCalled();
+    expect(mock.insert).not.toHaveBeenCalled();
+    expect(mock.selectQuery.eq).not.toHaveBeenCalled();
+  });
+
+  it("refuses the same invalid input as the stub, touching no storage or table", async () => {
+    const badInputs: GroundworkNewTask[] = [
+      { description: "   " },
+      { description: "a".repeat(2001) },
+      {
+        description: "x",
+        photos: [
+          { bytes: new Uint8Array([1]), filename: "a.jpg", mime: "image/jpeg" },
+          { bytes: new Uint8Array([1]), filename: "b.jpg", mime: "image/jpeg" },
+          { bytes: new Uint8Array([1]), filename: "c.jpg", mime: "image/jpeg" },
+        ],
+      },
+      {
+        description: "x",
+        photos: [{ bytes: new Uint8Array([1]), filename: "a.gif", mime: "image/gif" }],
+      },
+      {
+        description: "x",
+        location: { source: "manual" as const, note: "n".repeat(501) },
+      },
+      {
+        description: "x",
+        resident: { unit: "u".repeat(201) },
+      },
+    ];
+    for (const badInput of badInputs) {
+      const { layer, mock } = signedInLayer();
+      const result = await layer.tasks.createTask(badInput);
+      expect(result).toMatchObject({ ok: false, reason: "invalid-input" });
+      expect(mock.upload).not.toHaveBeenCalled();
+      expect(mock.insert).not.toHaveBeenCalled();
+    }
+  });
+
+  it("lists village-scoped rows newest-first via the ordered query", async () => {
+    const { layer, mock } = signedInLayer({
+      rows: [taskRow(), taskRow({ id: "22222222-2222-2222-2222-222222222222" })],
+    });
+    const listed = await layer.tasks.listRecentTasks(5);
+    expect(listed.ok).toBe(true);
+    expect(mock.selectQuery.eq).toHaveBeenCalledWith("village_key", "default");
+    expect(mock.selectQuery.order).toHaveBeenCalledWith("created_at", {
+      ascending: false,
+    });
+    expect(mock.selectQuery.limit).toHaveBeenCalledWith(5);
+    if (!listed.ok) return;
+    expect(listed.tasks).toHaveLength(2);
+    expect(listed.tasks[0]).toEqual({
+      id: "11111111-1111-1111-1111-111111111111",
+      villageKey: "default",
+      description: "Trim the hedge by villa 4",
+      photoRefs: ["default/11111111-1111-1111-1111-111111111111/1-hedge.jpg"],
+      location: {
+        source: "gps",
+        lat: 51.4,
+        lon: -0.1,
+        accuracyM: 5,
+        note: "by the gate",
+      },
+      status: "new",
+      resident: { unit: "Villa 4" },
+      createdBy: "gardener@groundwork.test",
+      createdAt: "2026-11-30T09:00:00.000Z",
+    });
+  });
+
+  it("maps a minimal row: null resident/location columns collapse", async () => {
+    const { layer } = signedInLayer({
+      rows: [
+        taskRow({
+          photo_refs: null,
+          location_source: null,
+          location_lat: null,
+          location_lon: null,
+          location_accuracy_m: null,
+          location_note: null,
+          resident_unit: null,
+          created_at: "2026-11-30T09:00:00.000Z",
+        }),
+      ],
+    });
+    const listed = await layer.tasks.listRecentTasks(1);
+    if (!listed.ok) throw new Error("listRecentTasks refused a valid list");
+    expect(listed.tasks[0].photoRefs).toEqual([]);
+    expect(listed.tasks[0].location).toEqual({ source: "none" });
+    expect(listed.tasks[0].resident).toBeUndefined();
+  });
+
+  it("maps a storage-upload failure to unavailable and inserts nothing", async () => {
+    const { layer, mock } = signedInLayer({
+      upload: { data: null, error: { message: "bucket missing" } },
+    });
+    const result = await layer.tasks.createTask({
+      ...TASK_INPUT,
+      photos: [{ bytes: new Uint8Array([1]), filename: "a.jpg", mime: "image/jpeg" }],
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the photo: bucket missing",
+    });
+    expect(mock.insert).not.toHaveBeenCalled();
+  });
+
+  it("maps an insert failure to unavailable", async () => {
+    const { layer } = signedInLayer({ insertError: { message: "rls denied" } });
+    const result = await layer.tasks.createTask(TASK_INPUT);
+    expect(result).toEqual({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the task: rls denied",
+    });
   });
 });

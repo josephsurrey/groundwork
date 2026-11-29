@@ -1,11 +1,14 @@
 import type {
   GroundworkData,
+  GroundworkNewTaskPhoto,
   GroundworkRole,
   GroundworkSession,
   GroundworkSignInResult,
+  GroundworkTask,
   GroundworkUser,
 } from "./types";
-import { GROUNDWORK_ROLES } from "./types";
+import { DEFAULT_VILLAGE_KEY, GROUNDWORK_ROLES } from "./types";
+import { validateNewTask } from "./task-validation";
 
 /**
  * Namespaced localStorage key for the stub's persisted session (F-002 spec:
@@ -76,6 +79,11 @@ export interface StubDataOptions {
   storage?: StubStorage;
   /** Defaults to the documented fixture users (F-002 spec). */
   seedUsers?: StubSeedUser[];
+  /**
+   * ISO timestamps for captured tasks (F-007); defaults to the current
+   * time. Injectable so ordering tests stay deterministic.
+   */
+  now?: () => string;
 }
 
 function defaultStorage(): StubStorage | undefined {
@@ -88,17 +96,26 @@ function defaultStorage(): StubStorage | undefined {
  * namespaced localStorage key, and notifies auth-change listeners on
  * sign-in/sign-out. F-003 adds PM-only account management: created staff
  * accounts persist alongside the seeds (STUB_ACCOUNTS_STORAGE_KEY) and a
- * disabled account cannot sign in. The isolated-data-dir hook
- * (DataProviderConfig.backendUrl) stays unused here by design.
+ * disabled account cannot sign in. F-007 adds task capture/listing: tasks
+ * are in-memory only (they do not survive a reload) and start empty — no
+ * seeds. The isolated-data-dir hook (DataProviderConfig.backendUrl) stays
+ * unused here by design.
  */
 export function createStubData(options: StubDataOptions = {}): GroundworkData {
   const seedUsers = options.seedUsers ?? DEFAULT_SEED_USERS;
   const storage = options.storage ?? defaultStorage();
+  const now = options.now ?? (() => new Date().toISOString());
   const listeners = new Set<(session: GroundworkSession | null) => void>();
   /** In-memory accounts used only when no storage is available. */
   let memoryAccounts: StubSeedUser[] | null = null;
   /** In-memory session used only when no storage is available. */
   let memorySession: GroundworkSession | null = null;
+  /**
+   * In-memory tasks (F-007), newest capture tracked by a per-instance
+   * sequence so same-timestamp creations still order deterministically.
+   */
+  const tasks: Array<{ seq: number; task: GroundworkTask }> = [];
+  let taskSequence = 0;
 
   /**
    * Fresh copies of account records. The seed fixtures are module-level
@@ -185,8 +202,16 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
    * stands in — a disabled account has no valid session either way.
    */
   function currentRole(): GroundworkRole | null {
-    if (storage) return readPersistedSession()?.user.role ?? null;
-    return memorySession?.user.role ?? null;
+    return currentUser()?.role ?? null;
+  }
+
+  /**
+   * The signed-in caller's user, for task attribution (F-007: createdBy is
+   * the session user's email — the same identity key accounts use).
+   */
+  function currentUser(): GroundworkUser | null {
+    if (storage) return readPersistedSession()?.user ?? null;
+    return memorySession?.user ?? null;
   }
 
   const NOT_MANAGER = {
@@ -194,6 +219,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
     reason: "unauthorized",
     message: "Only the property manager can manage staff accounts",
   } as const;
+
+  const signedOut = (message: string) =>
+    ({ ok: false, reason: "unauthorized", message }) as const;
 
   const invalid = (message: string) =>
     ({ ok: false, reason: "invalid-input", message }) as const;
@@ -204,6 +232,34 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
       displayName: seed.displayName,
       role: seed.role,
       enabled: seed.enabled,
+    };
+  }
+
+  /**
+   * Encodes photo bytes as an in-memory data-URL ref (F-007): the stub has
+   * no storage bucket, so refs stay valid for the page's lifetime only.
+   */
+  function photoRef(photo: GroundworkNewTaskPhoto): string {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < photo.bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode(
+        ...photo.bytes.subarray(offset, offset + chunkSize),
+      );
+    }
+    return `data:${photo.mime};base64,${btoa(binary)}`;
+  }
+
+  /**
+   * Fresh copies of task records: callers must never hold or mutate the
+   * shared in-memory state (same rationale as copyAccounts above).
+   */
+  function copyTask(task: GroundworkTask): GroundworkTask {
+    return {
+      ...task,
+      photoRefs: [...task.photoRefs],
+      location: { ...task.location },
+      resident: task.resident === undefined ? undefined : { ...task.resident },
     };
   }
 
@@ -361,6 +417,52 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           return { ok: false, reason: "unavailable", message: "Could not save the account" };
         }
         return { ok: true, account: toPublicUser(account) };
+      },
+    },
+
+    tasks: {
+      async createTask(input) {
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to capture tasks");
+        const validated = validateNewTask(input);
+        if (!validated.ok) {
+          return {
+            ok: false,
+            reason: "invalid-input",
+            message: validated.message,
+          };
+        }
+        taskSequence += 1;
+        const task: GroundworkTask = {
+          id: `task-${String(taskSequence).padStart(4, "0")}`,
+          villageKey: DEFAULT_VILLAGE_KEY,
+          description: validated.value.description,
+          photoRefs: validated.value.photos.map(photoRef),
+          location: validated.value.location,
+          status: "new",
+          resident: validated.value.resident,
+          createdBy: user.email,
+          createdAt: now(),
+        };
+        tasks.push({ seq: taskSequence, task });
+        return { ok: true, task: copyTask(task) };
+      },
+
+      async listRecentTasks(limit) {
+        if (currentUser() === null) return signedOut("Sign in to see recent tasks");
+        const bounded = Number.isFinite(limit)
+          ? Math.max(0, Math.floor(limit))
+          : 0;
+        const recent = tasks
+          .filter((record) => record.task.villageKey === DEFAULT_VILLAGE_KEY)
+          .sort((a, b) =>
+            a.task.createdAt === b.task.createdAt
+              ? b.seq - a.seq
+              : b.task.createdAt.localeCompare(a.task.createdAt),
+          )
+          .slice(0, bounded)
+          .map((record) => copyTask(record.task));
+        return { ok: true, tasks: recent };
       },
     },
   };
