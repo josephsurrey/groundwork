@@ -1,0 +1,290 @@
+# Groundwork — design document
+
+**Date:** 2026-11-29
+**Status:** DRAFT — awaiting Joseph's approval
+**Project:** Task management for the gardening & grounds team at a retirement village
+**Built by:** an autonomous dev team adapted from the Learning Tool Dev Team process
+
+---
+
+## 1. Intent and the why
+
+Requests from residents come through **Lumin** and are relayed by the property
+manager (PM). Today, relayed requests and planned work live in no shared place:
+staff don't always know what to do, requests aren't relayed accurately or at
+all, and there's no record proving work was done.
+
+**Groundwork** is a staff-only web app that becomes the system of record for
+all gardening/grounds work: every request the PM relays from Lumin, every
+recurring round (mowing, beds, irrigation), and every one-off job gets
+captured once — quickly, from a phone, with a photo and a location — and flows
+New → assigned/claimed → done, with before-and-after photo evidence the PM can
+use to close the loop in Lumin.
+
+Residents never touch the app. Lumin stays the resident-facing intake; the PM
+manually enters requests (and closes them out in Lumin when done, citing the
+app's before/after photos).
+
+## 2. Goals
+
+1. **Fast capture.** A staff member can log a task from their phone in under
+   ~30 seconds: photo (auto-attached location), a sentence, a location
+   (zone/villa or GPS pin). Capture must never require a desk.
+2. **Nothing gets lost.** Every task is visible in team queues with owner and
+   status. The PM can see, at a glance, all open resident-originated requests
+   and how old they are.
+3. **Right work, right eyes.** Work is tagged by team (gardening / lawn /
+   irrigation / other) and by specialty. Unassigned tasks are claimable by
+   anyone; the PM can assign directly. Nobody waits on a dispatch step unless
+   the PM chooses to make one.
+4. **Evidence.** Before/after photos, GPS, timestamps, and actor on every
+   transition — enough to answer "was this done, when, and by whom" months
+   later, and to show residents/management.
+5. **Flexible scheduling.** Any job can be put on a repeating schedule with
+   seasonal variation (e.g. mow zone 4 weekly in spring, monthly in winter).
+   The PM owns schedules; team members can *propose* schedules that require PM
+   approval before they take effect.
+6. **Works in the field.** Offline capture with automatic sync when back in
+   coverage; push notifications and email digests so work finds people.
+7. **Full reporting.** Dashboards for the PM and management: overdue counts,
+   work per zone/team, response times on resident requests, printable monthly
+   summary.
+8. **Built to spread.** Joseph intends to scale Groundwork to other villages
+   over time. Phase 1 serves exactly one village, but the data model is
+   village-scoped from the first migration (see §7.15) and photo/storage
+   handling assumes a paid tier is eventually warranted.
+
+## 3. Non-goals (phase 1)
+
+- **No resident-facing screens or logins.** Residents stay in Lumin.
+- **No Lumin integration** (no API/export ingestion). The relay is manual.
+- **No non-gardening work** (maintenance, housekeeping). The data model tags
+  teams generically so other teams can be added later without a rewrite, but
+  phase 1 ships gardening/grounds only.
+- **No native mobile apps.** The PWA must feel right on phones, but no app
+  stores.
+
+## 4. Anti-goals (what would make this a failure even if it "works")
+
+- Capture that takes more taps than texting a colleague — staff will revert to
+  informal channels and the app dies.
+- Any flow that requires residents to use technology.
+- A system where the PM is a mandatory relay point for task assignment (the
+  claim model must let work move without them).
+- Evidence gaps: a task can be marked done with no record of who/when/where.
+
+## 5. Constraints
+
+| Constraint | Decision/consequence |
+|---|---|
+| Cost | Free tiers: Supabase free tier + Vercel or Cloudflare Pages free hosting. If photo storage exceeds ~1 GB, ~$25/mo upgrade (flagged, not chosen). |
+| Privacy | Village data policy **unknown** (open item). Design must support a **minimal-PII mode**: resident unit number + Lumin reference only, resident *name* an optional field that can be disabled. Staff display names are required (assignment/accountability) and assumed acceptable. |
+| Devices | Staff have PCs + personal phones; **mixed iPhone/Android** — push must support both (home-screen install guidance for iPhone, where push requires the installed PWA on iOS 16.4+), and the app must remain fully usable without push. |
+| Coverage | Unknown quality in the field (open item); offline queue + sync is therefore in scope regardless. |
+| Volume | Unknown precisely; assume ~10–30 tasks/day early, photos 1–2 per task, with **client-side compression always** (photos resized/compressed on the phone before upload or offline queueing). Paid storage tier accepted as eventually necessary, especially with multi-village scaling. |
+| Dev-team LLM budget | The dev team runs on the same free/cheap LLM tiers as the Learning Tool Dev Team. Token-discipline rules carry over (no image/PDF *reading* by agents; E2E asserts on DOM/metadata, not pixels). |
+| Machine | Builds run on Joseph's Windows PC. The Learning Tool dev team's autostart/keep-awake setup already exists; this team runs alongside it. |
+
+## 6. Approaches considered
+
+### Platform
+- **Web app (PWA)** — **CHOSEN.** Nothing to install; works on PCs and phones;
+  camera and GPS are available to a web app over HTTPS; the offline queue is
+  a solved problem (service worker + IndexedDB).
+- Local desktop app (Electron, like the Learning Tool) — rejected: usable at
+  one machine only; the whole point is phone capture in the field.
+- Native iOS/Android apps — rejected: store friction, double the build/test
+  surface for a ~20-person team.
+
+### Hosting & data
+- **Supabase (free tier) + free static hosting (Vercel or Cloudflare Pages)** —
+  **CHOSEN.** Postgres + auth + photo storage + realtime in one service;
+  dev/E2E run against a **local Supabase CLI instance** so overnight agent
+  runs are free and never touch live data. Live deployment happens only via
+  the approved-promotion path (§8).
+- Self-hosted on village Wi-Fi — rejected: needs someone to tend it, HTTPS
+  setup for camera/GPS, unreachable from home, and depends on one PC.
+- Joseph creates the Supabase account/project once (~5 min); keys are stored
+  outside the repo and never committed (secret-scan gate enforces).
+
+### App technology
+- **Vite + React + TypeScript, PWA, pnpm** — **CHOSEN.** Best agent-ecosystem
+  support, big component/library ecosystem for maps and charts, service-worker
+  offline story, and it matches the dev team's Playwright E2E machinery.
+- Next.js — rejected: server machinery an offline-first SPA doesn't need.
+- Vanilla JS — rejected: the map editor, offline queue, and dashboards outgrow
+  it quickly.
+
+### Build process
+- **Full autonomous dev team, adapted from the existing Learning Tool Dev Team
+  machinery** — **CHOSEN.** New agents (gv-planner, gv-builder, gv-tester,
+  gv-pm, gv-optimizer), own repo + worktree on `devteam/*` branches, disk-backed
+  orchestrator, feature queue with binding specs, gates
+  (lint / typecheck / test / secret-scan / smoke), Playwright E2E harness, PM
+  verdicts, morning review. Proven machinery; building it fresh would delay
+  any app work by weeks.
+- Inline (me playing all roles in-session) — rejected per Joseph's explicit
+  choice of the full autonomous pipeline.
+
+## 7. Product decisions (all made by Joseph)
+
+1. **Scope:** gardening/grounds only. Lumin stays the resident-facing intake.
+2. **Users:** staff only. Roles: **property manager** (oversees, assigns,
+   schedules, closes the Lumin loop), **gardening team**, **lawn team**. Teams
+   are cross-capable (gardeners mow when needed) — enforced by the claim model,
+   not by permissions.
+3. **Assignment model — hybrid:** every task carries a team tag and optional
+   specialty tags (e.g. irrigation). Tagged tasks appear in that team's queue.
+   Unassigned tasks in any queue are **claimable by anyone**; the PM can
+   **assign** a named person at any time. Claimed/assigned tasks show owner.
+4. **Lifecycle:** New → Assigned/Claimed → Done. (Optionally blocked, if it
+   costs nothing — deferred to the planner.) Every transition records actor +
+   timestamp.
+5. **Photo + GPS:** photo and location captured **at creation** (the problem)
+   and **at completion** (the proof). Completion photo encouraged but not
+   blocking; the *record* of who marked it done is mandatory.
+6. **Locations:** the PM or lead draws **zones and villas** as polygons/pins on
+   a satellite basemap, tracing over an **overlay of the village's existing
+   marked-up map (image/PDF)**. Zones are editable ongoing. Tasks are located
+   by picking a zone/villa, tapping the map, or using device GPS — with the
+   nearest zone **auto-suggested** from GPS.
+7. **Resident data:** requester + unit number + **Lumin reference number**
+   recorded on resident-originated tasks so the PM can filter open requests
+   and reconcile with Lumin. Resident name is optional and can be disabled
+   (minimal-PII mode) pending the village's data policy (open item §10).
+8. **Scheduling:** every job can carry a repeating schedule. Schedules support
+   seasonal variation (pattern per season/period, e.g. weekly in spring,
+   monthly in winter) — exact expression (RRULE + seasonal overrides vs.
+   custom) is a planner decision against this requirement. The PM creates and
+   edits schedules; team members may **propose** schedules, which take effect
+   only after PM approval. Generated tasks are visible ahead of time.
+9. **Offline:** service-worker PWA with an offline outbox — task creation,
+   photos, status changes queue locally and sync when connectivity returns.
+   Conflict rule: last-writer-wins per field is NOT acceptable for status;
+   planner specifies (recommend: append-only event log client→server, server
+   reconciles).
+10. **Notifications — all three layers:** (a) the app's home screen is a
+    check-in surface ("my tasks" + team queues); (b) **web push** for
+    assignment/claim-worthy new tasks (VAPID, free); (c) **email digests**
+    (daily summary to the PM: open/overdue counts). Digests/push may be tuned
+    per-user in settings.
+11. **Reporting:** full dashboard — overdue counts, work per zone and per
+    team over time, response times on resident-originated requests, and a
+    **printable monthly summary** for management.
+12. **Logins:** app-managed accounts (PM creates staff logins; email +
+    password via Supabase Auth — all staff confirmed to have reachable email,
+    which also carries password resets and digests). No Google sign-in.
+    Designed for ~5–20 accounts per village.
+13. **Deployment:** **auto-deploy on PM-agent approval.** When the dev team's
+    PM approves a feature and the orchestrator's re-verified merge lands, the
+    pipeline deploys the new build to the live URL (Vercel/Cloudflare deploy
+    from `devteam/main`). Joseph reviews async each morning; any deployment
+    is a single revert away (previous build is one click back).
+    *(Note: this extends the Learning Tool rule "human promotes"; Joseph chose
+    the riskier-but-hands-off option explicitly.)*
+    **Migration policy (builder-check resolution, my call):** database schema
+    migrations ship *inside* the gated deploy (Supabase CLI, linked to the
+    hosted project via a token held outside the repo). Agents never touch the
+    hosted project by hand — the deploy pipeline is the only path to it.
+    Migrations are additive-first; a failed migration **halts** the deploy
+    rather than half-applying, and the previous build keeps running against
+    the previous-compatible schema.
+14. **Name:** **Groundwork** (working title; changeable later without
+    re-planning).
+15. **Multi-village:** the schema is village-scoped from the first migration
+    (every row carries a village/tenant key; accounts, zones, tasks, photos
+    live under it). Phase 1 ships one village with no tenant-switching UI —
+    the multi-tenant machinery (billing, per-village onboarding, subdomains)
+    is deliberately deferred.
+16. **Backups:** a **weekly automated export** of the full database and photo
+    store to Joseph's PC and/or a cloud folder he chooses (scheduled job, not
+    dependent on memory). Required because free-tier hosting keeps no
+    automatic backups and this app is the system of record.
+17. **Corrections:** **correct-forward, never delete.** Nothing is
+    hard-deleted; mistakes are fixed by follow-up events (wrong zone corrected,
+    bad photo replaced) that keep the prior history visible. Resident names
+    can be retroactively blanked (field-level redaction) if the village data
+    policy ever requires it. This is a hard constraint on the event-log design.
+
+## 8. Build order — strict bottom-up (Joseph's choice)
+
+| Milestone | Ships | Notes |
+|---|---|---|
+| **M0 — Dev team scaffolding** | Repo, gv-* agents, orchestrator (adapted), gates, worktree, E2E harness driving the PWA, **local Supabase CLI** for dev/test, deploy pipeline wired (no app yet) | Nothing user-visible; this is the machinery |
+| **M1 — Accounts & setup** | App-managed logins, staff accounts, PM role, empty shell app on HTTPS with phone-usable chrome | First thing usable at all |
+| **M2 — Quick capture** | Phone capture flow: task + photo + GPS/free-pin + text; resident-request fields (unit, Lumin ref) optional at capture | The daily pain point |
+| **M3 — Task board** | Queues by team/specialty, claim & assign, New→assigned→done, history/evidence record | Work becomes visible and movable |
+| **M4 — Offline sync** | Service worker + outbox; field capture works without coverage | Capture was already phone-first; this hardens it |
+| **M5 — Map & zones** | Satellite basemap, image/PDF overlay tracing, zone/villa drawing (editable), task→zone assignment, GPS auto-suggest | Heaviest UI; after the core loop works |
+| **M6 — Scheduling** | Flexible seasonal recurring schedules, PM approval flow for member proposals, generated tasks visible ahead | |
+| **M7 — Notifications** | Web push + email digests + per-user settings | |
+| **M8 — Reporting** | Dashboard, response-time metrics, printable monthly summary | |
+
+Each milestone ends with a PM stage-review, a manual testing guide
+(`docs/testing/<milestone>.md`), and a dated amendment record for any open
+product decisions — same discipline as the Learning Tool Dev Team.
+
+**Human setup steps (milestone entry criteria — the team never stalls waiting
+on these):** Joseph creates the **Supabase account/project** and the
+**hosting account (Vercel or Cloudflare)** before M0 completes; the
+**email-sending provider account** (e.g. Resend, with a verified sending
+domain) before M7 starts; the **map overlay file** before M5 starts. All
+credentials live outside the repo and are never committed (secret-scan gate
+enforces).
+
+## 9. Dev team design (adapted from Learning Tool Dev Team)
+
+- **Repo:** this project directory becomes the app repo (git init; currently
+  not a repo). Dev-team workspace (`queue.json`, specs, reports), orchestrator
+  scripts, agents, and E2E harness live in a `devteam/` area mirroring the
+  Learning Tool layout. All agent work in a **worktree** on `devteam/main`;
+  the human's checkout is never touched.
+- **Machinery source (builder-check resolution):** the Learning Tool Dev Team
+  lives at `C:\Users\Joseph\Documents\Projects\learning tool dev team` in a
+  separate, config-driven repo (orchestrator `scripts/run.mjs`, agent
+  templates in `scripts/lib/prompts.mjs`, Playwright harness in `e2e/`) —
+  designed to be parameterized by paths, gates, and agent names, so it can be
+  copied and adapted here without touching the Learning Tool project.
+- **Agents:** gv-planner (queue + binding specs), gv-builder (feature branches
+  + gates + build report), gv-tester (adversarial: checks + bounded RST-style
+  exploratory probe with SFDIPOT/FEW HICCUPPS + honest coverage reporting),
+  gv-pm (APPROVE/REJECT/ESCALATE + stage gates), gv-optimizer (periodic,
+  evidence-backed proposals). Token-discipline and no-image-reading rules
+  carry over **unchanged** — E2E asserts on DOM text/a11y and uploaded-file
+  metadata, never pixels; screenshots remain human-only artifacts on disk.
+- **Gates:** `pnpm lint | typecheck | test | secret-scan | smoke` (adapted from
+  the Learning Tool set), plus the Playwright E2E suite against the local
+  Supabase + built PWA.
+- **Merge & deploy:** orchestrator re-runs every gate itself, merges
+  `--no-ff` to `devteam/main` on PM APPROVE, then triggers deployment to the
+  live URL. Deployment credentials live outside the repo.
+- **Rhythm:** unattended runs (run.cmd / once.cmd / dashboard, as today);
+  Joseph reads the morning review, accepts or HALT-resumes. Supabase account
+  creation and any hosted-project migration are **human setup steps** (the
+  dev team never touches the hosted project directly; schema migrations ship
+  through deploy tooling).
+
+## 10. Open items ( blockers to resolve, not decisions made )
+
+1. **Village data policy** — Joseph will ask. Until then, minimal-PII mode is
+   the shipped default: unit number + Lumin ref, resident name optional/off.
+   Names are retroactively redactable if the policy later forbids them (§7.17).
+2. **The village's existing map file** — Joseph will supply the image/PDF for
+   overlay tracing (needed before M5 starts, not before).
+3. **Field mobile coverage** — Joseph will note where coverage is bad; M4's
+   sync design gets tuned to it.
+4. **Exact hosting choice (Vercel vs Cloudflare Pages)** — planner's call at
+   M0, based on deploy-from-CLI support; both fit the free-tier constraint.
+5. **Scale-out timing** — which villages, and when, is deliberately unknown;
+   the only commitment is the village-scoped schema (§7.15).
+
+## 11. Left to the planner/builder (not decided here)
+
+- Database schema (village-scoped per §7.15), event-log shape for offline
+  sync and correct-forward corrections (§7.17), exact schedule expression
+  (RRULE + seasonal overrides recommended).
+- Visual design language (must be large-text, high-contrast, glove/tap
+  friendly for outdoor use; utilitarian house style is a reasonable default).
+- Component/library choices for maps (e.g. Leaflet + satellite tiles) and
+  charts, within the tech constraints in §6.
+- The backlog detail of every milestone (the gv-planner's job, from §8).

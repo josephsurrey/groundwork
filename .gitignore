@@ -1,0 +1,7 @@
+node_modules/
+dist/
+devteam/state/
+devteam/worktree/
+*.local
+.superpowers/
+opencode.jsonc
