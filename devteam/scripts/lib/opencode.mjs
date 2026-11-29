@@ -179,7 +179,7 @@ export function runAgentTurn(options) {
       cwd: config.tree,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, LT_DEVTEAM_HEADLESS: "1" },
+      env: { ...process.env, GV_DEVTEAM_HEADLESS: "1" },
     });
     activeChildren.add(child);
 

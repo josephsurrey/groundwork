@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 /**
- * Learning Tool Dev Team — orchestrator.
+ * Groundwork dev team — orchestrator.
+ *
+ * Adapted from the Learning Tool Dev Team orchestrator
+ * (C:\Users\Joseph\Documents\Projects\learning tool dev team); amendment of
+ * 2026-11-30: Learning-Tool-specific references replaced with Groundwork
+ * equivalents (design doc: docs/superpowers/specs/2026-11-29-groundwork-design.md).
  *
  * Drives a serialized build→test→review pipeline of OpenCode agents:
  *
@@ -609,7 +614,7 @@ async function ensureSpec(feature) {
     // Verification specs are mechanical — the orchestrator writes them.
     writeFileSync(
       specPath,
-      `# ${feature.id}: ${feature.title}\n\nIndependently verify milestone ${feature.milestone} against AGENTS.md and docs/phase-3-build-plan.md.\n\n## Acceptance criteria\n\n1. All gates pass in the worktree: lint, typecheck, unit tests, secret-scan, smoke (record exact counts).\n2. Every exit criterion of the milestone listed in docs/phase-3-build-plan.md is re-verified with evidence (not taken from the status paragraph).\n3. E2E harness scenarios relevant to this milestone pass; extend the harness with at least one scenario covering this milestone's UI.\n4. The milestone's manual testing guide (docs/testing/<milestone>.md) exists and matches reality; update it where it drifted.\n5. Findings reported honestly: blockers, majors, minors, notes — with reproduction evidence.\n\n## Out of scope\n\nNo new features; fixes only where a verification finding is small and safe (follow-up commits on the feature branch).`,
+      `# ${feature.id}: ${feature.title}\n\nIndependently verify milestone ${feature.milestone} against AGENTS.md (Current state) and the design doc docs/superpowers/specs/2026-11-29-groundwork-design.md (its §8 table is the milestone/build plan).\n\n## Acceptance criteria\n\n1. All gates pass in the worktree: lint, typecheck, unit tests, secret-scan, smoke (record exact counts).\n2. Every exit criterion of the milestone listed in the design doc's §8 milestone table is re-verified with evidence (not taken from the status records).\n3. E2E harness scenarios relevant to this milestone pass; extend the harness with at least one scenario covering this milestone's UI.\n4. The milestone's manual testing guide (docs/testing/<milestone>.md) exists and matches reality; update it where it drifted.\n5. Findings reported honestly: blockers, majors, minors, notes — with reproduction evidence.\n\n## Out of scope\n\nNo new features; fixes only where a verification finding is small and safe (follow-up commits on the feature branch).`,
       "utf8",
     );
     return true;
@@ -692,12 +697,14 @@ async function plannerPass(state) {
 }
 
 /**
- * Learner directive 2026-11-08: NOTHING may block the pipeline waiting for
- * the learner's review. When a feature exhausts its rework budget, the old
+ * Standing policy (design doc §8: the team never stalls waiting on human
+ * setup steps; §7.13: Joseph reviews async each morning): NOTHING may block
+ * the pipeline waiting for Joseph's review. When a feature exhausts its
+ * rework budget, the old
  * behavior halted the whole pipeline for a human — instead the feature is
  * skipped (status "rejected" with a full incident note) and the pipeline
  * moves on; the planner can re-plan the milestone's remaining work later,
- * and the learner reviews the note ASYNC. Genuine hard stops (dead API key,
+ * and Joseph reviews the note ASYNC. Genuine hard stops (dead API key,
  * spend outside free tiers, user-data destruction, security, legal) still
  * halt — those cannot be delegated.
  */
@@ -708,7 +715,7 @@ function exhaustRework(feature, detail) {
   writeReviewNote(
     "rework-exhausted",
     `${feature.id} skipped — rework budget exhausted (pipeline continues)`,
-    `${detail}\n\nAction: the feature is marked rejected and the pipeline moves on to the next feature — nothing waits for the learner (directive 2026-11-08). The planner may re-plan this work under a new feature id if the milestone requires it; the learner reviews this note ASYNC.`,
+    `${detail}\n\nAction: the feature is marked rejected and the pipeline moves on to the next feature — nothing waits for Joseph (standing policy, design doc §8/§7.13). The planner may re-plan this work under a new feature id if the milestone requires it; Joseph reviews this note ASYNC.`,
   );
   log(`  ${feature.id}: rework budget exhausted — SKIPPED (rejected; note written; pipeline continues)`);
   return true;
@@ -948,7 +955,7 @@ async function runFeature(state, feature) {
       await halt(`Merge failed for ${feature.id}: ${merge.error}`, "merge-failed");
       return false;
     }
-    // GitHub backup after every merge (learner directive 2026-11-09) — the
+    // Post-merge backup push (carried over from the source machinery) — the
     // work only reaching GitHub when the human remembers to promote it was
     // why origin sat 5 days stale. Best-effort; never blocks the pipeline.
     if (!merge.alreadyMerged && config.pushRemote !== false) {
@@ -988,7 +995,7 @@ async function runE2eSuite() {
     timeout: 3_600_000,
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, LT_E2E_TREE: config.tree, LT_E2E_STATE: config.state },
+    env: { ...process.env, GV_E2E_TREE: config.tree, GV_E2E_STATE: config.state },
   });
   const reportPath = join(config.state, "e2e-latest.json");
   const report = readJsonIfExists(reportPath, null);

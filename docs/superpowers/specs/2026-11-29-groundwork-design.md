@@ -288,3 +288,15 @@ enforces).
 - Component/library choices for maps (e.g. Leaflet + satellite tiles) and
   charts, within the tech constraints in §6.
 - The backlog detail of every milestone (the gv-planner's job, from §8).
+
+## Amendment record
+
+- **2026-11-30** — (a) Docker-free substitution for local Supabase CLI (see
+  M0 plan Amendment 2026-11-29). (b) run.mjs LT-reference cleanup sanctioned
+  after Task 2 review: the copied orchestrator's Learning-Tool-specific
+  references (verify-spec build-plan path, header provenance, "learner"
+  wording, LT_-prefixed env vars) replaced with Groundwork equivalents —
+  text only, no behavior changes. (c) Tester/PM prompt adaptations (oracle
+  re-anchoring to design doc §1–§2, RST pointer moved to §9, PM risk checklist
+  rewritten to Groundwork values) recorded as diverging from the M0 plan's
+  literal "unchanged except" clause, per Task 2 review.

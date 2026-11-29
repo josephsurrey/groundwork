@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 export const DEVTEAM = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
 export function loadConfig(overrides = {}) {
-  const configPath = process.env.LT_DEVTEAM_CONFIG ?? join(DEVTEAM, "config.json");
+  const configPath = process.env.GV_DEVTEAM_CONFIG ?? join(DEVTEAM, "config.json");
   const base = JSON.parse(readFileSync(configPath, "utf8"));
   const merged = { ...base, ...overrides };
   merged.devteam = overrides.devteam ?? base.devteam ?? DEVTEAM;
