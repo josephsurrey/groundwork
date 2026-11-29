@@ -1,0 +1,1385 @@
+#!/usr/bin/env node
+/**
+ * Learning Tool Dev Team — orchestrator.
+ *
+ * Drives a serialized build→test→review pipeline of OpenCode agents:
+ *
+ *   planner ──▶ builder ──▶ tester ──▶ PM ──▶ APPROVE ⇒ orchestrator re-verifies
+ *      ▲           ▲          │  │      │            gates, then merges (no-ff)
+ *      │           └── FAIL ──┘  │      └─ ESCALATE ⇒ halted (human needed)
+ *      └── REJECT/respec ◀───────┘
+ *
+ * Resilience contract:
+ *  - All state is on disk (state/state.json, workspace/queue.json, per-feature
+ *    dirs). A PC restart loses nothing: --loop reconciles and continues.
+ *  - Agent sessions are resumable by session id (opencode run --session), so
+ *    rate limits and timeouts resume mid-task instead of restarting.
+ *  - Rate limits trigger exponential backoff with jitter (free-tier friendly);
+ *    auth/context errors halt for a human.
+ *  - Single-instance lockfile; stale locks from killed processes are broken.
+ *
+ * Usage:
+ *   node scripts/run.mjs --once     run until one feature reaches a terminal state
+ *   node scripts/run.mjs --loop     run forever (unattended operation)
+ *   node scripts/run.mjs --status   print state + queue, exit
+ *   node scripts/run.mjs --resume   clear a halt and continue
+ *   node scripts/run.mjs --approve <featureId>
+ *                                   record the HUMAN's approval of an escalated
+ *                                   feature (writes human-approval.json) and
+ *                                   resume — the PM verdict is then applied and
+ *                                   the orchestrator re-verifies gates + E2E
+ *                                   itself before merging
+ *   node scripts/run.mjs --reject <featureId> "what must change"
+ *                                   record the HUMAN's rejection (writes
+ *                                   human-rejection.json) and resume — the
+ *                                   feature returns to building with the
+ *                                   rejection as the rework brief
+ *   node scripts/run.mjs --reset    archive workspace+state and start clean (DANGEROUS)
+ */
+import {
+  loadConfig,
+  ensureDirs,
+  logLine,
+  acquireLock,
+  releaseLock,
+  heartbeat,
+  writeJsonAtomic,
+  readJsonIfExists,
+} from "./lib/config.mjs";
+import { runAgentTurn, backoffMs, killAllChildren, sessionTokens } from "./lib/opencode.mjs";
+import { ensureKeepAwake, stopKeepAwake } from "./lib/keepawake.mjs";
+import { runGates, gatesSummary, allGatesOk } from "./lib/gates.mjs";
+import { ensureWorktree, mergeApprovedFeature, pushOriginMain } from "./lib/worktree.mjs";
+import {
+  plannerPrompt,
+  plannerQueueNudgePrompt,
+  plannerRecoveryPrompt,
+  builderPrompt,
+  builderReworkPrompt,
+  testerPrompt,
+  testerRerunPrompt,
+  pmPrompt,
+  nudgeVerdict,
+  continuationPrompt,
+  optimizerPrompt,
+} from "./lib/prompts.mjs";
+import { existsSync, mkdirSync, cpSync, rmSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+
+const args = process.argv.slice(2);
+let MODE = args.includes("--loop") ? "loop" : args.includes("--status") ? "status" : args.includes("--resume") ? "resume" : args.includes("--reset") ? "reset" : "once";
+const approveIdx = args.indexOf("--approve");
+const APPROVE_ID = approveIdx >= 0 ? args[approveIdx + 1] : null;
+const rejectIdx = args.indexOf("--reject");
+const REJECT_ID = rejectIdx >= 0 ? args[rejectIdx + 1] : null;
+const REJECT_REASON = rejectIdx >= 0 ? args.slice(rejectIdx + 2).join(" ").trim() : null;
+
+const config = loadConfig();
+ensureDirs(config);
+let lastProgressAt = Date.now();
+const log = (m) => {
+  lastProgressAt = Date.now();
+  logLine(config, `[run] ${m}`);
+};
+
+// Process watchdog (belt and braces, added 2026-11-06): if this process ever
+// freezes — an await that never resolves, a hung child, anything — the
+// orchestrator used to sit silently for hours with a stale heartbeat (seen
+// live: 10 h frozen mid-turn). Any turn/step logs at least every ~45 min, so
+// two hours of total log silence means a freeze: exit nonzero and let the
+// run.cmd watchdog restart us within 60 s.
+const WATCHDOG_SILENCE_MS = 2 * 60 * 60_000;
+setInterval(() => {
+  // A live agent turn refreshes heartbeat.json every poller tick (the live()
+  // callback in turn()), so a fresh heartbeat counts as activity — otherwise
+  // a legitimate 2 h tester turn (zero log lines while it works) would be
+  // force-exited exactly when raising the turn cap to 2 h (2026-11-09).
+  // A frozen process (PC standby, hung child) stops refreshing BOTH, so the
+  // freeze is still caught when heartbeat AND log are both stale.
+  let hbAgeMs = Infinity;
+  try {
+    const hb = readJsonIfExists(join(config.state, "heartbeat.json"));
+    if (hb?.at) hbAgeMs = Date.now() - Date.parse(hb.at);
+  } catch {
+    /* stale is the safe reading */
+  }
+  if (Date.now() - lastProgressAt > WATCHDOG_SILENCE_MS && hbAgeMs > WATCHDOG_SILENCE_MS) {
+    const silentMin = Math.round((Date.now() - lastProgressAt) / 60_000);
+    logLine(config, `[run] WATCHDOG: no pipeline activity for ${silentMin} min — force-exiting; run.cmd will restart the pipeline.`);
+    try {
+      // Total silence of this length is almost always PC sleep (all timers
+      // freeze during standby; everything fires at once on wake — seen live
+      // 2026-11-07: 326 min of sleep, recovery the moment the human woke the
+      // machine). Write the note so the dashboard/review queue shows why.
+      writeReviewNote(
+        "watchdog",
+        `Pipeline silent ${silentMin} min — watchdog restarted it`,
+        `Reason: no orchestrator activity for ${silentMin} min (watchdog limit: 120 min).\n\nMost likely cause: the PC entered standby (timers freeze during sleep; the watchdog fires on wake). Since 2026-11-07 the orchestrator runs a keep-awake helper, so this should no longer happen while the pipeline runs — if it does, the helper must have died; check state/keep-awake.json.\n\nAction: none — the pipeline self-recovered by restart. The in-flight feature resumes from its preserved agent session.`,
+      );
+    } catch {
+      /* note is best effort — the restart matters more */
+    }
+    killAllChildren();
+    process.exit(1);
+  }
+}, 5 * 60_000).unref();
+
+// ---------------------------------------------------------------- state
+
+const statePath = join(config.state, "state.json");
+
+function loadState() {
+  return (
+    readJsonIfExists(statePath, null) ?? {
+      halted: null,
+      cyclesDone: 0,
+      featuresDone: 0,
+      featuresSinceOptimizer: 0,
+      startedAt: new Date().toISOString(),
+    }
+  );
+}
+
+const saveState = (s) => writeJsonAtomic(statePath, s);
+
+/**
+ * Save a possibly-stale in-memory state object WITHOUT clobbering volatile
+ * fields that other paths wrote to disk while this object was in memory —
+ * halt() (halted), the park ladder (failStreak/parkUntil), and
+ * recordTurnTokens/grantAccount (grant, tokSeen, tokenLog,
+ * tokensSinceOptimizer) all load-save fresh mid-turn. A whole-file saveback
+ * of a cycle-start copy reverts them (wipe class seen live: halted,
+ * 2026-11-06; grant epoch stayed null through many turns, 2026-11-14).
+ * `skip` lists fields THIS call site sets deliberately immediately before
+ * saving — those must keep the in-memory value.
+ */
+function saveStateMerged(s, skip = []) {
+  try {
+    const disk = loadState();
+    for (const f of [
+      "halted",
+      "failStreak",
+      "parkUntil",
+      "plannerBlockedUntil",
+      "grant",
+      "tokSeen",
+      "tokenLog",
+      "tokensSinceOptimizer",
+      "plannerSession",
+    ]) {
+      if (skip.includes(f) || !(f in disk)) continue;
+      s[f] = disk[f];
+    }
+  } catch {
+    /* merge is best-effort; a plain save beats a crash */
+  }
+  saveState(s);
+}
+
+const queuePath = join(config.workspace, "queue.json");
+
+function loadQueue() {
+  return readJsonIfExists(queuePath, { updatedAt: null, features: [] });
+}
+
+function saveQueue(q) {
+  // MERGE with disk before writing — never saveback a stale copy. Agent turns
+  // (the planner) write queue.json themselves DURING a turn while this process
+  // holds an older in-memory copy; a whole-file saveback then reverts their
+  // write (seen live 2026-11-08/09: the planner's F-009..F-017 queue was
+  // reverted 5× by this process's own session-recording saveback, seconds
+  // after each write, costing a full night of M5 planning — streak 12).
+  // Rules: disk features absent from memory are PRESERVED (a planner turn's
+  // newly queued features survive); for shared ids the in-memory update wins
+  // (status/reworks transitions); disk-only top-level fields (plannerNote)
+  // ride along; disk order is preserved, new features append at the end.
+  let disk = null;
+  try {
+    disk = readJsonIfExists(queuePath, null);
+  } catch {
+    disk = null; // unreadable disk copy — write the in-memory state
+  }
+  const memById = new Map((q.features ?? []).map((f) => [f.id, f]));
+  const merged = [];
+  const seen = new Set();
+  for (const f of disk?.features ?? []) {
+    seen.add(f.id);
+    merged.push(memById.get(f.id) ?? f);
+  }
+  for (const f of q.features ?? []) {
+    if (!seen.has(f.id)) merged.push(f);
+  }
+  q.features = merged;
+  if (disk) {
+    for (const [k, v] of Object.entries(disk)) {
+      if (k !== "features" && k !== "updatedAt" && !(k in q)) q[k] = v;
+    }
+  }
+  q.updatedAt = new Date().toISOString();
+  writeJsonAtomic(queuePath, q);
+}
+
+const featureDir = (feature) => join(config.workspace, "features", feature.id);
+const readFileIfExists = (p) => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+// ---------------------------------------------------------------- incident notes
+
+/**
+ * Write (or append to today's) incident note under workspace\review-notes\.
+ * These notes exist so the human and the PM can review what went wrong and
+ * what the system did about it — without anyone having to intervene. The PM
+ * reads the latest note before each review; the dashboard surfaces them.
+ */
+function writeReviewNote(kind, title, body) {
+  try {
+    const dir = join(config.workspace, "review-notes");
+    mkdirSync(dir, { recursive: true });
+    const day = new Date().toISOString().slice(0, 10);
+    const file = join(dir, `${day}-${kind}.md`);
+    const stamp = new Date().toISOString();
+    const entry = `## ${stamp} — ${title}\n\n${body}\n\n`;
+    if (existsSync(file)) {
+      writeFileSync(file, readFileIfExists(file) + "\n" + entry, "utf8");
+    } else {
+      writeFileSync(file, `# Incident notes: ${kind} (started ${day})\n\n${entry}`, "utf8");
+    }
+    log(`  review note written: ${file}`);
+    return file;
+  } catch (err) {
+    log(`  failed to write review note: ${err?.message ?? err}`);
+    return null;
+  }
+}
+
+/** Last incident note of a kind, or null. Feeds recovery prompts. */
+function latestReviewNote(kind) {
+  try {
+    const dir = join(config.workspace, "review-notes");
+    const files = readdirSync(dir).filter((f) => f.endsWith(`-${kind}.md`)).sort();
+    const file = files.at(-1);
+    return file ? readFileIfExists(join(dir, file)) : null;
+  } catch {
+    return null;
+  }
+}
+
+
+/** Regenerate MORNING-REVIEW.md in the devteam root after every milestone of progress. */
+function writeMorningReview(state, extraNote) {
+  const q = loadQueue();
+  const lines = [];
+  lines.push(`# MORNING REVIEW — generated ${new Date().toISOString()}`);
+  lines.push("");
+  if (extraNote) lines.push(`> ${extraNote}`, "");
+  lines.push(`## Pipeline status: ${state.halted ? `HALTED — ${state.halted.kind}` : "running"}`);
+  if (state.halted) {
+    lines.push(`- Reason: ${state.halted.reason}`);
+    lines.push(`- Halted at: ${state.halted.at}`);
+    lines.push(`- Resume after reviewing: \`node scripts\\run.mjs --resume\``);
+  }
+  lines.push(`- Features completed & merged into devteam/main: ${state.featuresDone}`);
+  lines.push(`- Orchestrator cycles this install: ${state.cyclesDone}`);
+  lines.push("");
+  lines.push("## Feature queue");
+  if (q.features.length === 0) lines.push("- (empty — planner has not produced a queue)");
+  for (const f of q.features) {
+    lines.push(`- **${f.id}** [${f.status}] ${f.title}${f.nextStageOk ? " · stage-gate: next milestone OK" : ""}`);
+  }
+  lines.push("");
+  lines.push("## Handoff documents to read (in this order)");
+  for (const f of [...q.features].reverse()) {
+    const dir = featureDir(f);
+    for (const [label, file] of [
+      ["PM verdict", "pm-verdict.json"],
+      ["Test report", "test-report.md"],
+      ["Build report", "build-report.md"],
+      ["Spec", "spec.md"],
+    ]) {
+      const p = join(dir, file);
+      if (existsSync(p)) lines.push(`- ${f.id} ${label}: \`${p}\``);
+    }
+  }
+  lines.push("");
+  lines.push("## Human-only artifacts");
+  lines.push(`- E2E report: \`${join(config.state, "e2e-latest.json")}\``);
+  lines.push(`- Screenshots (NEVER paste into an LLM — the API is text-only): \`${join(config.state, "screenshots")}\``);
+  lines.push(`- Orchestrator log: \`${join(config.state, "logs", "orchestrator.log")}\``);
+  lines.push(`- Last agent errors: \`${join(config.state, "logs")}\``);
+  const notesDir = join(config.workspace, "review-notes");
+  try {
+    const notes = readdirSync(notesDir).filter((f) => f.endsWith(".md")).sort();
+    if (notes.length) {
+      lines.push(`- Pipeline incident notes (PM + human review): \`${notesDir}\` — ${notes.length} note(s), latest: ${notes.at(-1)}`);
+    }
+  } catch {
+    /* no notes yet */
+  }
+  lines.push("");
+  lines.push("## Promote reviewed work into your repo");
+  lines.push("```cmd");
+  lines.push(`cd /d "${config.repo}"`);
+  lines.push("git checkout main && git merge devteam/main");
+  lines.push("```");
+  lines.push("Merges are --no-ff: `git revert -m 1 <merge-commit>` undoes any provisional approval you disagree with.");
+  lines.push("");
+  writeFileSync(join(config.devteam, "MORNING-REVIEW.md"), lines.join("\n"), "utf8");
+}
+
+// ---------------------------------------------------------------- turns
+
+let backoffLevel = 0;
+
+/**
+ * Grant-epoch accounting (2026-11-13): the human's keys each carry a
+ * ~100M-token grant and dahl exposes no remaining-quota query, so usage is
+ * tracked locally against the CURRENT epoch (one key generation). Each
+ * session's last-seen cumulative sits in s.tokSeen; a turn contributes the
+ * delta, so resumed sessions count only new burn and instant-402 probe turns
+ * count nothing. The epoch resets when a turn succeeds while
+ * s.grant.exhaustedAt is set (key topped up or grant window reset);
+ * tokSeen deliberately SURVIVES the reset so a session spanning the boundary
+ * contributes only its post-reset burn.
+ */
+function grantAccount(s, sessionId, t) {
+  if (!sessionId || !t) return;
+  s.tokSeen ??= {};
+  const seen = s.tokSeen[sessionId] ?? {};
+  const dIn = Math.max(0, (t.input ?? 0) - (seen.input ?? 0));
+  const dOut = Math.max(0, (t.output ?? 0) - (seen.output ?? 0));
+  const dRe = Math.max(0, (t.reasoning ?? 0) - (seen.reasoning ?? 0));
+  s.tokSeen[sessionId] = { input: t.input ?? 0, output: t.output ?? 0, reasoning: t.reasoning ?? 0 };
+  // Cap the per-session table: drop the oldest (long-finished) sessions'
+  // baselines if it grows past 400 — active sessions are always the newest
+  // entries, so a live session's delta is never miscounted.
+  const seenIds = Object.keys(s.tokSeen);
+  if (seenIds.length > 400) {
+    for (const k of seenIds.slice(0, seenIds.length - 300)) delete s.tokSeen[k];
+  }
+  if (!s.grant || s.grant.exhaustedAt) {
+    if (s.grant?.exhaustedAt) {
+      log("  grant epoch reset — new key/grant window; token accounting restarted");
+    }
+    s.grant = { startedAt: new Date().toISOString(), in: 0, out: 0, reasoning: 0, exhaustedAt: null };
+  }
+  s.grant.in += dIn;
+  s.grant.out += dOut;
+  s.grant.reasoning += dRe;
+}
+
+/**
+ * Attribute a finished turn's token usage (cumulative for its session) to the
+ * team's ledger in state.json. Feeds the dashboard, the optimizer's token
+ * economy analysis, the heavy-turn incident threshold, and the grant panel.
+ */
+function recordTurnTokens(agentId, featureId, phase, sessionId) {
+  try {
+    const t = sessionTokens(sessionId);
+    if (!t) return;
+    const s = loadState();
+    s.tokenLog = [...(s.tokenLog ?? []).slice(-49), { at: new Date().toISOString(), agent: agentId, feature: featureId, phase, ...t }];
+    s.tokensSinceOptimizer = (s.tokensSinceOptimizer ?? 0) + t.input + t.output;
+    grantAccount(s, sessionId, t);
+    saveState(s);
+    const heavy = (config.tokenHeavyTurnInput ?? 2_500_000);
+    if (t.input >= heavy) {
+      writeReviewNote(
+        "token-heavy",
+        `${agentId}/${featureId} ${phase} session reached ${(t.input / 1e6).toFixed(1)}M input tokens`,
+        `Session ${sessionId} (cumulative for its turns) consumed ${t.input} input / ${t.output} output tokens.\nThe optimizer should root-cause this in its next pass (prompt size, re-reading, turn length).`,
+      );
+    }
+    log(`  tokens (${agentId}/${phase}, session cumulative): in ${t.input}, out ${t.output}`);
+  } catch {
+    /* token accounting is best-effort */
+  }
+}
+
+async function sleepInterruptible(ms) {
+  const step = 15_000;
+  let waited = 0;
+  while (waited < ms) {
+    heartbeat(config, { sleeping: true, wakesAt: new Date(Date.now() + ms - waited).toISOString() });
+    await new Promise((r) => setTimeout(r, Math.min(step, ms - waited)));
+    waited += step;
+  }
+}
+
+/**
+ * Run one agent turn with resilient retry. Returns { ok, sessionId, text }.
+ * Retries resume the SAME session (no duplicated side effects); rate limits
+ * back off exponentially; auth/context errors halt the pipeline for a human.
+ */
+async function turn(agent, feature, prompt, previousSessionId, phase) {
+  const agentId = config.agents[agent] ?? agent;
+  const sessions = feature.sessions ?? (feature.sessions = {});
+  const key = `${agent}Session`;
+  let sessionId = previousSessionId ?? sessions[key] ?? null;
+  let errorsSeen = 0;
+  let resumeCount = 0;
+  let contextRetries = 0;
+
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) {
+      log(`  retry #${attempt - 1} for ${agentId} (${feature.id}/${phase})`);
+    }
+    heartbeat(config, { action: `${feature.id}/${phase}`, agent: agentId, at: new Date().toISOString(), sleeping: false });
+    // Liveness heartbeat every poller tick so the dashboard's "no heartbeat"
+    // alert reflects the PROCESS being dead, not a long-running turn.
+    const live = () =>
+      heartbeat(config, { action: `${feature.id}/${phase}`, agent: agentId, at: new Date().toISOString(), sleeping: false });
+    log(`  → ${agentId} turn (session: ${sessionId ?? "new"})…`);
+
+    // Persist the session id the moment it is known, so a hard kill (power
+    // loss, timeout) never loses the resumable session.
+    const onFirstSession = (evt) => {
+      if (!sessionId && evt.sessionID) {
+        sessionId = evt.sessionID;
+        sessions[key] = sessionId;
+        saveQueue(queue);
+        log(`  session ${sessionId} recorded`);
+      }
+    };
+
+    const result = await runAgentTurn({
+      config,
+      agent: agentId,
+      prompt,
+      sessionId,
+      turnTimeoutMs: config.turnTimeoutMs,
+      inactivityTimeoutMs: config.inactivityTimeoutMs,
+      onEvent: onFirstSession,
+      onLiveness: live,
+    });
+
+    if (result.sessionId) {
+      sessionId = result.sessionId;
+      sessions[key] = result.sessionId;
+      saveQueue(queue);
+    }
+
+    if (result.ok) {
+      backoffLevel = 0;
+      log(`  ✓ ${agentId} finished in ${Math.round(result.durationMs / 1000)}s`);
+      recordTurnTokens(agentId, feature.id ?? feature, phase, result.sessionId);
+      return { ok: true, sessionId: result.sessionId, text: result.text };
+    }
+
+    const cls = result.errorClass;
+    log(`  ✗ ${agentId} failed (${cls}) after ${Math.round(result.durationMs / 1000)}s`);
+    const outputTail = `${result.text}\n${result.stderr}`.slice(-2000);
+    writeFileSync(join(config.state, "logs", `last-error-${agent}.txt`), outputTail, "utf8");
+    // Failed turns burn tokens too (dahl can chew context for minutes before
+    // dying with ECONNRESET/timeout) — account quietly so the grant panel
+    // stays honest; the burn lands in tokenLog only on the next success.
+    if (result.sessionId) {
+      try {
+        const s = loadState();
+        grantAccount(s, result.sessionId, sessionTokens(result.sessionId));
+        saveState(s);
+      } catch {
+        /* best effort */
+      }
+    }
+
+    if (cls === "auth") {
+      await halt(`Auth error from the LLM provider during ${agent}/${feature.id}. A human must check API keys/credentials.`, "auth");
+      return { ok: false, fatal: true };
+    }
+    if (cls === "quota") {
+      // The provider grant is spent. Retrying now is pointless (instant 402,
+      // zero tokens burned but zero progress) — halt; the loop-mode ladder
+      // parks for an hour and auto-resumes, so a resettable free-tier grant
+      // recovers with no human input. Stamp the grant epoch as exhausted so
+      // the dashboard shows "waiting for reset/top-up" and the first success
+      // afterwards starts a fresh epoch.
+      try {
+        const s = loadState();
+        s.grant ??= { startedAt: new Date().toISOString(), in: 0, out: 0, reasoning: 0, exhaustedAt: null };
+        s.grant.exhaustedAt = new Date().toISOString();
+        saveState(s);
+      } catch {
+        /* best effort */
+      }
+      await halt(`LLM provider token grant exhausted (402) during ${agent}/${feature.id}. The pipeline parks briefly and auto-retries every ~10 min; if the grant does not reset on its own, a human must top it up or switch providers.`, "quota");
+      return { ok: false, fatal: true };
+    }
+    if (cls === "context") {
+      // One fresh-session retry per turn(), tracked SEPARATELY from
+      // resumeCount: a prior inactivity/timeout resume must not consume the
+      // context retry (seen live 2026-11-09, F-011: inactivity → resume →
+      // context hit went straight to halt because resumeCount was 1, costing
+      // a restart + recovery turn that then did exactly the fresh-session
+      // retry this branch exists for).
+      if (contextRetries < 1) {
+        contextRetries++;
+        log("  context limit - retrying with a FRESH session (agent recovers state from disk)");
+        delete sessions[key];
+        prompt = continuationPrompt(config, "the previous session hit the model's context limit; all durable state must come from git and the workspace files") + "\n\nStart a fresh line of work in this new session. First re-establish state from disk (git status/log, spec, report files), then finish the remaining task.";
+        continue;
+      }
+      await halt(`Context limit hit twice during ${agent}/${feature.id}.`, "context");
+      return { ok: false, fatal: true };
+    }
+    if (cls === "timeout" || cls === "inactivity") {
+      if (resumeCount < 2) {
+        resumeCount++;
+        log(`  ${cls} — resuming same session with a continuation prompt`);
+        await sleepInterruptible(30_000);
+        prompt = continuationPrompt(config, cls);
+        continue;
+      }
+      await halt(`Repeated ${cls} timeouts during ${agent}/${feature.id}.`, cls);
+      return { ok: false, fatal: true };
+    }
+    if (cls === "rate_limit") {
+      backoffLevel += 1;
+      const wait = backoffMs(config, "rate_limit", backoffLevel);
+      log(`  rate limited — backing off ${Math.round(wait / 1000)}s (level ${backoffLevel})`);
+      await sleepInterruptible(wait);
+      prompt = continuationPrompt(config, "provider rate limit");
+      continue;
+    }
+    // network | silent_failure | unknown
+    errorsSeen++;
+    if (errorsSeen > (config.backoff?.errorMaxRetries ?? 2)) {
+      await halt(`Repeated ${cls} errors during ${agent}/${feature.id} — giving up after ${errorsSeen} attempts.`, cls);
+      return { ok: false, fatal: true };
+    }
+    await sleepInterruptible(backoffMs(config, cls, 1));
+    prompt = continuationPrompt(config, cls);
+  }
+}
+
+async function halt(reason, kind) {
+  const s = loadState();
+  s.halted = { reason, kind, at: new Date().toISOString() };
+  saveState(s);
+  log(`HALT (${kind}): ${reason}`);
+  log("Pipeline halted for human review. Resume later with: node scripts/run.mjs --resume");
+  try {
+    writeMorningReview(s, `HALTED (${kind}) — ${reason}`);
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------- verdict files
+
+const TEST_VERDICT_SHAPE = `{ "verdict": "PASS" | "FAIL", "summary": "...", "requiredFixes": ["..."], "humanReviewNeeded": true|false }`;
+const PM_VERDICT_SHAPE = `{ "decision": "APPROVE"|"REJECT"|"ESCALATE", "rationale": "...", "requiredChanges": ["..."], "nextStageOk": true|false, "humanReviewNeeded": true|false, "notes": "..." }`;
+
+async function getVerdict(agent, feature, kind, promptFn) {
+  const file = join(featureDir(feature), kind === "test" ? "test-verdict.json" : "pm-verdict.json");
+  const shape = kind === "test" ? TEST_VERDICT_SHAPE : PM_VERDICT_SHAPE;
+
+  let verdict = readJsonIfExists(file);
+  if (!verdict) {
+    log(`  verdict file missing - nudging ${agent}`);
+    await turn(agent, feature, nudgeVerdict(config, feature, kind, file, shape), null, `${kind}-nudge`);
+    verdict = readJsonIfExists(file);
+  }
+  if (!verdict) return null;
+  return verdict;
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+let queue = null;
+
+function newFeatureId(q) {
+  const nums = q.features.map((f) => Number(f.id.replace(/^F-/, ""))).filter((n) => Number.isFinite(n));
+  const next = (nums.length ? Math.max(...nums) : 0) + 1;
+  return `F-${String(next).padStart(3, "0")}`;
+}
+
+/** Ensure every non-planned feature has a spec. Returns false if planner failed. */
+async function ensureSpec(feature) {
+  const specPath = join(featureDir(feature), "spec.md");
+  if (existsSync(specPath)) return true;
+  mkdirSync(featureDir(feature), { recursive: true });
+  if (feature.kind === "verify") {
+    // Verification specs are mechanical — the orchestrator writes them.
+    writeFileSync(
+      specPath,
+      `# ${feature.id}: ${feature.title}\n\nIndependently verify milestone ${feature.milestone} against AGENTS.md and docs/phase-3-build-plan.md.\n\n## Acceptance criteria\n\n1. All gates pass in the worktree: lint, typecheck, unit tests, secret-scan, smoke (record exact counts).\n2. Every exit criterion of the milestone listed in docs/phase-3-build-plan.md is re-verified with evidence (not taken from the status paragraph).\n3. E2E harness scenarios relevant to this milestone pass; extend the harness with at least one scenario covering this milestone's UI.\n4. The milestone's manual testing guide (docs/testing/<milestone>.md) exists and matches reality; update it where it drifted.\n5. Findings reported honestly: blockers, majors, minors, notes — with reproduction evidence.\n\n## Out of scope\n\nNo new features; fixes only where a verification finding is small and safe (follow-up commits on the feature branch).`,
+      "utf8",
+    );
+    return true;
+  }
+  const result = await turn("planner", feature, plannerPrompt(config, plannerContext()), null, "spec");
+  return result.ok && existsSync(specPath);
+}
+
+function plannerContext() {
+  const s = loadState();
+  const done = queue.features.filter((f) => f.status === "done");
+  const rejected = queue.features.filter((f) => f.status === "rejected");
+  const recent = done.slice(-5).map((f) => `${f.id} ${f.title} — approved & merged`);
+  const rejectedList = rejected.slice(-5).map((f) => `${f.id} ${f.title} — skipped (rework budget exhausted; see review-notes/rework-exhausted)`);
+  return [
+    `Features completed so far: ${s.featuresDone}`,
+    recent.length ? `Recently approved:\n- ${recent.join("\n- ")}` : "No features completed yet.",
+    rejectedList.length ? `Recently skipped (may need re-planning under a new feature id if the milestone requires the work):\n- ${rejectedList.join("\n- ")}` : "",
+    `Stage-transition history: see pm-verdict.json files under ${config.workspace}\\features\\ (nextStageOk flags). The next unstarted milestone must not be queued unless the predecessor's PM set nextStageOk=true.`,
+    `Current queue: ${queue.features.length} features, ${queue.features.filter((f) => f.status === "planned").length} still planned.`,
+  ].filter(Boolean).join("\n");
+}
+
+async function plannerPass(state) {
+  // Parked after a legitimate "nothing queueable" (QUEUE_BLOCKED) — cheap
+  // no-op cycles until the park expires, instead of burning a planning turn.
+  if (state.plannerBlockedUntil && Date.parse(state.plannerBlockedUntil) > Date.now()) {
+    return false;
+  }
+  queue = loadQueue();
+  const pending = queue.features.filter((f) => !["done", "rejected"].includes(f.status));
+  if (pending.length > 0) {
+    state.plannerBlockedUntil = null;
+    saveStateMerged(state, ["plannerBlockedUntil"]);
+    return true;
+  }
+  log("Queue empty — running planner…");
+  const result = await turn("planner", { id: "PLANNER", title: "queue planning", sessions: {} }, plannerPrompt(config, plannerContext()), null, "plan");
+  const persistPlannerSession = (sid) => {
+    if (sid) {
+      state.plannerSession = sid;
+      saveStateMerged(state, ["plannerSession"]);
+    }
+  };
+  persistPlannerSession(result.sessionId);
+  if (!result.ok) return false;
+  queue = loadQueue();
+  if (!queue.features.some((f) => !["done", "rejected"].includes(f.status))) {
+    // The turn ended without a queue. Before anything expensive: one cheap
+    // in-session nudge — the session already holds everything it explored.
+    log("  planner ended without a queue — in-session continuation nudge…");
+    const nudge = await turn("planner", { id: "PLANNER", title: "queue planning", sessions: {} }, plannerQueueNudgePrompt(config), result.sessionId, "plan-nudge");
+    persistPlannerSession(nudge.sessionId ?? result.sessionId);
+    queue = loadQueue();
+    if (queue.features.some((f) => !["done", "rejected"].includes(f.status))) {
+      state.plannerBlockedUntil = null;
+      saveStateMerged(state, ["plannerBlockedUntil"]);
+      return true;
+    }
+    const blockedText = /QUEUE_BLOCKED/i.test(result.text ?? "") || /QUEUE_BLOCKED/i.test(nudge.text ?? "");
+    if (blockedText) {
+      // The planner explicitly reports everything is gated — a legitimate
+      // "nothing to do", not a failure. Note it once and park (default 60 min).
+      const parkMs = config.plannerBlockedParkMs ?? 60 * 60_000;
+      state.plannerBlockedUntil = new Date(Date.now() + parkMs).toISOString();
+      saveStateMerged(state, ["plannerBlockedUntil"]);
+      writeReviewNote(
+        "planner-blocked",
+        "Planner reports nothing queueable right now",
+        `${result.text?.slice(-1500) ?? "(no detail)"}\n\nParking the planner until ${state.plannerBlockedUntil} — no agent turns will run (no token burn). The pipeline self-resumes after that; nothing for the human to do unless the note shows a wrong gate decision.`,
+      );
+      log(`Planner: nothing queueable (QUEUE_BLOCKED) — parking until ${state.plannerBlockedUntil}.`);
+      return false;
+    }
+    return false; // no marker → treated as a planner failure by the caller
+  }
+  state.plannerBlockedUntil = null;
+  saveStateMerged(state, ["plannerBlockedUntil"]);
+  return true;
+}
+
+/**
+ * Learner directive 2026-11-08: NOTHING may block the pipeline waiting for
+ * the learner's review. When a feature exhausts its rework budget, the old
+ * behavior halted the whole pipeline for a human — instead the feature is
+ * skipped (status "rejected" with a full incident note) and the pipeline
+ * moves on; the planner can re-plan the milestone's remaining work later,
+ * and the learner reviews the note ASYNC. Genuine hard stops (dead API key,
+ * spend outside free tiers, user-data destruction, security, legal) still
+ * halt — those cannot be delegated.
+ */
+function exhaustRework(feature, detail) {
+  feature.status = "rejected";
+  feature.rejectedAt = new Date().toISOString();
+  saveQueue(queue);
+  writeReviewNote(
+    "rework-exhausted",
+    `${feature.id} skipped — rework budget exhausted (pipeline continues)`,
+    `${detail}\n\nAction: the feature is marked rejected and the pipeline moves on to the next feature — nothing waits for the learner (directive 2026-11-08). The planner may re-plan this work under a new feature id if the milestone requires it; the learner reviews this note ASYNC.`,
+  );
+  log(`  ${feature.id}: rework budget exhausted — SKIPPED (rejected; note written; pipeline continues)`);
+  return true;
+}
+
+async function runFeature(state, feature) {
+  const dir = featureDir(feature);
+  mkdirSync(dir, { recursive: true });
+  log(`Feature ${feature.id}: ${feature.title} [${feature.status}]`);
+
+  // Halted on a PM escalation — a recorded human approval un-halts it at the
+  // PM-verdict step (no PM re-run; the verdict is already on file).
+  if (feature.status === "halted" && existsSync(join(dir, "human-approval.json"))) {
+    log(`  human approval on file — resuming ${feature.id} at PM verdict handling`);
+    feature.status = "pm";
+    saveQueue(queue);
+  }
+
+  // Halted on a human rejection — back to building with the rejection as the
+  // rework brief (consumed by the build loop below).
+  if (feature.status === "halted" && existsSync(join(dir, "human-rejection.json"))) {
+    log(`  human rejection on file — ${feature.id} returns to building`);
+    feature.reworks = (feature.reworks ?? 0) + 1;
+    feature.status = "building";
+    saveQueue(queue);
+  }
+
+  // SPEC
+  if (feature.status === "planned") {
+    if (!(await ensureSpec(feature))) {
+      await halt(`Planner could not produce spec for ${feature.id}.`, "planner");
+      return false;
+    }
+    feature.status = feature.kind === "verify" ? "testing" : "building";
+    saveQueue(queue);
+  }
+
+  // BUILD loop (skipped for pure-verify features until the tester demands fixes)
+  const buildNeeded = () => feature.status === "building";
+  while (buildNeeded()) {
+    const rejectionFile = join(dir, "human-rejection.json");
+    const rejection = readJsonIfExists(rejectionFile);
+    const briefFile = join(dir, "rework-brief.json");
+    const brief = readJsonIfExists(briefFile);
+    let prompt;
+    if (rejection?.reason) {
+      rmSync(rejectionFile, { force: true }); // one-shot brief
+      prompt = builderReworkPrompt(config, feature, String(rejection.reason), "the human's rejection");
+    } else if (brief?.reason) {
+      // One-shot brief from mechanical verification (E2E pre-merge). Consumed
+      // exactly once; a later rework falls back to tester/PM feedback.
+      rmSync(briefFile, { force: true });
+      prompt = builderReworkPrompt(config, feature, String(brief.reason), brief.source ?? "mechanical verification");
+    } else {
+      const priorReport = readFileIfExists(join(dir, "test-verdict.json"));
+      const feedback = priorReport ? readFileIfExists(join(dir, "test-report.md")) ?? "" : "";
+      prompt =
+        feature.reworks > 0 && feedback
+          ? builderReworkPrompt(config, feature, feedback, "tester/PM feedback")
+          : builderPrompt(config, feature, "");
+    }
+    // Any rework starts a FRESH builder session. The accumulated session is
+    // the single biggest token cost in the pipeline: every model call inside
+    // a turn re-sends the whole conversation (quadratic growth — measured
+    // live: 4.86M input tokens average per builder turn, 14.6M over three
+    // turns), and a rework re-bills ALL of it to make a targeted fix. The
+    // distilled handoff (rework brief + reports on disk) replaces the
+    // transcript. Mid-turn retries still resume the SAME session — only
+    // deliberate reworks reset here.
+    if (feature.reworks > 0 && feature.sessions?.builderSession) {
+      log(`  rework: fresh builder session (prior ${feature.sessions.builderSession} retired — context cost)`);
+      delete feature.sessions.builderSession;
+      saveQueue(queue);
+    }
+    const result = await turn("builder", feature, prompt, null, "build");
+    if (!result.ok) return false;
+    feature.status = "testing";
+    saveQueue(queue);
+    break;
+  }
+
+  // TEST loop
+  while (feature.status === "testing") {
+    const isRerun = feature.reworks > 0 && readFileIfExists(join(dir, "build-report.md"));
+    const prompt = testerPrompt(config, feature, isRerun ? "\n# RE-TEST context\nThe builder has made follow-up commits since your last review. Re-verify." : "");
+    const result = await turn("tester", feature, prompt, null, "test");
+    if (!result.ok) return false;
+
+    const verdict = await getVerdict("tester", feature, "test");
+    if (!verdict) {
+      await halt(`Tester never wrote test-verdict.json for ${feature.id}.`, "verdict-missing");
+      return false;
+    }
+
+    if (verdict.verdict === "PASS") {
+      feature.status = "pm";
+      saveQueue(queue);
+      break;
+    }
+    if (verdict.verdict !== "FAIL") {
+      await halt(`Tester wrote an invalid verdict ("${verdict.verdict}") for ${feature.id}.`, "verdict-invalid");
+      return false;
+    }
+    feature.reworks = (feature.reworks ?? 0) + 1;
+    if (feature.reworks > config.maxReworks) {
+      return exhaustRework(
+        feature,
+        `Tester FAIL verdict could not be resolved within ${config.maxReworks} rework cycles. Latest fixes required: ${(verdict.requiredFixes ?? []).join("; ")}`,
+      );
+    }
+    log(`  tester FAIL → builder rework #${feature.reworks}`);
+    feature.status = "building";
+    saveQueue(queue);
+  }
+
+  // PM review
+  if (feature.status === "pm") {
+    const humanApproval = readJsonIfExists(join(dir, "human-approval.json"));
+    let verdict = readJsonIfExists(join(dir, "pm-verdict.json"));
+    if (verdict && humanApproval) {
+      log("  PM verdict already on file; human approval recorded — skipping PM re-run.");
+    } else {
+      const result = await turn("pm", feature, pmPrompt(config, feature), null, "pm");
+      if (!result.ok) return false;
+      verdict = await getVerdict("pm", feature, "pm");
+    }
+    if (!verdict) {
+      await halt(`PM never wrote pm-verdict.json for ${feature.id}.`, "verdict-missing");
+      return false;
+    }
+
+    if (verdict.decision === "REJECT") {
+      feature.reworks = (feature.reworks ?? 0) + 1;
+      if (feature.reworks > config.maxReworks) {
+        return exhaustRework(feature, `PM rejected ${feature.id} and the rework budget is exhausted. Rationale: ${verdict.rationale}`);
+      }
+      log(`  PM REJECT → builder rework #${feature.reworks}`);
+      feature.status = "building";
+      saveQueue(queue);
+      return true; // continue processing this feature on the next pass
+    }
+
+    if (verdict.decision === "ESCALATE" || verdict.humanReviewNeeded === true) {
+      if (humanApproval) {
+        // The human has reviewed and approved the escalation — consume the
+        // approval (one-shot) and treat the verdict as an approval.
+        rmSync(join(dir, "human-approval.json"), { force: true });
+        verdict = { ...verdict, decision: "APPROVE" };
+        log(`  human approval (at ${humanApproval.at}) overrides the escalation for ${feature.id} — proceeding.`);
+      } else {
+        feature.status = "halted";
+        saveQueue(queue);
+        await halt(
+          `PM escalated/flagged ${feature.id} for human review: ${verdict.rationale}`,
+          "pm-escalate",
+        );
+        return false;
+      }
+    }
+
+    if (verdict.decision !== "APPROVE") {
+      await halt(`PM wrote invalid decision "${verdict.decision}" for ${feature.id}.`, "verdict-invalid");
+      return false;
+    }
+
+    // APPROVE → orchestrator re-verifies gates mechanically, then merges.
+    log("  PM APPROVE — orchestrator re-verifying gates before merge…");
+    if (config.verifyGatesOnApprove) {
+      const gates = runGates(config.tree, "full");
+      const summary = gatesSummary(gates);
+      log(`  gate re-verification: ${summary.map((g) => `${g.name}=${g.ok ? "ok" : "FAIL"}`).join(", ")}`);
+      if (!allGatesOk(gates)) {
+        feature.reworks = (feature.reworks ?? 0) + 1;
+        feature.status = "building";
+        saveQueue(queue);
+        writeFileSync(join(dir, "orchestrator-gate-failure.txt"), JSON.stringify(summary, null, 2), "utf8");
+        await halt(`Gates failed during mechanical re-verification for ${feature.id} — the tester's PASS did not hold. Human should inspect.`, "gates-regressed");
+        return false;
+      }
+    }
+    if (config.e2eOnApprove && config.e2e?.enabled) {
+      log("  running E2E suite before merge…");
+      let e2e = await runE2eSuite();
+      if (!e2e.ok) {
+        // One retry distinguishes a flaky/timing-sensitive scenario from a
+        // real regression before paying for a builder rework cycle. The E2E
+        // suite costs ~60-120 s and zero LLM tokens; a false rework costs a
+        // full builder+tester+PM cycle. The tester's F-005 run passed what
+        // the orchestrator's run failed on the same code — timing flake.
+        log("  E2E failed — re-running once to rule out a timing flake…");
+        const retry = await runE2eSuite();
+        if (retry.ok) {
+          log("  E2E retry PASSED — first failure was a flake; proceeding to merge (recorded in the log, not the queue).");
+          e2e = retry;
+        } else {
+          e2e = retry;
+        }
+      }
+      if (!e2e.ok) {
+        // E2E is a functional test of the running app — a failure is the
+        // BUILDER's to fix, not the PM's to re-approve. The old behavior
+        // (halt → park → retry) re-entered at the PM stage, whose verdict
+        // was already on file, so every cycle re-approved the same build and
+        // failed the same E2E — 9 streak cycles overnight on F-005 before
+        // this was fixed (2026-11-07). Route the failure back to the builder
+        // as a one-shot rework brief instead.
+        const failed = (e2e.report?.scenarios ?? [])
+          .flatMap((s) =>
+            (s.checks ?? [])
+              .filter((c) => !c.ok)
+              .map((c) => `- [${s.name}] ${c.name}${c.detail ? ` — ${String(c.detail).split("\n")[0]}` : ""}`),
+          )
+          .join("\n");
+        const reason = `The orchestrator's post-approval E2E suite failed (functional black-box test of the running app). Failing checks:\n${failed || "(no detail captured — see the report)"}\n\nFull report: ${e2e.reportPath} (failure screenshots at the paths inside).\n\nFix the application so these checks pass. Do NOT weaken, skip, or edit the E2E scenario to make it pass — if you believe a check is wrong, say so explicitly in your build report instead. The UI must actually render what the checks wait for.`;
+        writeJsonAtomic(join(dir, "rework-brief.json"), {
+          reason,
+          source: "E2E pre-merge verification",
+          reportPath: e2e.reportPath,
+          at: new Date().toISOString(),
+        });
+        feature.reworks = (feature.reworks ?? 0) + 1;
+        if (feature.reworks > config.maxReworks) {
+          return exhaustRework(
+            feature,
+            `Post-approval E2E failures could not be resolved within ${config.maxReworks} rework cycles. Failing: ${failed.slice(0, 400)}`,
+          );
+        }
+        log(`  E2E FAIL → builder rework #${feature.reworks} (failing checks written to rework-brief.json)`);
+        feature.status = "building";
+        saveQueue(queue);
+        return true; // next loop pass runs the builder with the brief
+      }
+    }
+
+    const merge = mergeApprovedFeature(config, feature, log);
+    if (!merge.ok) {
+      await halt(`Merge failed for ${feature.id}: ${merge.error}`, "merge-failed");
+      return false;
+    }
+    // GitHub backup after every merge (learner directive 2026-11-09) — the
+    // work only reaching GitHub when the human remembers to promote it was
+    // why origin sat 5 days stale. Best-effort; never blocks the pipeline.
+    if (!merge.alreadyMerged && config.pushRemote !== false) {
+      pushOriginMain(config, log);
+    }
+
+    // Deploy after the merge (design doc §7.13: auto-deploy on PM approval,
+    // deploy from devteam/main). A failed deploy HALTs — the feature is
+    // already merged, and deploy config/credentials are human territory.
+    const deploy = runDeployStep(config, { log, feature });
+    if (!deploy.ok) {
+      await halt(
+        `Deploy command failed after merging ${feature.id} (reason: ${deploy.reason}). The merge itself succeeded; fix the deploy configuration/credentials, then resume.`,
+        "deploy-failed",
+      );
+      return false;
+    }
+
+    feature.status = "done";
+    feature.approvedAt = new Date().toISOString();
+    feature.nextStageOk = verdict.nextStageOk === true;
+    saveQueue(queue);
+    state.featuresDone++;
+    state.featuresSinceOptimizer++;
+    saveStateMerged(state);
+    log(`  ✓ ${feature.id} APPROVED & MERGED into devteam/main`);
+    return true;
+  }
+
+  return true;
+}
+
+async function runE2eSuite() {
+  const { spawnSync } = await import("node:child_process");
+  const r = spawnSync("node", [join(config.devteam, "e2e", "run.mjs"), "--tree", config.tree], {
+    encoding: "utf8",
+    timeout: 3_600_000,
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, LT_E2E_TREE: config.tree, LT_E2E_STATE: config.state },
+  });
+  const reportPath = join(config.state, "e2e-latest.json");
+  const report = readJsonIfExists(reportPath, null);
+  return { ok: r.status === 0 && report?.ok === true, reportPath, report, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-3000) };
+}
+
+/**
+ * Post-merge deploy step (design doc §7.13: auto-deploy on PM approval — the
+ * orchestrator deploys from devteam/main after the merge lands). Config-driven:
+ * config.deploy = { enabled, command }. Disabled or absent deploy config logs
+ * "deploy skipped (disabled)" and continues — never blocks the pipeline. When
+ * enabled, the command runs via spawnSync with cmd /c (10-min timeout); a
+ * non-zero exit (or timeout / spawn error) returns
+ * { ok: false, reason: "deploy-failed" } so the caller HALTs for human review:
+ * deployment credentials live outside the repo, and a deploy failure is not
+ * something an agent turn can fix.
+ */
+export function runDeployStep(config, context = {}) {
+  const log = context.log ?? (() => {});
+  if (!config.deploy?.enabled) {
+    log("deploy skipped (disabled)");
+    return { ok: true, skipped: true, reason: "disabled" };
+  }
+  const command = String(config.deploy.command ?? "").trim();
+  if (!command) {
+    log("deploy is enabled but config.deploy.command is empty — failing for human review");
+    return { ok: false, skipped: false, reason: "deploy-failed" };
+  }
+  log(`running deploy command: ${command}`);
+  const r = spawnSync("cmd", ["/c", command], {
+    cwd: config.tree,
+    encoding: "utf8",
+    timeout: 10 * 60_000,
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (r.error) {
+    log(`deploy command FAILED to run (${r.error.code ?? "error"}): ${r.error.message}`);
+    return { ok: false, skipped: false, reason: "deploy-failed" };
+  }
+  if (r.status !== 0) {
+    log(`deploy command FAILED (exit ${r.status}): ${`${r.stderr ?? ""}\n${r.stdout ?? ""}`.trim().slice(-500)}`);
+    return { ok: false, skipped: false, reason: "deploy-failed" };
+  }
+  log("deploy command finished OK");
+  return { ok: true, skipped: false, reason: null };
+}
+
+/** Compact per-agent + per-turn token table from state.tokenLog (last 50 turns). */
+function tokenTable(state) {
+  const log = state.tokenLog ?? [];
+  if (log.length === 0) return "(no token measurements recorded yet)";
+  const byAgent = {};
+  for (const t of log) {
+    const a = (byAgent[t.agent] ??= { input: 0, output: 0, turns: 0 });
+    a.input += t.input ?? 0;
+    a.output += t.output ?? 0;
+    a.turns += 1;
+  }
+  const lines = ["Per agent (session-cumulative sums over recent turns):"];
+  for (const [agent, a] of Object.entries(byAgent)) {
+    lines.push(`- ${agent}: ${a.turns} turns, ${a.input} input tokens, ${a.output} output tokens`);
+  }
+  const heaviest = [...log].sort((x, y) => (y.input ?? 0) - (x.input ?? 0)).slice(0, 3);
+  lines.push("Heaviest recent turns (input tokens):");
+  for (const t of heaviest) {
+    lines.push(`- ${t.at} ${t.agent}/${t.feature} ${t.phase}: ${t.input} in / ${t.output} out`);
+  }
+  return lines.join("\n");
+}
+
+async function optimizerPass(state) {
+  const tokenBudget = config.optimizerTokenBudget ?? 20_000_000;
+  const tokenTriggered = (state.tokensSinceOptimizer ?? 0) >= tokenBudget;
+  if (state.featuresSinceOptimizer < (config.optimizerEveryN ?? 3) && !tokenTriggered) return;
+  log(tokenTriggered
+    ? `Running optimizer pass (token trigger: ${(state.tokensSinceOptimizer / 1e6).toFixed(1)}M since last pass)…`
+    : "Running optimizer pass…");
+  const result = await turn("optimizer", { id: "OPTIMIZER", title: "continuous improvement", sessions: {} }, optimizerPrompt(config, tokenTable(state)), null, "optimize");
+  if (result.ok) {
+    state.featuresSinceOptimizer = 0;
+    state.tokensSinceOptimizer = 0;
+    saveStateMerged(state, ["tokensSinceOptimizer", "featuresSinceOptimizer"]);
+  }
+}
+
+// ---------------------------------------------------------------- modes
+
+async function main() {
+  if (MODE === "status") {
+    const s = loadState();
+    const q = loadQueue();
+    console.log(JSON.stringify({ state: s, queue: q }, null, 2));
+    return;
+  }
+  if (MODE === "reset") {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const archive = join(config.devteam, "archive", stamp);
+    mkdirSync(archive, { recursive: true });
+    if (existsSync(config.workspace)) cpSync(config.workspace, join(archive, "workspace"), { recursive: true });
+    if (existsSync(config.state)) cpSync(config.state, join(archive, "state"), { recursive: true });
+    rmSync(join(config.state, "lock.json"), { force: true });
+    rmSync(statePath, { force: true });
+    rmSync(queuePath, { force: true });
+    log(`Archived old state to ${archive} and reset. Worktree branches kept.`);
+    return;
+  }
+
+  // Keep-awake: from here on every mode is pipeline operation (loop, resume,
+  // once, approve/reject resumption). Prevent system standby for the whole
+  // run — a sleeping PC freezes the pipeline (seen live 2026-11-07: 5h25m).
+  // status/reset/approve/reject-return paths above exit before this point.
+  ensureKeepAwake(config, log);
+  process.on("exit", () => stopKeepAwake(config));
+
+  if (APPROVE_ID) {
+    const q = loadQueue();
+    const f = q.features.find((x) => x.id === APPROVE_ID);
+    if (!f) {
+      log(`--approve: no feature "${APPROVE_ID}" in the queue.`);
+      return;
+    }
+    writeJsonAtomic(join(featureDir(f), "human-approval.json"), {
+      approvedBy: "human",
+      at: new Date().toISOString(),
+    });
+    log(`Human approval recorded for ${APPROVE_ID}. Resuming the pipeline…`);
+    MODE = "resume";
+  }
+
+  if (REJECT_ID) {
+    const q = loadQueue();
+    const f = q.features.find((x) => x.id === REJECT_ID);
+    if (!f) {
+      log(`--reject: no feature "${REJECT_ID}" in the queue.`);
+      return;
+    }
+    if (!REJECT_REASON) {
+      log(`--reject: provide a reason: node scripts\\run.mjs --reject ${REJECT_ID} "what must change"`);
+      return;
+    }
+    writeJsonAtomic(join(featureDir(f), "human-rejection.json"), {
+      rejectedBy: "human",
+      at: new Date().toISOString(),
+      reason: REJECT_REASON,
+    });
+    log(`Human rejection recorded for ${REJECT_ID}. Resuming the pipeline (rework)…`);
+    MODE = "resume";
+  }
+
+  const lock = acquireLock(config);
+  if (!lock.ok) {
+    log(`Another orchestrator is running (pid ${lock.holder.pid}). Exiting.`);
+    return;
+  }
+
+  try {
+    const state = loadState();
+
+    if (MODE === "resume") {
+      if (state.halted) {
+        log(`Resuming from halt: ${state.halted.reason}`);
+        state.halted = null;
+        saveState(state);
+      } else {
+        log("No halt recorded — continuing the pipeline.");
+      }
+      // fall through into the normal loop below
+    }
+
+    if (state.halted && MODE === "loop") {
+      const kind = state.halted.kind;
+      const reason = state.halted.reason;
+
+      // Parked incident: halted stays SET and carries parkedUntil, so every
+      // future cycle gates here — quiet, cheap cycles (no agent turns, no
+      // token burn) until the park expires. On expiry, exactly ONE attempt
+      // is let through (halted cleared below); if the underlying issue
+      // persists, the fresh halt re-parks (failStreak keeps counting), and
+      // if the attempt succeeds, progress clears the streak entirely.
+      if (state.halted.parkedUntil) {
+        if (Date.parse(state.halted.parkedUntil) > Date.now()) {
+          log(`Parked (${kind}) until ${state.halted.parkedUntil} — see workspace\\review-notes\\. Reason: ${reason}`);
+          return;
+        }
+        log(`Park expired for (${kind}) — letting one attempt through. Reason: ${reason}`);
+        state.halted = null;
+        saveState(state);
+        if (kind === "quota") {
+          // A quota test turn costs nothing when the grant is still spent
+          // (instant 402) and resumes the pipeline when it reset.
+          log("Quota park expired — testing the provider with one turn…");
+        }
+      }
+
+      // Genuine hard stops only: credentials a human must supply, or a PM
+      // escalation the PM explicitly reserved for the human (hard-stop list,
+      // human directive 2026-11-05).
+      const hardStop = kind === "auth" || kind === "pm-escalate";
+      if (hardStop) {
+        log(`Halted (${kind}) — hard stop, waiting for the human. Reason: ${reason}`);
+        return;
+      }
+
+      // Provider grant exhausted (fresh halt, not yet parked): park with a
+      // single note; auto-resume needs no human input for resettable
+      // free-tier grants. Guard: after a park expiry we cleared halted above
+      // to let the attempt through — a null halted must not crash here
+      // (seen live 2026-11-06: FATAL on park expiry).
+      if (kind === "quota" && state.halted) {
+        state.halted.parkedUntil = new Date(Date.now() + (config.quotaParkMs ?? 60 * 60_000)).toISOString();
+        if (!state.halted.noted) {
+          state.halted.noted = true;
+          writeReviewNote(
+            "quota",
+            "LLM provider token grant exhausted (402) — parked, auto-retrying every ~10 min",
+            `${reason}\n\nNo agent turns will run until each park expires, so nothing further is burning. Test turns are free (the provider rejects instantly). If the grant resets (free-tier window), the pipeline resumes by itself — no action needed.\nIf it does NOT reset, the options are: top up the provider grant, switch config.json models to another provider, or wait — the human decides; the pipeline keeps retrying every ~10 min either way.`,
+          );
+        }
+        saveState(state);
+        log(`Provider grant exhausted — parked until ${state.halted.parkedUntil} (auto-retry, no token burn).`);
+        return;
+      }
+
+      // Recoverable failure ladder (human directive 2026-11-05: "I shouldn't
+      // have to do anything about it" — the 15-minute cooldown is retired):
+      //   failure #1 → write an incident note, retry immediately
+      //   failure #2 → write a note, run a bounded recovery turn with the
+      //                notes as input (planner-kind), retry
+      //   failure #3+ → park the kind (10 min; 1 h for exhausted-rework
+      //                 kinds) with a note for PM/human review, auto-retry
+      const streak = ((state.failStreak ??= {})[kind] ?? 0) + 1;
+      state.failStreak[kind] = streak;
+
+      if (streak === 1) {
+        state.halted = null;
+        saveState(state);
+        writeReviewNote(kind, `Recoverable failure (${kind}) — retrying immediately`, `Reason: ${reason}\n\nAction: the pipeline retried at once (no cooldown). If this note repeats, the ladder escalates: recovery turn, then a short park with automatic retries.`);
+        log(`Recoverable failure (${kind}) — retrying immediately. Reason: ${reason}`);
+      } else if (streak === 2) {
+        state.halted = null;
+        saveState(state);
+        if (kind === "planner") {
+          writeReviewNote(kind, `Planning failed twice — running a recovery turn`, `Reason: ${reason}\n\nAction: a bounded recovery turn re-runs the planner with these notes as input and a write-the-queue-NOW instruction.`);
+          log(`Recoverable failure (${kind}) #2 — running planner recovery turn…`);
+          const notes = latestReviewNote("planner") ?? reason;
+          const rec = await turn("planner", { id: "PLANNER", title: "planning recovery", sessions: {} }, plannerRecoveryPrompt(config, notes), null, "plan-recovery");
+          if (rec.ok) log("  recovery turn finished — retrying the pipeline");
+          else log("  recovery turn failed — the ladder continues");
+        } else {
+          writeReviewNote(kind, `Repeat failure (${kind}) #${streak} — retrying`, `Reason: ${reason}\n\nAction: immediate retry; the kind parks for 10 min on the next failure, then retries automatically.`);
+          log(`Recoverable failure (${kind}) #${streak} — retrying. Reason: ${reason}`);
+        }
+      } else {
+        // Fresh attempt after a park expiry (halted cleared above): let it
+        // through — re-parking here would crash on null and cancel the
+        // attempt the expiry just allowed.
+        if (!state.halted) {
+          log(`Ladder (${kind}) streak ${streak} — post-expiry attempt proceeding. Reason: ${reason}`);
+        } else {
+          const parkMs = kind === "rework-exhausted" || kind === "pm-rejected" ? 60 * 60_000 : 10 * 60_000;
+          state.halted.parkedUntil = new Date(Date.now() + parkMs).toISOString();
+          saveState(state);
+          writeReviewNote(
+            kind,
+            `${kind} failed ${streak}× — parked until ${state.halted.parkedUntil}`,
+            `Reason: ${reason}\n\nAction: no further ${kind} attempts until the park expires (no token burn). The pipeline retries automatically; the PM and human can review this note — nothing is required from either unless the note shows a genuine decision is needed.`,
+          );
+          log(`Recoverable failure (${kind}) #${streak} — parked until ${state.halted.parkedUntil}. Reason: ${reason}`);
+          return;
+        }
+      }
+      // fall through into the normal loop below
+    }
+    if (state.halted && MODE === "once") {
+      log(`Halted — refusing to run. Reason: ${state.halted.reason}`);
+      return;
+    }
+
+    log(`Pre-flight: ensuring worktree at ${config.tree}…`);
+    // A turn killed mid-build (quota, timeout) leaves uncommitted work on the
+    // feature's branch; the builder's preserved session resumes exactly there,
+    // so the pre-flight must allow that branch to be dirty instead of halting
+    // (seen live 2026-11-06: a 402 during F-004's build turned into a
+    // "worktree" hard stop that looped forever).
+    const inflight = loadQueue().features.find((f) =>
+      ["building", "testing", "pm"].includes(f.status),
+    );
+    const wt = ensureWorktree(config, log, {
+      allowBranch: inflight ? `devteam/${inflight.id}` : null,
+    });
+    if (!wt.ok) {
+      await halt(`Worktree setup failed: ${wt.error}`, "worktree");
+      return;
+    }
+
+    const once = MODE === "once";
+    let processedThisRun = 0;
+
+    while (true) {
+      if (loadState().halted) break; // halt may have been set inside a turn
+      const s = loadState();
+
+      if (!(await plannerPass(s))) {
+        if (loadState().halted) break;
+        if (s.plannerBlockedUntil && Date.parse(s.plannerBlockedUntil) > Date.now()) {
+          // Planner legitimately reported nothing queueable — parked, cheap
+          // cycle; run.cmd will wake us after the park expires.
+          log(`Planner parked until ${s.plannerBlockedUntil} (QUEUE_BLOCKED) — idle.`);
+          break;
+        }
+        await halt("Planner could not produce a runnable queue.", "planner");
+        break;
+      }
+
+      queue = loadQueue();
+      const feature = queue.features.find((f) => !["done", "rejected"].includes(f.status));
+      if (!feature) {
+        log("No actionable features.");
+        break;
+      }
+
+      const ok = await runFeature(s, feature);
+      s.cyclesDone++;
+      // Merge back what the turn wrote to disk (halt(), the ladder, and
+      // recordTurnTokens all save fresh mid-turn; the stale cycle-start copy
+      // must not clobber them — wipe class seen live 2026-11-06 for halted,
+      // 2026-11-14 for the grant epoch).
+      saveStateMerged(s);
+      processedThisRun++;
+      if (ok && ["done", "rejected"].includes(feature.status)) {
+        // Real progress clears the failure ladder (streaks and parks) so a
+        // later unrelated incident starts fresh at "retry immediately".
+        s.failStreak = {};
+        s.parkUntil = {};
+        s.plannerBlockedUntil = null;
+        saveStateMerged(s, ["failStreak", "parkUntil", "plannerBlockedUntil"]);
+      }
+      try {
+        writeMorningReview(s);
+      } catch {
+        /* best effort */
+      }
+      if (!ok) break; // halted or fatal
+
+      await optimizerPass(s);
+
+      if (once && processedThisRun >= 1) {
+        log("--once complete: one feature processed to a terminal state.");
+        break;
+      }
+      if (config.maxFeaturesPerRun > 0 && processedThisRun >= config.maxFeaturesPerRun) {
+        log(`maxFeaturesPerRun (${config.maxFeaturesPerRun}) reached.`);
+        break;
+      }
+    }
+  } finally {
+    releaseLock(config);
+    heartbeat(config, { action: "idle" });
+  }
+  // Exit PROMPTLY. Merely returning from main() leaves the process hanging on
+  // leaked handles (surviving child pipes, undrained streams) with an idle
+  // heartbeat — seen live 2026-11-08: 17 min hung after a planner halt, and a
+  // 5h25m hang was only ended by the 2h watchdog on 2026-11-06. During the
+  // hang run.cmd cannot restart the pipeline, which reads as "the dev team is
+  // idle". process.exit() runs the exit handlers (killAllChildren,
+  // stopKeepAwake) synchronously; run.cmd then restarts the loop within 60 s.
+  process.exit(0);
+}
+
+// Run the orchestrator only when executed directly. Importing run.mjs (e.g.
+// test-deploy-hook.mjs exercising runDeployStep) must not start a pipeline —
+// this guard is the minimum needed to keep run.mjs importable without side
+// effects; behavior when run as a script is unchanged.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    logLine(config, `[run] FATAL unhandled: ${err?.stack ?? err}`);
+    killAllChildren();
+    releaseLock(config);
+    process.exit(1);
+  });
+}
+
+process.on("exit", () => {
+  killAllChildren();
+});
+process.on("SIGINT", () => {
+  killAllChildren();
+  process.exit(130);
+});
+process.on("SIGTERM", () => {
+  killAllChildren();
+  process.exit(143);
+});

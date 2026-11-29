@@ -1,0 +1,56 @@
+{
+  "repo": "C:\\Users\\Joseph\\Documents\\Projects\\Gardening Management",
+  "devteam": "C:\\Users\\Joseph\\Documents\\Projects\\Gardening Management\\devteam",
+  "tree": "C:\\Users\\Joseph\\Documents\\Projects\\Gardening Management\\devteam\\worktree",
+  "workspace": "C:\\Users\\Joseph\\Documents\\Projects\\Gardening Management\\devteam\\workspace",
+  "state": "C:\\Users\\Joseph\\Documents\\Projects\\Gardening Management\\devteam\\state",
+
+  "agents": {
+    "planner": "gv-planner",
+    "builder": "gv-builder",
+    "tester": "gv-tester",
+    "pm": "gv-pm",
+    "optimizer": "gv-optimizer"
+  },
+
+  "models": {
+    "default": "dahl/zai-org/GLM-5.3-Flash",
+    "planner": null,
+    "builder": null,
+    "tester": null,
+    "pm": null,
+    "optimizer": null
+  },
+
+  "turnTimeoutMs": 7200000,
+  "inactivityTimeoutMs": 1500000,
+
+  "maxReworks": 4,
+  "maxFeaturesPerRun": 0,
+
+  "optimizerTokenBudget": 20000000,
+  "tokenHeavyTurnInput": 2500000,
+  "plannerBlockedParkMs": 600000,
+  "quotaParkMs": 600000,
+
+  "backoff": {
+    "rateLimitBaseMs": 60000,
+    "rateLimitMaxMs": 600000,
+    "errorBaseMs": 30000,
+    "errorMaxRetries": 3
+  },
+
+  "optimizerEveryN": 3,
+  "verifyGatesOnApprove": true,
+  "e2eOnApprove": true,
+  "pushRemote": false,
+
+  "e2e": {
+    "enabled": true,
+    "buildFirst": false
+  },
+
+  "deploy": {
+    "enabled": false
+  }
+}
