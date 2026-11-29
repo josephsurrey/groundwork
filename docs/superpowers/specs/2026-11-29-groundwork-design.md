@@ -299,4 +299,11 @@ enforces).
   text only, no behavior changes. (c) Tester/PM prompt adaptations (oracle
   re-anchoring to design doc §1–§2, RST pointer moved to §9, PM risk checklist
   rewritten to Groundwork values) recorded as diverging from the M0 plan's
-  literal "unchanged except" clause, per Task 2 review.
+  literal "unchanged except" clause, per Task 2 review. (d) Data-layer
+  abstraction decision (F-001, resolving the open question left by M0 plan
+  Amendment 2026-11-29): all app data/auth access goes through one typed
+  seam (`GroundworkData` / auth methods) with two implementations — a
+  deterministic stub (default when Supabase env config is absent; used by
+  vitest and the E2E harness) and a Supabase-backed adapter selected only
+  when `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are present (keys
+  stay outside the repo; secret-scan enforces).

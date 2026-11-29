@@ -1,0 +1,59 @@
+/**
+ * Groundwork data seam — the single typed boundary for all app data and auth
+ * access (decision recorded in the design doc Amendment record, 2026-11-30;
+ * F-001 spec).
+ *
+ * Two implementations sit behind these types: a deterministic stub (default)
+ * and a Supabase-backed adapter (selected only when VITE_SUPABASE_URL +
+ * VITE_SUPABASE_ANON_KEY are present). For M1 only the auth/session methods
+ * listed in F-002's spec are declared; task and board methods land with M2+
+ * features instead of being speculated here.
+ */
+
+/** Roles per design doc §7.2. */
+export type GroundworkRole = "property-manager" | "gardening-team" | "lawn-team";
+
+export interface GroundworkUser {
+  email: string;
+  displayName: string;
+  role: GroundworkRole;
+  enabled: boolean;
+}
+
+export interface GroundworkSession {
+  user: GroundworkUser;
+}
+
+export type GroundworkSignInResult =
+  | { ok: true; session: GroundworkSession }
+  | {
+      ok: false;
+      reason: "unavailable" | "invalid-credentials" | "disabled";
+      message: string;
+    };
+
+export interface GroundworkAuth {
+  signIn(email: string, password: string): Promise<GroundworkSignInResult>;
+  signOut(): Promise<void>;
+  getSession(): Promise<GroundworkSession | null>;
+  onAuthChange(
+    listener: (session: GroundworkSession | null) => void,
+  ): () => void;
+}
+
+export interface GroundworkData {
+  auth: GroundworkAuth;
+}
+
+/** Provider-selection config, sourced from env in src/data/index.ts. */
+export interface DataProviderConfig {
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  /**
+   * Isolated-data-dir hook from the M0 plan (Task 5 Step 1,
+   * GROUNDWORK_DATA_URL). The stub ignores it; the backend-backed adapter
+   * (F-002+) honors it. Reading it here keeps the app booting cleanly when
+   * the E2E harness sets it.
+   */
+  backendUrl?: string;
+}
