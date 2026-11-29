@@ -231,6 +231,109 @@ describe("supabase auth adapter (F-002, mocked client)", () => {
     expect(mock.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it("falls back to the email local part when display_name is whitespace-only", async () => {
+    const mock = mockClient({
+      signIn: {
+        data: {
+          session: sbSession({
+            email: "lawn@groundwork.test",
+            user_metadata: { display_name: "   ", role: "lawn-team" },
+          }),
+        },
+        error: null,
+      },
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const result = await layer.auth.signIn("lawn@groundwork.test", "pw");
+    expect(
+      result.ok && {
+        displayName: result.session.user.displayName,
+        role: result.session.user.role,
+      },
+    ).toEqual({ displayName: "lawn", role: "lawn-team" });
+  });
+
+  it("falls back to gardening-team for an unrecognized role value", async () => {
+    const mock = mockClient({
+      signIn: {
+        data: {
+          session: sbSession({
+            user_metadata: { display_name: "Pat Manager", role: "admin" },
+          }),
+        },
+        error: null,
+      },
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const result = await layer.auth.signIn("pm@groundwork.test", "pw");
+    expect(result.ok && result.session.user.role).toBe("gardening-team");
+  });
+
+  it("treats any resolving session as enabled regardless of metadata", async () => {
+    const mock = mockClient({
+      signIn: {
+        data: {
+          session: sbSession({
+            user_metadata: { display_name: "Pat Manager", enabled: false },
+          }),
+        },
+        error: null,
+      },
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const result = await layer.auth.signIn("pm@groundwork.test", "pw");
+    expect(result.ok && result.session.user.enabled).toBe(true);
+  });
+
+  it("maps a session user without an email or metadata to empty display fields", async () => {
+    const mock = mockClient({
+      signIn: {
+        data: { session: sbSession({ email: undefined, user_metadata: {} }) },
+        error: null,
+      },
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const result = await layer.auth.signIn("pm@groundwork.test", "pw");
+    expect(
+      result.ok && {
+        email: result.session.user.email,
+        displayName: result.session.user.displayName,
+      },
+    ).toEqual({ email: "", displayName: "" });
+  });
+
+  it("treats a status just below 4xx as unavailable and the 4xx upper edge as invalid-credentials", async () => {
+    const below4xx = mockClient({
+      signIn: {
+        data: { session: null },
+        error: { message: "gateway hiccup", status: 399 },
+      },
+    });
+    const lower = createSupabaseData(CONFIG, {
+      createClient: below4xx.createClient,
+    });
+    await expect(lower.auth.signIn("pm@groundwork.test", "pw")).resolves.toEqual({
+      ok: false,
+      reason: "unavailable",
+      message: "Sign-in is unavailable: gateway hiccup",
+    });
+
+    const upper4xx = mockClient({
+      signIn: {
+        data: { session: null },
+        error: { message: "too many attempts", status: 499 },
+      },
+    });
+    const upper = createSupabaseData(CONFIG, {
+      createClient: upper4xx.createClient,
+    });
+    await expect(upper.auth.signIn("pm@groundwork.test", "pw")).resolves.toEqual({
+      ok: false,
+      reason: "invalid-credentials",
+      message: "Invalid email or password",
+    });
+  });
+
   it("builds a real supabase-js client when no factory is injected (no network at construction)", () => {
     const layer = createSupabaseData(CONFIG);
     expect(layer.auth).toBeDefined();

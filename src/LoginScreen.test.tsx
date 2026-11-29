@@ -190,4 +190,73 @@ describe("LoginScreen", () => {
     render(<LoginScreen />);
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("shows the provider's disabled-account message", async () => {
+    render(
+      <LoginScreen
+        auth={staticAuth({
+          ok: false,
+          reason: "disabled",
+          message: "This account has been disabled",
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("This account has been disabled");
+  });
+
+  it("shows the provider's unavailable message", async () => {
+    render(
+      <LoginScreen
+        auth={staticAuth({
+          ok: false,
+          reason: "unavailable",
+          message: "Sign-in is not available yet",
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Sign-in is not available yet");
+  });
+
+  it("shows the invalid-credentials message for an empty submit", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Invalid email or password");
+    expect(screen.queryByTestId("signed-in-home")).toBeNull();
+  });
+
+  it("signed-in home keeps the shell contract and shows the PM role label", async () => {
+    const { container } = render(<App />);
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "pm@groundwork.test" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "groundwork-dev" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    const identity = await screen.findByTestId("identity-line");
+    expect(identity.textContent).toContain("Pat Manager");
+    expect(identity.textContent).toContain("Property manager");
+    // Contract regression: app-shell + visible "Groundwork" survive sign-in.
+    expect(
+      container.querySelector('[data-testid="app-shell"]'),
+    ).toBeTruthy();
+    expect(container.textContent).toContain("Groundwork");
+    expect(screen.queryByTestId("login-screen")).toBeNull();
+  });
 });
+
+/** Auth double that always resolves with the given result (no delay). */
+function staticAuth(result: GroundworkSignInResult): GroundworkAuth {
+  return {
+    signIn: () => Promise.resolve(result),
+    signOut: () => Promise.resolve(),
+    getSession: () => Promise.resolve(null),
+    onAuthChange: () => () => {},
+  };
+}

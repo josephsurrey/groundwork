@@ -195,6 +195,95 @@ describe("stub auth (F-002)", () => {
     expect(seen).toEqual([]);
   });
 
+  it("rejects an empty email and empty password with invalid-credentials", async () => {
+    const layer = createStubData({ storage });
+    await expect(layer.auth.signIn("", "")).resolves.toEqual({
+      ok: false,
+      reason: "invalid-credentials",
+      message: "Invalid email or password",
+    });
+  });
+
+  it("rejects a disabled account whose password is also wrong as invalid-credentials", async () => {
+    // Documents check ordering: the password gate fires before the enabled gate.
+    const disabledSeed: StubSeedUser = {
+      email: "disabled@groundwork.test",
+      displayName: "Dana Disabled",
+      role: "gardening-team",
+      enabled: false,
+      password: STUB_FIXTURE_PASSWORD,
+    };
+    const layer = createStubData({ storage, seedUsers: [disabledSeed] });
+    await expect(
+      layer.auth.signIn("disabled@groundwork.test", "also-wrong"),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "invalid-credentials",
+      message: "Invalid email or password",
+    });
+  });
+
+  it("returns the canonical seed email even when signed in with different case", async () => {
+    const layer = createStubData({ storage });
+    const result = await layer.auth.signIn(
+      "PM@GROUNDWORK.TEST",
+      STUB_FIXTURE_PASSWORD,
+    );
+    expect(result.ok && result.session.user.email).toBe("pm@groundwork.test");
+  });
+
+  it("persists nothing and notifies nobody when sign-in fails", async () => {
+    const layer = createStubData({ storage });
+    const seen: Array<unknown> = [];
+    layer.auth.onAuthChange((session) => seen.push(session));
+
+    await layer.auth.signIn("pm@groundwork.test", "wrong-password");
+
+    expect(storage.map.has(STUB_SESSION_STORAGE_KEY)).toBe(false);
+    expect(seen).toEqual([]);
+    await expect(layer.auth.getSession()).resolves.toBeNull();
+  });
+
+  it("drops a persisted session whose seed user has since been disabled", async () => {
+    const enabled: StubSeedUser = {
+      email: "temp@groundwork.test",
+      displayName: "Temp User",
+      role: "lawn-team",
+      enabled: true,
+      password: STUB_FIXTURE_PASSWORD,
+    };
+    const first = createStubData({ storage, seedUsers: [enabled] });
+    await first.auth.signIn("temp@groundwork.test", STUB_FIXTURE_PASSWORD);
+
+    // Account disabled before the simulated reload:
+    const after = createStubData({
+      storage,
+      seedUsers: [{ ...enabled, enabled: false }],
+    });
+    await expect(after.auth.getSession()).resolves.toBeNull();
+  });
+
+  it("returns null from getSession on the same instance after signOut", async () => {
+    const layer = createStubData({ storage });
+    await layer.auth.signIn("pm@groundwork.test", STUB_FIXTURE_PASSWORD);
+    await layer.auth.signOut();
+    await expect(layer.auth.getSession()).resolves.toBeNull();
+  });
+
+  it("notifies every registered listener on sign-in and sign-out", async () => {
+    const layer = createStubData({ storage });
+    const first: Array<unknown> = [];
+    const second: Array<unknown> = [];
+    layer.auth.onAuthChange((session) => first.push(session));
+    layer.auth.onAuthChange((session) => second.push(session));
+
+    await layer.auth.signIn("lawn@groundwork.test", STUB_FIXTURE_PASSWORD);
+    await layer.auth.signOut();
+
+    expect(first).toHaveLength(2);
+    expect(second).toEqual(first);
+  });
+
   it.skipIf(!HAS_LOCAL_STORAGE)(
     "uses the real localStorage when no storage is injected",
     async () => {
