@@ -1,0 +1,96 @@
+// F-005 verification-pass guards: the M1 evidence pack's documentation
+// claims, pinned as permanent checks. The verify feature (F-005) confirms
+// these by hand once; these tests keep them true afterwards — if a required
+// amendment entry, guide step, or text-only guarantee is removed, the suite
+// fails instead of the evidence pack silently rotting.
+//
+// All assertions are on file text (docs and the repo tree) — no image or PDF
+// file is read by these tests (text-only working agreement).
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+
+const read = (relativePath: string): string =>
+  readFileSync(join(repoRoot, relativePath), "utf8");
+
+describe("M1 evidence-pack doc guards (F-005)", () => {
+  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework)", () => {
+    const doc = read("docs/superpowers/specs/2026-11-29-groundwork-design.md");
+    const sectionStart = doc.indexOf("## Amendment record");
+    expect(sectionStart).toBeGreaterThan(-1);
+    const amendments = doc.slice(sectionStart);
+    const datedEntries = amendments.match(/^- \*\*2026-11-30\*\*/gm) ?? [];
+    expect(datedEntries.length).toBeGreaterThanOrEqual(2);
+    // (d) of the first 2026-11-30 entry: the F-001 seam decision. Whitespace
+    // is tolerant because the doc hard-wraps prose mid-phrase.
+    expect(amendments).toMatch(/Data-layer\s+abstraction\s+decision\s+\(F-001/);
+    // The second 2026-11-30 entry: F-003's authorization-source rework.
+    expect(amendments).toMatch(/app_metadata\.role/);
+  });
+
+  it("m1 manual guide covers steps 1–10, each with an expected result (F-004 AC4)", () => {
+    const guide = read("docs/testing/m1.md");
+    const stepBodies = guide.split(/\*\*Step \d+ [—–-]/g).slice(1);
+    expect(stepBodies.length).toBe(10);
+    for (const [index, body] of stepBodies.entries()) {
+      expect(body, `guide step ${index + 1} states an expected result`).toContain(
+        "Expected:",
+      );
+    }
+  });
+
+  it("m1 manual guide is browser-only: fixture table plus a single start command (F-005 checklist item 4)", () => {
+    const guide = read("docs/testing/m1.md");
+    // The three fixture accounts a human needs, with the shared dev password.
+    expect(guide).toContain("pm@groundwork.test");
+    expect(guide).toContain("gardener@groundwork.test");
+    expect(guide).toContain("lawn@groundwork.test");
+    expect(guide).toContain("groundwork-dev");
+    // Start command and address a non-technical human can follow.
+    expect(guide).toContain("cmd /c pnpm dev");
+    expect(guide).toContain("http://localhost:5173");
+    // The phone check section exists (design doc §5 field conditions).
+    expect(guide).toContain("## Phone check");
+  });
+
+  it("AGENTS.md current state points at the M1 stage review and the testing guide (F-004 AC5)", () => {
+    const agents = read("AGENTS.md");
+    expect(agents).toMatch(/pending\s+PM\s+stage\s+review/);
+    expect(agents).toContain("docs/testing/m1.md");
+  });
+});
+
+describe("text-only repo guard (F-005 checklist item 9, static aspect)", () => {
+  // Image and PDF extensions — the file types the text-only working
+  // agreement forbids agents to add or read. An SVG is an image file.
+  const BANNED = /\.(png|jpe?g|gif|webp|ico|bmp|avif|tiff?|svg|pdf)$/i;
+  const SKIP_DIRS = new Set([
+    "node_modules",
+    "dist",
+    "devteam", // orchestrator runtime dir; untracked (see .gitignore)
+  ]);
+
+  function walk(dir: string): string[] {
+    const found: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".")) continue; // .git, .superpowers, …
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        found.push(...walk(full));
+      } else if (entry.isFile() && BANNED.test(entry.name)) {
+        found.push(full);
+      }
+      // Symlinks (entry.isSymbolicLink()) are skipped: a linked tree is not a
+      // committed file.
+    }
+    return found;
+  }
+
+  it("tracks no image or PDF files anywhere in the repo tree", () => {
+    expect(walk(repoRoot)).toEqual([]);
+  });
+});
