@@ -1,15 +1,16 @@
 {
-  "updatedAt": "2026-11-29T13:12:48.446Z",
+  "updatedAt": "2026-11-29T13:28:20.448Z",
   "features": [
     {
       "id": "F-001",
       "title": "M1 groundwork: app shell hardening + data-layer abstraction + login screen skeleton",
       "kind": "build",
       "milestone": "M1",
-      "status": "building",
+      "status": "testing",
       "createdAt": "2026-11-30T00:00:00.000Z",
       "sessions": {
-        "builderSession": "ses_dd8903b30ffetxSAPdzptAr18p"
+        "builderSession": "ses_dd8903b30ffetxSAPdzptAr18p",
+        "testerSession": "ses_dd881fcc9ffelj2aVaLPFjgFdK"
       }
     },
     {
