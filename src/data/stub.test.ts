@@ -892,3 +892,130 @@ describe("stub tasks (F-007)", () => {
     expect(second.tasks[0].photoRefs).toHaveLength(0);
   });
 });
+
+describe("stub tasks — boundaries (gv-tester, F-007)", () => {
+  let storage: ReturnType<typeof fakeStorage>;
+
+  beforeEach(() => {
+    storage = fakeStorage();
+  });
+
+  async function signedInLayer(now: () => string = () => new Date().toISOString()) {
+    const layer = createStubData({ storage, now });
+    const signedIn = await layer.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture gardener sign-in failed");
+    return layer;
+  }
+
+  it("accepts a description of exactly 2000 characters and refuses 2001", async () => {
+    const layer = await signedInLayer();
+    const atCap = await layer.tasks.createTask({
+      description: "a".repeat(2000),
+    });
+    expect(atCap).toMatchObject({ ok: true });
+    if (atCap.ok) {
+      expect(atCap.task.description).toHaveLength(2000);
+    }
+    await expect(
+      layer.tasks.createTask({ description: "a".repeat(2001) }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Describe the task in 2000 characters or fewer",
+    });
+  });
+
+  it("accepts exactly 2 photos (boundary) and stores both refs", async () => {
+    const layer = await signedInLayer();
+    const created = await layer.tasks.createTask({
+      description: "two photos",
+      photos: [
+        { bytes: new Uint8Array([1]), filename: "a.jpg", mime: "image/jpeg" },
+        { bytes: new Uint8Array([2]), filename: "b.png", mime: "image/png" },
+      ],
+    });
+    if (!created.ok) throw new Error("createTask refused two valid photos");
+    expect(created.task.photoRefs).toEqual([
+      "data:image/jpeg;base64,AQ==",
+      "data:image/png;base64,Ag==",
+    ]);
+  });
+
+  it("accepts a location note of exactly 500 characters (boundary)", async () => {
+    const layer = await signedInLayer();
+    const created = await layer.tasks.createTask({
+      description: "x",
+      location: { source: "manual", note: "n".repeat(500) },
+    });
+    if (!created.ok) throw new Error("createTask refused a 500-char note");
+    expect(created.task.location.note).toHaveLength(500);
+  });
+
+  it("refuses non-finite lat/lon/accuracyM values", async () => {
+    const layer = await signedInLayer();
+    for (const location of [
+      { source: "gps" as const, lat: Number.NaN, lon: 0 },
+      { source: "gps" as const, lat: 0, lon: Number.POSITIVE_INFINITY },
+      { source: "gps" as const, accuracyM: Number.NaN },
+    ]) {
+      await expect(
+        layer.tasks.createTask({ description: "x", location }),
+      ).resolves.toMatchObject({
+        ok: false,
+        reason: "invalid-input",
+        message: "Enter a valid location",
+      });
+    }
+    // Nothing was persisted by the refused creates.
+    await expect(layer.tasks.listRecentTasks(10)).resolves.toEqual({
+      ok: true,
+      tasks: [],
+    });
+  });
+
+  it("accepts resident fields of exactly 200 characters (boundary)", async () => {
+    const layer = await signedInLayer();
+    const created = await layer.tasks.createTask({
+      description: "x",
+      resident: { unit: "u".repeat(200), luminRef: "L".repeat(200) },
+    });
+    if (!created.ok) throw new Error("createTask refused 200-char fields");
+    expect(created.task.resident?.unit).toHaveLength(200);
+    expect(created.task.resident?.luminRef).toHaveLength(200);
+  });
+
+  it("treats negative, NaN, and fractional limits sanely (no crash, sane bounds)", async () => {
+    const layer = await signedInLayer();
+    await layer.tasks.createTask({ description: "x" });
+    // Negative and NaN limits collapse to an empty list.
+    await expect(layer.tasks.listRecentTasks(-1)).resolves.toEqual({
+      ok: true,
+      tasks: [],
+    });
+    await expect(layer.tasks.listRecentTasks(Number.NaN)).resolves.toEqual({
+      ok: true,
+      tasks: [],
+    });
+    // A fractional limit floors (1.9 -> 1 task); the app never sends one,
+    // but the seam must not return an unbounded list for it.
+    const fractional = await layer.tasks.listRecentTasks(1.9);
+    expect(fractional.ok).toBe(true);
+    if (fractional.ok) {
+      expect(fractional.tasks).toHaveLength(1);
+    }
+  });
+
+  it("refuses signed-out callers before validation (unauthorized wins over invalid-input)", async () => {
+    const layer = createStubData({ storage });
+    await expect(
+      layer.tasks.createTask({ description: "   " }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Sign in to capture tasks",
+    });
+  });
+});

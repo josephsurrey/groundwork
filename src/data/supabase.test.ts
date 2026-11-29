@@ -803,6 +803,10 @@ describe("supabase tasks adapter (F-007, mocked client)", () => {
         description: "x",
         resident: { unit: "u".repeat(201) },
       },
+      {
+        description: "x",
+        location: { source: "gps" as const, lat: Number.NaN, lon: 0 },
+      },
     ];
     for (const badInput of badInputs) {
       const { layer, mock } = signedInLayer();
@@ -811,6 +815,23 @@ describe("supabase tasks adapter (F-007, mocked client)", () => {
       expect(mock.upload).not.toHaveBeenCalled();
       expect(mock.insert).not.toHaveBeenCalled();
     }
+  });
+
+  it("accepts boundary-valid input: 2000-char description and exactly 2 photos reach the table (gv-tester)", async () => {
+    const { layer, mock } = signedInLayer();
+    const result = await layer.tasks.createTask({
+      description: "a".repeat(2000),
+      photos: [
+        { bytes: new Uint8Array([1]), filename: "a.jpg", mime: "image/jpeg" },
+        { bytes: new Uint8Array([2]), filename: "b.png", mime: "image/png" },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(mock.upload).toHaveBeenCalledTimes(2);
+    expect(mock.insert).toHaveBeenCalledTimes(1);
+    const row = mock.insert.mock.calls[0]?.[0];
+    expect(row?.description).toHaveLength(2000);
+    expect(row?.photo_refs).toHaveLength(2);
   });
 
   it("lists village-scoped rows newest-first via the ordered query", async () => {
