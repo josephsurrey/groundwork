@@ -55,6 +55,10 @@ export default function CaptureScreen({
       }
       const result = await tasks.createTask(input);
       if (!result.ok) {
+        // F-008 (tester fix, 2026-11-30): drop any previous capture's stale
+        // "Task captured." — a refusal must never sit beside a success text,
+        // or the screen reads as if the refused capture also landed.
+        setCaptured(false);
         setError(result.message);
       } else {
         setCaptured(true);

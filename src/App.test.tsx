@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import App from "./App";
 import { STUB_FIXTURE_PASSWORD } from "./data/stub";
@@ -155,4 +161,13 @@ it("gates #/capture behind sign-in like every other route (F-008)", async () => 
   await screen.findByTestId("login-screen");
   expect(screen.queryByTestId("capture-screen")).toBeNull();
   expect(screen.queryByTestId("signed-in-home")).toBeNull();
+});
+
+it("normalizes an unknown hash to #/ in the address bar (F-008 redirect)", async () => {
+  await signInAs("gardener@groundwork.test");
+  window.location.hash = "#/nope";
+  await screen.findByTestId("signed-in-home");
+  // Spec: "Unknown hashes behave deterministically (redirect to #/)" — the
+  // view lands on home AND the address bar is cleaned up.
+  await waitFor(() => expect(window.location.hash).toBe("#/"));
 });
