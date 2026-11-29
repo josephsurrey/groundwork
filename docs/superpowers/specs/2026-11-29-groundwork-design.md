@@ -307,3 +307,17 @@ enforces).
   vitest and the E2E harness) and a Supabase-backed adapter selected only
   when `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are present (keys
   stay outside the repo; secret-scan enforces).
+- **2026-11-30** — (F-003 rework, PM review) Authorization-source refinement
+  on the Supabase path: `app_metadata.role` is the authoritative role source
+  and the only thing the create-staff edge function authorizes against
+  (admin-only writes; any caller without it is denied), and
+  `user_metadata.role` is display-only. Supabase lets any signed-in user
+  edit their own user_metadata (self-service profile update), so F-002's
+  implicit user_metadata role storage would let a staff member self-grant
+  the property-manager role. The create-staff function writes the role of
+  PM-created accounts into app_metadata (user_metadata keeps display data),
+  and the client's session mapping reads the same source; the
+  user_metadata fallback remains for accounts created by hand in the
+  Supabase dashboard. Human setup consequence: the hosted property-manager
+  account must be provisioned with `app_metadata.role = 'property-manager'`
+  before the Supabase provider goes live.

@@ -560,3 +560,48 @@ describe("supabase accounts adapter (F-003, mocked fetch)", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("supabase session role precedence (F-003 rework, Amendment 2026-11-30)", () => {
+  it("prefers app_metadata.role over the self-editable user_metadata.role", async () => {
+    // user_metadata can be edited by the signed-in user themselves
+    // (self-service profile update), so a self-granted
+    // user_metadata.role="property-manager" must not win.
+    const { createClient } = mockClient({
+      getSession: {
+        data: {
+          session: sbSession({
+            app_metadata: { role: "gardening-team" },
+            user_metadata: {
+              display_name: "Pat Manager",
+              role: "property-manager",
+            },
+          }),
+        },
+        error: null,
+      },
+    });
+    const layer = createSupabaseData(CONFIG, { createClient });
+    const session = await layer.auth.getSession();
+    expect(session?.user.role).toBe("gardening-team");
+  });
+
+  it("falls back to user_metadata.role only when app_metadata carries no role (hand-created accounts)", async () => {
+    const { createClient } = mockClient({
+      getSession: {
+        data: {
+          session: sbSession({
+            app_metadata: {},
+            user_metadata: {
+              display_name: "Pat Manager",
+              role: "property-manager",
+            },
+          }),
+        },
+        error: null,
+      },
+    });
+    const layer = createSupabaseData(CONFIG, { createClient });
+    const session = await layer.auth.getSession();
+    expect(session?.user.role).toBe("property-manager");
+  });
+});

@@ -11,7 +11,8 @@ import type { GroundworkSession } from "./data/types";
  * "Groundwork" text are contractual (smoke gate + E2E first-launch) and stay
  * present in both signed-out and signed-in states. The rest of the signed-in
  * home is minimal and lands fully in F-004.
- */function SignedInHome({ session }: { session: GroundworkSession }) {
+ */
+function SignedInHome({ session }: { session: GroundworkSession }) {
   const [signingOut, setSigningOut] = useState(false);
 
   async function handleSignOut() {

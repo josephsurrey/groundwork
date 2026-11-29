@@ -40,11 +40,15 @@ export interface SupabaseAuthClient {
 export interface SupabaseAuthSession {
   user: {
     email?: string;
+    /** Admin-only (never self-editable) — the role authorization source. */
+    app_metadata?: Record<string, unknown>;
     user_metadata?: Record<string, unknown>;
   };
   /** The caller's JWT; sent to the create-staff function (F-003). */
   access_token?: string;
-}interface SupabaseAuthErrorLike {
+}
+
+interface SupabaseAuthErrorLike {
   message: string;
   status?: number;
 }
@@ -64,11 +68,13 @@ export interface SupabaseAdapterDeps {
  * values stay outside the repo (secret-scan enforces).
  *
  * supabase-js persists its own session (device-local by default), so the
- * adapter does not add a second persistence layer. Roles arrive in
- * user_metadata (set at account creation, F-003); until then the fallback
- * only covers accounts created by hand in the Supabase dashboard.
- * Disabled accounts cannot sign in through Supabase Auth at all, so any
- * session that resolves is treated as enabled.
+ * adapter does not add a second persistence layer. Roles are read from
+ * app_metadata — admin-only, written by the create-staff function, and the
+ * same authoritative source the function authorizes against (Amendment
+ * 2026-11-30; user_metadata is self-editable, so its role is display-only).
+ * The user_metadata fallback covers accounts created by hand in the
+ * Supabase dashboard. Disabled accounts cannot sign in through Supabase
+ * Auth at all, so any session that resolves is treated as enabled.
  */
 export function createSupabaseData(
   config: DataProviderConfig,
@@ -95,6 +101,7 @@ export function createSupabaseData(
 
   function mapSession(sbSession: SupabaseAuthSession): GroundworkSession {
     const email = sbSession.user.email ?? "";
+    const appMetadata = sbSession.user.app_metadata ?? {};
     const metadata = sbSession.user.user_metadata ?? {};
     const rawName = metadata.display_name;
     const displayName =
@@ -105,7 +112,10 @@ export function createSupabaseData(
       user: {
         email,
         displayName,
-        role: roleFromMetadata(metadata.role),
+        // app_metadata is the authoritative role source (Amendment
+        // 2026-11-30): user_metadata.role is self-editable and only a
+        // display fallback for hand-created dashboard accounts.
+        role: roleFromMetadata(appMetadata.role ?? metadata.role),
         enabled: true,
       },
     };

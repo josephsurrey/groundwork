@@ -104,7 +104,10 @@ export interface GroundworkData {
   accounts: GroundworkAccounts;
 }
 
-/** Provider-selection config, sourced from env in src/data/index.ts. */export interface DataProviderConfig {
+/**
+ * Provider-selection config, sourced from env in src/data/index.ts.
+ */
+export interface DataProviderConfig {
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   /**
