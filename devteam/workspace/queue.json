@@ -1,0 +1,48 @@
+{
+  "updatedAt": "2026-11-29T13:12:48.446Z",
+  "features": [
+    {
+      "id": "F-001",
+      "title": "M1 groundwork: app shell hardening + data-layer abstraction + login screen skeleton",
+      "kind": "build",
+      "milestone": "M1",
+      "status": "building",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "sessions": {
+        "builderSession": "ses_dd8903b30ffetxSAPdzptAr18p"
+      }
+    },
+    {
+      "id": "F-002",
+      "title": "M1: sign-in against pluggable auth backend (stub seed users + Supabase adapter)",
+      "kind": "build",
+      "milestone": "M1",
+      "status": "planned",
+      "createdAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "F-003",
+      "title": "M1: staff account management + PM role gating (PM creates staff logins)",
+      "kind": "build",
+      "milestone": "M1",
+      "status": "planned",
+      "createdAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "F-004",
+      "title": "M1: signed-in shell + phone-usable chrome + M1 manual testing guide",
+      "kind": "build",
+      "milestone": "M1",
+      "status": "planned",
+      "createdAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "F-005",
+      "title": "M1: pre-stage-review verification pass (verify)",
+      "kind": "verify",
+      "milestone": "M1",
+      "status": "planned",
+      "createdAt": "2026-11-30T00:00:00.000Z"
+    }
+  ]
+}
