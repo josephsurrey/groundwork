@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>Groundwork — Dev Team</title>
+<style>
+  :root {
+    --bg: #0e1011; --panel: #15171a; --inset: #101214; --border: #262a2f;
+    --text: #d7dade; --dim: #87909a; --faint: #5b636d;
+    --accent: #4c8dff; --ok: #3fb96f; --warn: #d29922; --bad: #e5534b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 13px/1.5 Consolas, "Cascadia Mono", ui-monospace, "Segoe UI", monospace;
+    padding: 14px;
+  }
+  code, .mono { font-family: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  h1, h2, h3 { font-weight: 600; }
+
+  /* ---------- header strip ---------- */
+  #topbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    border: 1px solid var(--border); background: var(--panel); padding: 8px 12px;
+  }
+  #topbar .title { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px;
+    border: 1px solid var(--border); color: var(--dim); font-size: 11.5px;
+    background: var(--inset); white-space: nowrap;
+  }
+  .chip b { color: var(--text); font-weight: 600; }
+  .chip.ok    { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+  .chip.bad   { color: var(--bad);  border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
+  .chip.warn  { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+  .chip.accent{ color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+  #statepill { font-size: 11.5px; padding: 2px 10px; font-weight: 700; letter-spacing: 0.08em; }
+  .dot { width: 8px; height: 8px; display: inline-block; border-radius: 50%; background: var(--faint); }
+  .dot.alive { background: var(--ok); animation: pulse 2s ease-in-out infinite; }
+  .dot.warn { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  #spacer { flex: 1; }
+  #pausebtn {
+    background: none; border: 1px solid var(--border); color: var(--dim);
+    font: inherit; font-size: 11.5px; padding: 2px 10px; cursor: pointer;
+  }
+  #pausebtn:hover { color: var(--text); border-color: var(--dim); }
+
+  /* ---------- layout ---------- */
+  #grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  @media (max-width: 980px) { #grid { grid-template-columns: 1fr; } }
+
+  section { border: 1px solid var(--border); background: var(--panel); min-width: 0; }
+  section > h2 {
+    margin: 0; padding: 6px 12px; font-size: 11px; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--dim); font-weight: 600;
+    border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px;
+  }
+  section > h2 .right { margin-left: auto; font-weight: 400; letter-spacing: 0; text-transform: none; }
+  .body { padding: 10px 12px; }
+  .muted { color: var(--dim); }
+  .faint { color: var(--faint); }
+
+  /* ---------- halt banner ---------- */
+  #halt { display: none; border: 1px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--panel)); color: var(--bad); padding: 10px 12px; margin-top: 14px; font-size: 13px; }
+  #halt .kind { font-weight: 700; letter-spacing: 0.06em; }
+
+  /* ---------- active turn ---------- */
+  #turn-hero { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; padding: 12px; border-bottom: 1px solid var(--border); }
+  #turn-agent { font-size: 17px; font-weight: 700; }
+  #turn-phase { color: var(--accent); font-weight: 600; }
+  #turn-elapsed { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #turn-sub { padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; flex-wrap: wrap; }
+  .meter { width: 120px; height: 6px; border: 1px solid var(--border); background: var(--inset); }
+  .meter i { display: block; height: 100%; }
+  #feed { padding: 6px 0; max-height: 340px; overflow-y: auto; }
+  .act { display: flex; gap: 8px; padding: 3px 12px; border-bottom: 1px dotted var(--border); font-size: 12.5px; align-items: baseline; }
+  .act:last-child { border-bottom: none; }
+  .act .t { color: var(--faint); font-size: 11px; flex: 0 0 58px; font-variant-numeric: tabular-nums; }
+  .act .ic { flex: 0 0 14px; color: var(--accent); text-align: center; }
+  .act.say .ic { color: var(--dim); }
+  .act.prompt .ic { color: var(--ok); }
+  .act .tx { min-width: 0; word-break: break-word; }
+  .act .st { color: var(--faint); }
+
+  /* ---------- timeline ---------- */
+  #timeline { padding: 6px 0; max-height: 420px; overflow-y: auto; }
+  .evt { display: flex; gap: 8px; padding: 2.5px 12px; font-size: 12.5px; align-items: baseline; border-left: 2px solid transparent; }
+  .evt .t { color: var(--faint); font-size: 11px; flex: 0 0 58px; font-variant-numeric: tabular-nums; }
+  .evt .tx { min-width: 0; word-break: break-word; color: var(--dim); }
+  .evt.ok    { border-left-color: var(--ok); }   .evt.ok .tx    { color: var(--text); }
+  .evt.bad   { border-left-color: var(--bad); }  .evt.bad .tx   { color: var(--bad); }
+  .evt.warn  { border-left-color: var(--warn); } .evt.warn .tx  { color: var(--warn); }
+  .evt.info  { border-left-color: var(--accent); } .evt.info .tx { color: var(--text); }
+  .evt.dim .tx { color: var(--faint); }
+
+  /* ---------- features ---------- */
+  .feat { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .feat:last-child { border-bottom: none; }
+  .feat-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .feat-id { font-weight: 700; }
+  .feat-title { color: var(--text); }
+  .stepper { display: inline-flex; margin-top: 6px; }
+  .stepper span {
+    font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 10px;
+    border: 1px solid var(--border); border-left: none; color: var(--faint); background: var(--inset);
+  }
+  .stepper span:first-child { border-left: 1px solid var(--border); }
+  .stepper span.done { background: color-mix(in srgb, var(--accent) 18%, var(--inset)); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+  .stepper span.here { color: var(--accent); border-color: var(--accent); position: relative; }
+  .stepper span.here::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); }
+  .stepper span.rejected { color: var(--bad); border-color: var(--bad); }
+  .feat-meta { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 11.5px; }
+  .verdict { padding: 0 7px; border: 1px solid var(--border); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
+  .verdict.PASS, .verdict.APPROVE, .verdict.MERGED { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+  .verdict.FAIL, .verdict.REJECT { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
+  .verdict.ESCALATE { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+  .verdict.plain { color: var(--dim); font-weight: 400; }
+  .feat-note { margin-top: 6px; color: var(--dim); font-size: 12px; word-break: break-word; }
+  .sess { color: var(--faint); }
+  .fdone { margin-top: 10px; border-top: 1px solid var(--border); }
+  .fdone summary { cursor: pointer; padding: 8px 12px; color: var(--faint); font-size: 12px; user-select: none; }
+  .fdone summary:hover { color: var(--text); }
+  .frow { display: flex; gap: 8px; align-items: baseline; padding: 3px 12px; font-size: 12px; }
+  .frow .feat-id { flex: 0 0 auto; }
+  .frow-title { color: var(--dim); flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .frow .verdict { flex: 0 0 auto; }
+
+  /* ---------- quality / git ---------- */
+  .scen { display: inline-flex; gap: 5px; align-items: center; padding: 1px 8px; border: 1px solid var(--border); font-size: 11.5px; margin: 2px 4px 2px 0; background: var(--inset); }
+  .scen.ok { color: var(--ok); } .scen.bad { color: var(--bad); }
+  .gate { display: inline-flex; padding: 1px 8px; border: 1px solid var(--border); font-size: 11.5px; margin: 2px 4px 2px 0; background: var(--inset); }
+  .gate.ok { color: var(--ok); } .gate.bad { color: var(--bad); }
+  .br { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; font-size: 12.5px; flex-wrap: wrap; }
+  .br .name { font-weight: 600; }
+  .cm { padding: 2px 0; font-size: 12px; display: flex; gap: 8px; align-items: baseline; }
+  .cm .h { color: var(--accent); }
+  .cm .d { color: var(--faint); font-size: 11px; flex: 0 0 auto; }
+  .cm .ref { color: var(--ok); font-size: 11px; }
+  .cm .s { color: var(--dim); min-width: 0; word-break: break-word; }
+
+  /* ---------- api health ---------- */
+  #apihealth .hero { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  #apihealth .big { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #apihealth .spark { display: flex; align-items: flex-end; gap: 2px; height: 34px; margin: 8px 0 2px; }
+  #apihealth .spark i {
+    display: block; width: 9px; min-height: 1px; background: var(--accent);
+    border: none; opacity: 0.85;
+  }
+  #apihealth .spark i.dim { opacity: 0.3; }
+  #apihealth .evts { margin-top: 8px; border-top: 1px dotted var(--border); }
+  #apihealth .evts .evt { padding: 2px 0; }
+
+  /* ---------- grant / quota ---------- */
+  #grant .gbar {
+    height: 10px; border: 1px solid var(--border); margin: 8px 0 4px;
+    background: transparent; position: relative; overflow: hidden;
+  }
+  #grant .gfill {
+    position: absolute; inset: 0 auto 0 0; background: var(--accent);
+  }
+  #grant .gfull { background: var(--bad, #b00); }
+  #grant dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 6px 0 0; }
+  #grant dt { color: var(--faint); }
+  #grant dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+  /* ---------- api reliability block ---------- */
+  #apihealth .rel { margin-top: 10px; border-top: 1px dotted var(--border); padding-top: 8px; }
+  #apihealth .reldays { margin-top: 6px; }
+  #apihealth .reldays .day {
+    display: grid; grid-template-columns: 46px 1fr 1fr; gap: 8px;
+    padding: 1px 0; font-variant-numeric: tabular-nums;
+  }
+  #apihealth .reldays .dbar {
+    height: 8px; border: 1px solid var(--border); position: relative; overflow: hidden;
+  }
+  #apihealth .reldays .dbar i { position: absolute; inset: 0 auto 0 0; background: var(--bad, #b00); }
+
+  details.rawlog { border: 1px solid var(--border); background: var(--panel); }
+  details.rawlog summary { padding: 6px 12px; cursor: pointer; color: var(--dim); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; }
+  details.rawlog pre { margin: 0; padding: 10px 12px; font-size: 11.5px; color: var(--dim); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; border-top: 1px solid var(--border); }
+
+  #err { display: none; border: 1px solid var(--warn); color: var(--warn); padding: 6px 12px; margin-top: 14px; font-size: 12px; }
+
+  #alerts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 14px; }
+  #alerts:empty { display: none; }
+  #alerts .chip { font-size: 12px; padding: 3px 10px; }
+
+  /* ---------- roadmap ---------- */
+  #roadmap { border: 1px solid var(--border); background: var(--panel); margin-top: 14px; }
+  #ms-strip { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 12px; }
+  .ms {
+    display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px;
+    border: 1px solid var(--border); background: var(--inset); font-size: 11.5px; color: var(--faint);
+  }
+  .ms .id { font-weight: 700; }
+  .ms.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+  .ms.review { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+  .ms.active { color: var(--accent); border-color: var(--accent); box-shadow: none; }
+  .ms .mark { font-size: 12px; }
+  #nextup { padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12.5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+  #nextup .nx { color: var(--accent); font-weight: 700; }
+  details.mslist { border-top: 1px solid var(--border); }
+  details.mslist summary { padding: 6px 12px; cursor: pointer; color: var(--dim); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; }
+  .msrow { display: flex; gap: 10px; padding: 5px 12px; border-top: 1px dotted var(--border); font-size: 12px; align-items: baseline; }
+  .msrow .id { flex: 0 0 52px; font-weight: 700; }
+  .msrow .t { flex: 0 0 220px; color: var(--text); }
+  .msrow .st { flex: 1; color: var(--dim); min-width: 0; word-break: break-word; }
+  .msrow .st b { color: var(--ok); font-weight: 600; }
+  .msrow .ft { color: var(--faint); flex: 0 0 auto; }
+</style>
+</head>
+<body>
+  <div id="topbar">
+    <span class="title">GROUNDWORK — DEV TEAM</span>
+    <span id="statepill" class="chip">…</span>
+    <span id="stats" class="chip">…</span>
+    <span id="spendchip" class="chip">…</span>
+    <span id="modelchip" class="chip accent">…</span>
+    <span id="apichip" class="chip" title="provider status + live throughput — details in the API health panel">…</span>
+    <span id="spacer"></span>
+    <span id="livechip" class="chip"><span class="dot" id="livedot"></span><span id="livetext">…</span></span>
+    <button id="pausebtn" type="button">pause</button>
+  </div>
+
+  <div id="alerts"></div>
+
+  <div id="halt"><span class="kind" id="halt-kind"></span> <span id="halt-reason"></span><br /><span class="muted">Resume: <code>node scripts\run.mjs --resume</code> (recoverable halts auto-resume from <code>--loop</code>)</span></div>
+  <div id="err"></div>
+
+  <div id="roadmap">
+    <h2 style="margin:0;padding:6px 12px;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--dim);border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;">Roadmap <span class="right" id="rm-when" style="margin-left:auto;font-weight:400;letter-spacing:0;text-transform:none;"></span></h2>
+    <div id="ms-strip"></div>
+    <div id="nextup"></div>
+    <details class="mslist">
+      <summary>All milestones — status as recorded in the build plan</summary>
+      <div id="ms-list"></div>
+    </details>
+  </div>
+
+  <div id="grid">
+    <div class="col">
+      <section>
+        <h2>Active turn <span class="right" id="turn-when"></span></h2>
+        <div id="turn-hero">
+          <span id="turn-agent" class="muted">no agent running</span>
+          <span id="turn-phase"></span>
+          <span id="turn-elapsed"></span>
+        </div>
+        <div id="turn-sub"></div>
+        <div id="feed"><div class="act"><span class="tx muted">—</span></div></div>
+      </section>
+
+      <section>
+        <h2>Orchestrator timeline <span class="right" id="tl-when"></span></h2>
+        <div id="timeline"><div class="evt dim"><span class="tx">—</span></div></div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section>
+        <h2>Features <span class="right" id="feat-when"></span></h2>
+        <div id="features"></div>
+      </section>
+
+      <section>
+        <h2>Quality <span class="right" id="q-when"></span></h2>
+        <div class="body" id="quality"></div>
+      </section>
+
+      <section>
+        <h2>API health <span class="right" id="api-when"></span></h2>
+        <div class="body" id="apihealth"><span class="muted">…</span></div>
+      </section>
+
+      <section>
+        <h2>Grant &amp; quota <span class="right" id="grant-when"></span></h2>
+        <div class="body" id="grant"><span class="muted">…</span></div>
+      </section>
+
+      <section>
+        <h2>Git — devteam/* <span class="right" id="git-when"></span></h2>
+        <div class="body" id="git"></div>
+      </section>
+
+      <details class="rawlog">
+        <summary>Raw log</summary>
+        <pre id="rawlog"></pre>
+      </details>
+    </div>
+  </div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ utils */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const agoOf = (iso) => {
+  if (!iso) return null;
+  return Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+};
+const ago = (iso) => {
+  const s = agoOf(iso);
+  if (s == null) return "";
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+};
+const dur = (sec) => {
+  if (sec == null) return "—";
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h > 0 ? `${h}h ${String(m).padStart(2, "0")}m` : m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+};
+const clockOf = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour12: false }) : "");
+const clean = (s) => String(s ?? "").replace(/\uFFFD/g, "");
+const fmtK = (n) => {
+  if (n == null) return "—";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}k`;
+  return String(n);
+};
+
+const TOOL_ICON = (name) => {
+  const n = String(name ?? "").toLowerCase();
+  if (/shell|bash|terminal/.test(n)) return "$";
+  if (/edit|write|patch/.test(n)) return "\u270E";
+  if (/read/.test(n)) return "\u2234";
+  if (/glob|grep|search|find/.test(n)) return "\u2219";
+  if (/webfetch|fetch|web/.test(n)) return "\u2192";
+  return "\u25CF";
+};
+
+/* ------------------------------------------------- log parsing (client) */
+function parseLog(lines) {
+  const events = [];
+  let lastTurnStart = null;
+  let lastGates = null;
+  for (const raw of lines) {
+    const m = clean(raw).match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (!m) continue;
+    const ts = m[1];
+    const msg = m[2];
+    let kind = "dim";
+    if (/HALT|FATAL|failed \(|exceeded|REFUS/i.test(msg)) kind = "bad";
+    else if (/rate.?limit|backing off|retry/i.test(msg)) kind = "warn";
+    else if (/APPROVED & MERGED|gate re-verification|finished in|Auto-resum/i.test(msg)) kind = "ok";
+    else if (/Feature |turn \(session/i.test(msg)) kind = "info";
+    else if (/Pre-flight|session .* recorded|Resuming|verdict/i.test(msg)) kind = "dim";
+
+    if (/turn \(session/.test(msg)) lastTurnStart = ts;
+    const g = msg.match(/gate re-verification: (.*)$/);
+    if (g) {
+      lastGates = [...g[1].matchAll(/(\S+?)=(\S+)/g)].map(([_, n, v]) => ({ n, v }));
+    }
+    events.push({ ts, msg, kind });
+  }
+  return { events, lastTurnStart, lastGates };
+}
+
+/* ------------------------------------------------------------- rendering */
+let lastData = null;
+let paused = false;
+
+function render(d) {
+  const p = d.pipeline;
+  const halted = !!p.halted;
+  const a = d.active;
+
+  /* topbar */
+  const stateEl = $("statepill");
+  const parkedNow = halted && p.halted?.parkedUntil && Date.parse(p.halted.parkedUntil) > Date.now();
+  stateEl.textContent = parkedNow ? "PARKED (auto-retry)" : halted ? "HALTED" : "RUNNING";
+  stateEl.className = `chip ${halted ? (parkedNow ? "warn" : "bad") : "ok"}`;
+  const statuses = {};
+  for (const f of d.features) statuses[f.status] = (statuses[f.status] ?? 0) + 1;
+  const queueTxt = Object.entries(statuses).map(([k, v]) => `${k}:${v}`).join(" ") || "empty";
+  $("stats").innerHTML =
+    `merged <b>${p.featuresDone}</b> · cycles <b>${p.cyclesDone}</b> · up <b>${dur(agoOf(p.startedAt))}</b> · queue <b>${esc(queueTxt)}</b>` +
+    (d.turnsToday ? ` · <span title="agent turns finishing today">turns today <b>${d.turnsToday}</b></span>` : "");
+
+  /* spend */
+  const u = d.usage;
+  $("spendchip").innerHTML = u && u.sessions
+    ? `tokens <b title="input">in ${fmtK(u.input)}</b> · <b title="output">out ${fmtK(u.output)}</b>` +
+      (u.reasoning ? ` · <span title="reasoning">think ${fmtK(u.reasoning)}</span>` : "") +
+      ` <span class="muted" title="opencode sessions across the dev-team agents">${u.sessions} sessions${u.cost ? ` · $${u.cost.toFixed(2)}` : ""}</span>`
+    : `tokens <b>—</b>`;
+  const activeModel = d.active?.agent
+    ? d.models?.[String(d.active.agent).replace(/^gv-/, "")] ?? d.models?.default : d.models?.default;
+  $("modelchip").innerHTML = `model <b>${esc(activeModel ?? "?")}</b>`;
+
+  /* api health — compact topbar chip so it is visible on open, no layout shift */
+  const apiChip = d.api ?? {};
+  const stc = apiChip.status ?? {};
+  const stCls2 = stc.state === "ok" ? "ok" : stc.state === "degraded" ? "warn" : stc.state === "down" ? "bad" : "";
+  const tpChip = a?.throughput ?? null;
+  $("apichip").innerHTML =
+    `<span class="dot ${stCls2}"></span><b>${esc(String(activeModel ?? "?").split("/")[0] || "?")}</b> ${esc(stc.label ?? "?")}` +
+    (tpChip ? ` · <b title="avg generated tokens/sec, last 10 requests">${esc(tpChip.avgTokPerSec)}</b> tok/s` : "") +
+    (apiChip.lastHour && (apiChip.lastHour.rateLimit + apiChip.lastHour.timeout + apiChip.lastHour.quota + apiChip.lastHour.network > 0)
+      ? ` · <span class="warn" title="429s / timeouts / quota / network errors in the last hour">${apiChip.lastHour.rateLimit + apiChip.lastHour.timeout + apiChip.lastHour.quota + apiChip.lastHour.network} err/1h</span>`
+      : "");
+  $("apichip").className = `chip ${stCls2}`;
+
+  /* halt banner */
+  $("halt").style.display = halted ? "block" : "none";
+  if (halted) {
+    $("halt-kind").textContent = parkedNow ? `${p.halted.kind} — parked, auto-retry` : p.halted.kind ?? "halt";
+    $("halt-reason").textContent = clean(p.halted.reason ?? "");
+  }
+
+  /* roadmap */
+  const rm = d.roadmap ?? [];
+  const MARKS = { done: "\u2713", review: "\u25CF", active: "\u25D0", queued: "\u25CB" };
+  const doneCount = rm.filter((m) => m.state === "done").length;
+  const current =
+    rm.find((m) => (m.features ?? []).some((f) => !["done", "rejected"].includes(f.status))) ??
+    rm.find((m) => m.state !== "done");
+  $("rm-when").textContent = rm.length
+    ? `${doneCount}/${rm.length} done${current ? ` · current: ${current.id} ${current.title}` : " · all done"}`
+    : "build plan not found";
+  $("ms-strip").innerHTML = rm.map((m) =>
+    `<span class="ms ${esc(m.state)}" title="${esc(m.title)}${m.status ? ` — ${esc(clean(m.status))} (${esc(m.statusAt ?? "")})` : ""}">` +
+    `<span class="mark">${MARKS[m.state] ?? "\u25CB"}</span><span class="id">${esc(m.id)}</span></span>`).join("");
+  if (current) {
+    const hasActive = current.features.some((f) => !["done", "rejected"].includes(f.status));
+    const gating = hasActive ? "features in the queue (below)"
+      : current.state === "review" ? "code-complete — verification/review in progress"
+      : current.state === "active" ? "features in the queue (below)"
+      : "queued, not started";
+    const nextFeats = current.features.map((f) =>
+      `<span class="chip">${esc(f.id)} ${esc(f.status)}${f.reworks ? ` (rework ${f.reworks})` : ""}</span>`).join(" ");
+    $("nextup").innerHTML =
+      `<span class="nx">NEXT UP</span><span><b>${esc(current.id)}</b> ${esc(current.title)}</span>` +
+      `<span class="muted">— ${esc(gating)}</span>${nextFeats}`;
+  } else {
+    $("nextup").innerHTML = rm.length
+      ? `<span class="nx">NEXT UP</span><span class="muted">all milestones in the plan are done</span>`
+      : `<span class="nx">NEXT UP</span><span class="muted">no build plan found yet — the roadmap appears once the planner records milestones</span>`;
+  }
+  $("ms-list").innerHTML = rm.map((m) => {
+    const stBits = [
+      m.status ? `<b>${esc(clean(m.status))}</b>` : `<span class="faint">no status recorded yet</span>`,
+      m.statusAt ? ` (${esc(m.statusAt)})` : "",
+      m.review ? ` · review: ${esc(clean(m.review))} (${esc(m.reviewAt ?? "")})` : "",
+    ].join("");
+    const ft = m.features.length
+      ? m.features.map((f) => `${f.id}:${f.status}`).join(", ")
+      : "";
+    return `<div class="msrow"><span class="id" style="color:var(--${m.state === "done" ? "ok" : m.state === "queued" ? "faint" : "accent"})">${esc(m.id)}</span><span class="t">${esc(m.title)}</span><span class="st">${stBits}</span><span class="ft">${esc(ft)}</span></div>`;
+  }).join("");
+
+  /* alerts */
+  const alerts = [];
+  if (p.halted?.parkedUntil && Date.parse(p.halted.parkedUntil) > Date.now()) {
+    const mins = Math.round((Date.parse(p.halted.parkedUntil) - Date.now()) / 60000);
+    const quota = p.halted.kind === "quota";
+    alerts.push(
+      `<span class="chip ${quota ? "warn" : "warn"}">parked: ${esc(p.halted.kind)} — auto-retry in ${mins < 60 ? `${mins} min` : `${(mins / 60).toFixed(1)} h`}` +
+      `${quota ? " (provider grant exhausted — nothing burning; resumes by itself if the grant resets)" : " · note in workspace\\review-notes\\"}</span>`,
+    );
+  }
+  if (p.plannerBlockedUntil && Date.parse(p.plannerBlockedUntil) > Date.now()) {
+    alerts.push(`<span class="chip warn">planner reports nothing queueable — re-checking ${esc(dur(Math.round((Date.parse(p.plannerBlockedUntil) - Date.now()) / 1000)))} (no tokens burning)</span>`);
+  }
+  for (const [kind, n] of Object.entries(p.failStreak ?? {})) {
+    if (n >= 2) {
+      const lastAt = p.failStreakNewest?.[kind] ? Date.parse(p.failStreakNewest[kind]) : null;
+      const ageH = lastAt !== null ? (Date.now() - lastAt) / 3600000 : null;
+      const agoTxt = ageH === null ? "unknown when"
+        : ageH < 1 ? `${Math.round(ageH * 60)} min ago`
+        : ageH < 48 ? `${Math.round(ageH)} h ago`
+        : `${Math.round(ageH / 24)} d ago`;
+      if (ageH !== null && ageH < 3) {
+        alerts.push(`<span class="chip warn">${esc(kind)} failed ${n}× consecutively — recovery ladder active (last: ${agoTxt})</span>`);
+      } else {
+        alerts.push(`<span class="chip" title="The streak counter only clears when a feature reaches a terminal state; this one is carried over from an older failure storm while a long-running feature works through its stages. No failures of this kind recently — nothing to do.">${esc(kind)} streak ${n}× — stale, last failed ${agoTxt} (clears at the next merged feature)</span>`);
+      }
+    }
+  }
+  if (d.notes?.length) {
+    const latest = d.notes[0];
+    alerts.push(`<span class="chip"><a href="/api/note?name=${encodeURIComponent(latest.file)}" target="_blank" title="pipeline incident notes — for PM/human review">📋 ${d.notes.length} incident note${d.notes.length > 1 ? "s" : ""} — latest ${esc(latest.file)}</a></span>`);
+  }
+  if (d.backoff?.active) {
+    alerts.push(`<span class="chip warn">backing off (level ${d.backoff.level}) until ${esc(clockOf(d.backoff.until))} — then auto-retry</span>`);
+  }
+  if (a && a.lastActivityAgoSeconds != null && a.lastActivityAgoSeconds >= 600) {
+    alerts.push(`<span class="chip bad">model idle ${esc(dur(a.lastActivityAgoSeconds))} — turn may be killed by the inactivity timer</span>`);
+  }
+  // activityUnknown = the 50-message window is capped or pruned, so "idle"
+  // cannot be derived from it — the orchestrator's own inactivity killer has
+  // the real signal; saying "model idle 49h" on an alive turn was a lie.
+  if (a && a.activityUnknown) {
+    alerts.push(`<span class="chip" title="the session API only exposes the 50 newest messages and killed turns get pruned, so long-session activity age is not derivable here; the orchestrator kills genuinely idle turns at the inactivity timeout">model activity age unknown (session window capped) — turn alive ${esc(dur(a.ageSeconds))}, heartbeat fresh</span>`);
+  }
+  if (!halted && a && a.ageSeconds >= 600) {
+    alerts.push(`<span class="chip bad">no heartbeat for ${esc(dur(a.ageSeconds))} — orchestrator may be down (run.cmd restarts it if it exited)</span>`);
+  }
+  if (!halted && !a && p.startedAt) {
+    alerts.push(`<span class="chip">no agent turn right now — idle between stages or waiting on backoff</span>`);
+  }
+  $("alerts").innerHTML = alerts.join("");
+
+  /* active turn */
+  const { events, lastTurnStart } = parseLog(d.log ?? []);
+  if (a && a.agent) {
+    $("turn-agent").innerHTML = `${esc(a.agent)}`;
+    $("turn-agent").className = "";
+    $("turn-phase").textContent = `${a.featureId ?? "?"} · ${a.phase ?? "?"}`;
+    const turnElapsed = lastTurnStart ? agoOf(lastTurnStart) : null;
+    $("turn-elapsed").textContent = turnElapsed != null ? dur(turnElapsed) : "";
+    $("turn-when").textContent = `started ${clockOf(lastTurnStart)}`;
+    const rec = a.lastActivityAgoSeconds;
+    let cls = "bad", label = `no model activity yet`;
+    if (a.activityUnknown) {
+      cls = "warn";
+      label = `model activity unknown — turn alive ${dur(a.ageSeconds)}`;
+    } else if (rec != null) {
+      if (rec < 90) { cls = "ok"; label = `model active ${rec}s ago`; }
+      else if (rec < 600) { cls = "warn"; label = `model idle ${dur(rec)}`; }
+      else { cls = "bad"; label = `model idle ${dur(rec)} — timer may kill this turn`; }
+    }
+    $("turn-sub").innerHTML =
+      `<span class="chip ${cls}"><span class="dot ${cls}"></span>${esc(label)}</span>` +
+      (a.inFlightSinceSeconds != null
+        ? `<span class="chip accent" title="a model request is in flight right now — the feed stays quiet until it returns">model call in flight ${esc(dur(a.inFlightSinceSeconds))}</span>`
+        : "") +
+      `<span class="chip">${a.messageCount ?? 0} msgs in session</span>` +
+      (a.turnTokens && (a.turnTokens.input || a.turnTokens.output)
+        ? `<span class="chip" title="tokens consumed by this session so far">this turn: in ${fmtK(a.turnTokens.input)} · out ${fmtK(a.turnTokens.output)}${a.turnTokens.reasoning ? ` · think ${fmtK(a.turnTokens.reasoning)}` : ""}</span>`
+        : "") +
+      `<span class="chip">heartbeat ${esc(dur(a.ageSeconds))} ago</span>` +
+      `<span class="chip sess">session …${esc(String(a.sessionId ?? "?").slice(-8))}</span>`;
+    const feed = (a.recent ?? []);
+    $("feed").innerHTML = feed.length
+      ? feed.map((r) =>
+          `<div class="act ${esc(r.kind)}">` +
+          `<span class="t">${esc(clockOf(r.at ? new Date(r.at).toISOString() : null))}</span>` +
+          `<span class="ic">${r.kind === "tool" ? esc(TOOL_ICON(r.text.split(":")[0])) : r.kind === "prompt" ? "\u25B6" : "\u00B7"}</span>` +
+          `<span class="tx">${esc(clean(r.text))}${r.status ? ` <span class="st">[${esc(r.status)}]</span>` : ""}</span></div>`).join("")
+      : `<div class="act"><span class="tx muted">no activity captured yet this turn</span></div>`;
+  } else {
+    $("turn-agent").textContent = "no agent running";
+    $("turn-agent").className = "muted";
+    $("turn-phase").textContent = "";
+    $("turn-elapsed").textContent = "";
+    $("turn-when").textContent = "";
+    $("turn-sub").innerHTML = `<span class="chip">orchestrator idle, backing off, or waiting on a halt</span>`;
+    $("feed").innerHTML = `<div class="act"><span class="tx muted">—</span></div>`;
+  }
+
+  /* timeline */
+  const lastEvtTs = events.length ? events[events.length - 1].ts : null;
+  $("tl-when").textContent = lastEvtTs ? `last entry ${ago(lastEvtTs)}` : "";
+  $("timeline").innerHTML = events.slice(-40).reverse().map((e) =>
+    `<div class="evt ${e.kind}"><span class="t">${esc(clockOf(e.ts))}</span><span class="tx">${esc(e.msg)}</span></div>`).join("")
+    || `<div class="evt dim"><span class="tx">no log yet</span></div>`;
+
+  /* features — active/planned first at full detail, finished features
+     collapsed into compact one-line rows (2026-11-09: 16-feature queues buried
+     the feature being worked on under a wall of merged cards) */
+  const featCard = (f) => {
+        const tv = f.artifacts.testVerdict?.json, pv = f.artifacts.pmVerdict?.json;
+        const stageIdx = f.stage.idx;
+        const stages = ["spec", "build", "test", "pm", "merged"].map((s, i) => {
+          let cls = "";
+          if (f.status === "rejected" && i === 4) cls = "rejected";
+          else if (i < stageIdx || (f.status === "done" && i === 4)) cls = "done";
+          else if (i === stageIdx && stageIdx < 4) cls = "here";
+          return `<span class="${cls}">${s}</span>`;
+        }).join("");
+        const badges = [
+          tv ? `<span class="verdict ${esc(tv.verdict)}" title="${esc(clean(tv.summary)).slice(0, 400)}">${esc(tv.verdict)}</span>` : "",
+          pv ? `<span class="verdict ${esc(pv.decision)}" title="${esc(clean(pv.rationale)).slice(0, 400)}">${esc(pv.decision)}</span>` : "",
+          f.status === "done" ? `<span class="verdict PASS">MERGED</span>` : "",
+          f.reworks ? `<span class="verdict plain">rework ${f.reworks}</span>` : "",
+        ].filter(Boolean).join(" ");
+        const arts = Object.entries(f.artifacts).filter(([, v]) => v)
+          .map(([k, v]) =>
+            `<a href="/api/file?feature=${encodeURIComponent(f.id)}&name=${encodeURIComponent(v.file)}" target="_blank" title="${esc(v.file)} · ${ago(v.mtime)}">${esc(k)}</a>`).join(" · ");
+        const sessions = Object.entries(f.sessions ?? {})
+          .map(([k, v]) => `<span class="sess" title="${esc(v)}">${esc(k.replace("Session", ""))} …${esc(String(v).slice(-6))}</span>`).join(" ");
+        const reason = pv?.rationale ?? tv?.summary ?? "";
+        return `<div class="feat">
+          <div class="feat-head"><span class="feat-id">${esc(f.id)}</span><span class="feat-title">${esc(f.title)}</span></div>
+          <div class="stepper">${stages}</div>
+          <div class="feat-meta">${badges || `<span class="verdict plain">${esc(f.stage.label)}</span>`}<span class="muted">${esc(f.kind)}${f.milestone ? " · " + esc(f.milestone) : ""}</span></div>
+          ${reason ? `<div class="feat-note">${esc(clean(String(reason))).slice(0, 340)}${String(reason).length > 340 ? "…" : ""}</div>` : ""}
+          <div class="feat-meta muted">${arts}${sessions ? " · " + sessions : ""}</div>
+        </div>`;
+  };
+  const featRow = (f) =>
+    `<div class="frow"><span class="feat-id">${esc(f.id)}</span><span class="frow-title" title="${esc(f.title)}">${esc(f.title)}</span><span class="verdict ${f.status === "done" ? "PASS" : "REJECT"}">${f.status === "done" ? "MERGED" : "SKIPPED"}</span></div>`;
+  const active = d.features.filter((f) => !["done", "rejected"].includes(f.status));
+  const finished = d.features.filter((f) => ["done", "rejected"].includes(f.status));
+  $("feat-when").textContent = `${active.length} active · ${finished.length} finished`;
+  const mergedN = finished.filter((f) => f.status === "done").length;
+  const skippedN = finished.length - mergedN;
+  $("features").innerHTML =
+    (active.length
+      ? active.map(featCard).join("")
+      : `<div class="feat muted">no active feature — the planner runs when the queue empties</div>`) +
+    (finished.length
+      ? `<details class="fdone"><summary>${mergedN} merged${skippedN ? ` · ${skippedN} skipped` : ""} — show</summary>${finished.map(featRow).join("")}</details>`
+      : "");
+
+  /* quality: e2e + gates */
+  const e = d.e2e;
+  const { lastGates } = parseLog(d.log ?? []);
+  const gateChips = (lastGates ?? []).map((g) =>
+    `<span class="gate ${/ok|true/i.test(g.v) ? "ok" : "bad"}">${esc(g.n)} ${esc(g.v)}</span>`).join("");
+  const checksOf = (s) => (Array.isArray(s.checks) ? s.checks.length : s.checks ?? null);
+  const scenChips = (e?.scenarios ?? []).map((s) =>
+    `<span class="scen ${s.ok ? "ok" : "bad"}" title="${esc((s.checks ?? []).map((c) => `${c.ok ? "\u2713" : "\u2717"} ${c.name ?? ""}`).join("\n")).slice(0, 500)}">${s.ok ? "\u2713" : "\u2717"} ${esc(s.name)} <span class="muted">${checksOf(s) ?? "?"}ck</span></span>`).join("");
+  $("quality").innerHTML =
+    (e
+      ? `<div style="margin-bottom:6px"><span class="chip ${e.ok ? "ok" : "bad"}">E2E ${e.ok ? "PASSED" : "FAILED"}</span> <span class="muted" title="${esc(d.e2eAt ?? "")}">ran ${ago(d.e2eAt)}</span></div>${scenChips}`
+      : `<div class="muted" style="margin-bottom:6px">no E2E report yet</div>`) +
+    (gateChips ? `<div style="margin-top:8px"><span class="muted">last pre-merge gates:</span><br>${gateChips}</div>` : "");
+  $("q-when").textContent = e ? `${(e.scenarios ?? []).length} scenarios · ${(e.scenarios ?? []).reduce((n, s) => n + (Array.isArray(s.checks) ? s.checks.length : s.checks ?? 0), 0)} checks` : "";
+
+  /* api health */
+  const api = d.api ?? {};
+  const st = api.status ?? {};
+  const stCls = st.state === "ok" ? "ok" : st.state === "degraded" ? "warn" : st.state === "down" ? "bad" : "";
+  const activeProvider = String(activeModel ?? "").split("/")[0] || "provider";
+  const tp = a?.throughput ?? null;
+  const lh = api.lastHour ?? {};
+  const lhChips = [
+    ["ok", lh.ok], ["429", lh.rateLimit], ["timeout", lh.timeout],
+    ["quota", lh.quota], ["net", lh.network],
+  ].filter(([, n]) => n > 0)
+    .map(([n, c]) => `<span class="chip ${n === "ok" ? "ok" : "warn"}">${esc(n)} <b>${c}</b>${n === "ok" ? "" : " (1h)"}</span>`)
+    .join("");
+  const maxTps = tp ? Math.max(...tp.samples.map((s) => s.tokPerSec), 1) : 1;
+  const spark = tp
+    ? `<div class="spark" title="generated tokens/sec per assistant message (output + reasoning, incl. in-message tool calls) — last ${tp.samples.length} requests">` +
+      tp.samples.map((s, i) =>
+        `<i class="${i === tp.samples.length - 1 ? "" : "dim"}" style="height:${Math.max(6, Math.round((s.tokPerSec / maxTps) * 100))}%" title="${esc(`${clockOf(s.at)} — ${s.tokPerSec} tok/s · ${s.outTokens} tok in ${s.durSec}s`)}"></i>`).join("") +
+      `</div>`
+    : "";
+  const apiEvents = (api.events ?? []).slice(0, 6).map((e) =>
+    `<div class="evt ${e.kind === "ok" ? "ok" : e.kind}"><span class="t">${esc(clockOf(e.at))}</span><span class="tx">${esc(clean(e.label))}</span></div>`).join("");
+  $("apihealth").innerHTML =
+    `<div class="hero">` +
+    `<span class="chip ${stCls}"><span class="dot ${stCls}"></span>${esc(activeProvider)}: ${esc(st.label ?? "?")}</span>` +
+    (tp
+      ? `<span class="big" title="generated tokens per second, latest assistant message (incl. reasoning, incl. in-message tool calls)">${esc(tp.lastTokPerSec)}</span><span class="muted">tok/s now</span>` +
+        `<span class="muted">avg <b>${esc(tp.avgTokPerSec)}</b> · latency <b>${esc(tp.avgLatencySec)}s</b>/req</span>`
+      : `<span class="muted">no requests in the current session yet</span>`) +
+    `</div>` +
+    spark +
+    (lhChips ? `<div style="margin-top:6px">${lhChips}</div>` : "") +
+    (apiEvents ? `<div class="evts">${apiEvents}</div>` : `<div class="muted" style="margin-top:8px">no classified API events in the log yet</div>`);
+  $("api-when").textContent = st.at ? `since ${clockOf(st.at)}` : "";
+
+  /* api reliability: lost minutes per day, failure kinds, self-heal count */
+  const rel = d.apiStats ?? {};
+  const KIND_NAME = { rate_limit: "rate limited (429)", timeout: "timeouts", network: "network", unknown: "unknown", inactivity: "inactivity", context: "context", quota: "quota", auth: "auth" };
+  const fmtMin = (m) => (m >= 600 ? `${(m / 60).toFixed(1)} h` : `${Math.round(m)} min`);
+  const relBits = [];
+  if (rel.windowDays) {
+    relBits.push(
+      `<div style="margin-bottom:6px"><span class="chip ${rel.degradedOngoing ? (rel.degradedOngoing.recovering ? "warn" : "bad") : "ok"}">${
+        rel.degradedOngoing
+          ? rel.degradedOngoing.recovering
+            ? `recovering — turn in flight since ${esc(clockOf(rel.degradedOngoing.recoveryAt))}`
+            : `degraded NOW — ${fmtMin(rel.degradedOngoing.min)} since first failure (${esc(clockOf(rel.degradedOngoing.start))})`
+          : "provider stable"
+      }</span> ` +
+      `<span class="muted">${rel.okTurns} turns ok · avg ${rel.avgTurnSec ? Math.round(rel.avgTurnSec / 60) : "?"} min/turn · ${rel.selfHealed} failure streaks self-healed (no human input) · ${esc(rel.windowDays)}-day window</span></div>`,
+    );
+    const dChips = Object.entries(rel.downtimeByKind ?? {})
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, m]) => `<span class="chip warn" title="minutes lost in failure streaks dominated by this kind — quota hours live in the Grant panel">${esc(KIND_NAME[k] ?? k)} <b>${esc(fmtMin(m))}</b> lost</span>`)
+      .join("");
+    if (dChips) relBits.push(`<div style="margin-bottom:6px">${dChips}</div>`);
+    const maxOk = Math.max(...(rel.days ?? []).map((x) => x.ok), 1);
+    relBits.push(
+      `<div class="reldays">` +
+      (rel.days ?? []).map((x) =>
+        `<div class="day"><span class="muted">${esc(x.date.slice(5))}</span>` +
+        `<span class="dbar" title="${x.ok} turns ok on ${esc(x.date)}"><i style="width:${Math.round((x.ok / maxOk) * 100)}%"></i></span>` +
+        `<span class="${x.degradedMin > 0 ? "" : "faint"}" title="minutes lost to failed-turn streaks on ${esc(x.date)} (excl. quota)">${x.degradedMin > 0 ? `${x.degradedMin} min lost` : "—"}</span></div>`).join("") +
+      `</div>`,
+    );
+  }
+  if (relBits.length) {
+    $("apihealth").innerHTML += `<div class="rel">${relBits.join("")}</div>`;
+  }
+
+  /* grant & quota: epoch usage vs 100M + time lost to quota outages */
+  const gl = d.pipeline?.grant ?? null;
+  const qo = d.quotaOutages ?? {};
+  const GRANT_LIMIT = 100_000_000; // per key generation (human, 2026-11-13); dahl exposes no remaining-quota query
+  const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : `${Math.round(n)}`);
+  const fmtH = (h) => (h >= 48 ? `${(h / 24).toFixed(1)} d` : `${h.toFixed(1)} h`);
+  const used = gl ? (gl.in ?? 0) + (gl.out ?? 0) + (gl.reasoning ?? 0) : null;
+  const gPct = used === null ? 0 : Math.min(100, (used / GRANT_LIMIT) * 100);
+  const gBits = [];
+  if (qo.current) {
+    gBits.push(`<div style="margin-bottom:6px"><span class="chip ${qo.current.recovering ? "warn" : "warn"}">${
+      qo.current.recovering
+        ? `quota outage — <b>recovery turn in flight</b> since ${esc(clockOf(qo.current.recoveryAt))} (provider responding again; chip clears when it lands) — outage began ${esc(clockOf(qo.current.start))}`
+        : `quota outage NOW — ${esc(fmtH(qo.current.hours))} so far (since ${esc(clockOf(qo.current.start))}, parked + auto-retrying, nothing burning)`
+    }</span></div>`);
+  }
+  if (qo.totalHours > 0 || qo.current) {
+    gBits.push(
+      `<dl><dt>time lost to quota</dt><dd><b>${esc(fmtH(qo.totalHours))}</b> across ${qo.count} outage(s)</dd>` +
+      (qo.last ? `<dt>last outage</dt><dd>${esc(fmtH(qo.last.hours))} (${esc(qo.last.start.slice(5, 16).replace("T", " "))} → ${esc(qo.last.end.slice(11, 16))}Z)</dd>` : "") +
+      `</dl>`,
+    );
+  } else {
+    gBits.push(`<div class="muted">no quota outages in the log</div>`);
+  }
+  if (gl) {
+    gBits.push(
+      `<div class="gbar" title="${esc(`${gPct.toFixed(1)}% of the current 100M-token generation`)}"><div class="gfill ${gPct >= 95 ? "gfull" : ""}" style="width:${gPct.toFixed(1)}%"></div></div>` +
+      `<dl>` +
+      `<dt>this key-generation</dt><dd><b>${esc(fmtTok(used))}</b> / 100M tokens (${gPct.toFixed(1)}%)</dd>` +
+      `<dt>breakdown</dt><dd>in ${esc(fmtTok(gl.in))} · out ${esc(fmtTok(gl.out))}${gl.reasoning ? ` · reasoning ${esc(fmtTok(gl.reasoning))}` : ""}</dd>` +
+      `<dt>epoch started</dt><dd>${esc(clockOf(gl.startedAt))}${gl.exhaustedAt ? ` — <b>exhausted ${esc(clockOf(gl.exhaustedAt))}, waiting for reset/top-up</b>` : ""}</dd>` +
+      `</dl>` +
+      `<div class="muted" style="margin-top:4px">as metered by the orchestrator (session deltas); provider accounting may differ — dahl cannot be queried for remaining quota</div>`,
+    );
+    const epochDays = (Date.now() - Date.parse(gl.startedAt)) / 86_400_000;
+    if (epochDays > 0.05 && used > 0) {
+      const perDay = used / epochDays;
+      const daysLeft = perDay > 0 ? (GRANT_LIMIT - used) / perDay : Infinity;
+      gBits.push(
+        `<div style="margin-top:4px">burn <b>${esc(fmtTok(perDay))}</b>/day across the epoch → 100M horizon ~${daysLeft > 30 ? "30+ d" : esc(`${daysLeft.toFixed(1)} d`)} <span class="muted">(elapsed wall-clock, incl. outage hours)</span></div>`,
+      );
+    }
+  } else {
+    gBits.push(`<div class="muted" style="margin-top:6px">no grant data yet — accounting starts after the next orchestrator restart</div>`);
+  }
+  $("grant").innerHTML = gBits.join("");
+  $("grant-when").textContent = gl?.startedAt ? `epoch since ${clockOf(gl.startedAt)}` : "";
+
+  /* git */
+  const g = d.git;
+  $("git").innerHTML =
+    (g.branches?.length ?? 0
+      ? `<div style="margin-bottom:6px">` + g.branches.map((b) => {
+          const rel = b.name === "devteam/main"
+            ? `<span class="verdict PASS">trunk</span>`
+            : b.ahead === 0 ? `<span class="verdict PASS">merged</span>`
+            : `<span class="verdict plain">+${b.ahead} ahead${b.behind ? ` · ${b.behind} behind` : ""}</span>`;
+          return `<div class="br"><span class="name">${esc(b.name)}</span>${rel}<span class="faint">${esc(b.sha)}</span><span class="muted" style="min-width:0;word-break:break-word">${esc(clean(b.subject))}</span></div>`;
+        }).join("") + `</div>`
+      : `<div class="muted">no devteam/* branches yet</div>`) +
+    (g.commits?.length ?? 0
+      ? g.commits.slice(0, 10).map((c) =>
+          `<div class="cm"><span class="h">${esc(c.h)}</span><span class="d">${ago(c.date)}</span>${c.refs ? `<span class="ref">${esc(clean(c.refs))}</span>` : ""}<span class="s">${esc(clean(c.subject))}</span></div>`).join("")
+      : "") +
+    (g.devteamRepoCommits?.length ?? 0
+      ? `<div class="muted" style="margin-top:8px">dev-team repo (harness/docs):</div>` +
+        g.devteamRepoCommits.slice(0, 5).map((c) =>
+          `<div class="cm"><span class="h">${esc(c.h)}</span><span class="d">${ago(c.date)}</span><span class="s">${esc(clean(c.subject))}</span></div>`).join("")
+      : "");
+  $("git-when").textContent = g.commits?.length ? `${g.commits.length} recent commits` : "";
+
+  /* raw log */
+  $("rawlog").textContent = clean((d.log ?? []).join("\n")) || "(no log yet)";
+
+  /* liveness of the dashboard data itself */
+  const fresh = a?.alive || !halted;
+  $("livedot").className = `dot ${halted ? "warn" : a ? (a.alive ? "alive" : "warn") : "alive"}`;
+  $("livetext").textContent = `${clockOf(d.now)} · ${paused ? "PAUSED" : "3s"}`;
+  $("err").style.display = "none";
+  lastData = d;
+}
+
+/* --------------------------------------------------------------- polling */
+async function tick() {
+  if (paused) return;
+  try {
+    const r = await fetch("/api/summary", { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    render(await r.json());
+  } catch (err) {
+    const e = $("err");
+    e.style.display = "block";
+    e.textContent = `fetch failed: ${err.message} — retrying…`;
+  }
+}
+$("pausebtn").addEventListener("click", () => {
+  paused = !paused;
+  $("pausebtn").textContent = paused ? "resume" : "pause";
+  $("livetext").textContent = `${clockOf(new Date().toISOString())} · ${paused ? "PAUSED" : "3s"}`;
+});
+tick();
+setInterval(tick, 3000);
+</script>
+</body>
+</html>
