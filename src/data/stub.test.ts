@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  STUB_ACCOUNTS_STORAGE_KEY,
   STUB_FIXTURE_PASSWORD,
   STUB_SESSION_STORAGE_KEY,
   createStubData,
@@ -298,6 +299,268 @@ describe("stub auth (F-002)", () => {
 
     await reloaded.auth.signOut();
     expect(localStorage.getItem(STUB_SESSION_STORAGE_KEY)).toBeNull();
+    },
+  );
+});
+
+describe("stub accounts (F-003)", () => {
+  let storage: ReturnType<typeof fakeStorage>;
+
+  beforeEach(() => {
+    storage = fakeStorage();
+  });
+
+  /** jsdom here may not expose localStorage; that test is skipped when absent. */
+  const HAS_LOCAL_STORAGE = typeof localStorage !== "undefined";
+
+  /** Signs the property manager in so PM-only account calls are authorized. */
+  async function asManager() {
+    const layer = createStubData({ storage });
+    const signedIn = await layer.auth.signIn(
+      "pm@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture PM sign-in failed");
+    return layer;
+  }
+
+  it("lists the seed accounts for the property manager", async () => {
+    const layer = await asManager();
+    const result = await layer.accounts.listAccounts();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.accounts.map((account) => account.email)).toEqual([
+      "gardener@groundwork.test",
+      "lawn@groundwork.test",
+      "pm@groundwork.test",
+    ]);
+    // Public users never carry the stub password.
+    for (const account of result.accounts) {
+      expect(account).not.toHaveProperty("password");
+    }
+  });
+
+  it("creates an account and it appears in listAccounts with the chosen role", async () => {
+    const layer = await asManager();
+    const created = await layer.accounts.createAccount({
+      email: "Nora@Groundwork.test",
+      password: "harvest-2026",
+      displayName: "  Nora Newgardener  ",
+      role: "gardening-team",
+    });
+    expect(created).toEqual({
+      ok: true,
+      account: {
+        email: "nora@groundwork.test",
+        displayName: "Nora Newgardener",
+        role: "gardening-team",
+        enabled: true,
+      },
+    });
+    const list = await layer.accounts.listAccounts();
+    if (!list.ok) throw new Error("listAccounts failed");
+    expect(
+      list.accounts.find((account) => account.email === "nora@groundwork.test"),
+    ).toEqual({
+      email: "nora@groundwork.test",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+      enabled: true,
+    });
+  });
+
+  it("a created account can sign in and its session survives a reload", async () => {
+    const layer = await asManager();
+    const created = await layer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "lawn-team",
+    });
+    if (!created.ok) throw new Error("createAccount failed");
+    await layer.auth.signOut();
+
+    const reloaded = createStubData({ storage });
+    const result = await reloaded.auth.signIn(
+      "nora@groundwork.test",
+      "harvest-2026",
+    );
+    expect(result).toEqual({
+      ok: true,
+      session: {
+        user: {
+          email: "nora@groundwork.test",
+          displayName: "Nora Newgardener",
+          role: "lawn-team",
+          enabled: true,
+        },
+      },
+    });
+    await expect(reloaded.auth.getSession()).resolves.toMatchObject({
+      user: { email: "nora@groundwork.test" },
+    });
+  });
+
+  it("rejects a non-PM caller with unauthorized (gardening-team and signed-out)", async () => {
+    const layer = createStubData({ storage });
+    await expect(layer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    })).resolves.toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can manage staff accounts",
+    });
+    await expect(layer.accounts.listAccounts()).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    await expect(layer.accounts.setAccountEnabled("pm@groundwork.test", false))
+      .resolves.toMatchObject({ ok: false, reason: "unauthorized" });
+
+    const gardenerLayer = createStubData({ storage });
+    await gardenerLayer.auth.signIn("gardener@groundwork.test", STUB_FIXTURE_PASSWORD);
+    await expect(gardenerLayer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    })).resolves.toMatchObject({ ok: false, reason: "unauthorized" });
+  });
+
+  it("rejects duplicate emails case-insensitively", async () => {
+    const layer = await asManager();
+    await expect(layer.accounts.createAccount({
+      email: "PM@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Pat Manager",
+      role: "property-manager",
+    })).resolves.toEqual({
+      ok: false,
+      reason: "duplicate-email",
+      message: "An account with this email already exists",
+    });
+  });
+
+  it("rejects invalid input: bad email, empty display name, bad role, short password", async () => {
+    const layer = await asManager();
+    const base = {
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    } as const;
+    await expect(
+      layer.accounts.createAccount({ ...base, email: "not-an-email" }),
+    ).resolves.toMatchObject({ ok: false, reason: "invalid-input" });
+    await expect(
+      layer.accounts.createAccount({
+        ...base,
+        email: "nora@groundwork.test",
+        displayName: "   ",
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Enter a display name",
+    });
+    await expect(
+      layer.accounts.createAccount({
+        ...base,
+        email: "nora@groundwork.test",
+        role: "resident" as never,
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: "invalid-input" });
+    await expect(
+      layer.accounts.createAccount({
+        email: "nora@groundwork.test",
+        password: "short",
+        displayName: base.displayName,
+        role: base.role,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Password must be at least 8 characters",
+    });
+  });
+
+  it("a disabled account cannot sign in and gets a clear error", async () => {
+    const layer = await asManager();
+    await layer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    });
+    const disabled = await layer.accounts.setAccountEnabled(
+      "nora@groundwork.test",
+      false,
+    );
+    expect(disabled).toMatchObject({ ok: true, account: { enabled: false } });
+
+    const reloaded = createStubData({ storage });
+    await expect(
+      reloaded.auth.signIn("nora@groundwork.test", "harvest-2026"),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "disabled",
+      message: "This account has been disabled",
+    });
+  });
+
+  it("setAccountEnabled toggles seed accounts and reports unknown ids", async () => {
+    const layer = await asManager();
+    const disabled = await layer.accounts.setAccountEnabled(
+      "gardener@groundwork.test",
+      false,
+    );
+    expect(disabled).toMatchObject({
+      ok: true,
+      account: { email: "gardener@groundwork.test", enabled: false },
+    });
+    const enabled = await layer.accounts.setAccountEnabled(
+      "gardener@groundwork.test",
+      true,
+    );
+    expect(enabled).toMatchObject({ ok: true, account: { enabled: true } });
+    await expect(
+      layer.accounts.setAccountEnabled("ghost@groundwork.test", false),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "not-found",
+      message: "No account found for this email",
+    });
+  });
+
+  it("reports unavailable instead of silently dropping a create when storage fails", async () => {
+    const layer = await asManager();
+    storage.setItem = () => {
+      throw new Error("quota");
+    };
+    await expect(layer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    })).resolves.toMatchObject({ ok: false, reason: "unavailable" });
+  });
+
+  it.skipIf(!HAS_LOCAL_STORAGE)(
+    "persists created accounts in real localStorage under the namespaced key",
+    async () => {
+    const layer = createStubData();
+    await layer.auth.signIn("pm@groundwork.test", STUB_FIXTURE_PASSWORD);
+    await layer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    });
+    expect(localStorage.getItem(STUB_ACCOUNTS_STORAGE_KEY)).toContain(
+      "nora@groundwork.test",
+    );
     },
   );
 });

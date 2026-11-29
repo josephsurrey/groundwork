@@ -4,13 +4,19 @@ import type { DataProviderConfig, GroundworkData } from "./types";
 
 export type {
   DataProviderConfig,
+  GroundworkAccounts,
   GroundworkAuth,
+  GroundworkCreateAccountResult,
   GroundworkData,
+  GroundworkListAccountsResult,
+  GroundworkNewAccount,
   GroundworkRole,
   GroundworkSession,
+  GroundworkSetAccountEnabledResult,
   GroundworkSignInResult,
   GroundworkUser,
 } from "./types";
+export { GROUNDWORK_ROLES } from "./types";
 
 export type DataProviderName = "stub" | "supabase";
 

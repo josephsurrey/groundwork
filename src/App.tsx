@@ -1,14 +1,9 @@
 import { useEffect, useState } from "react";
 import { data } from "./data";
 import LoginScreen from "./LoginScreen";
-import type { GroundworkRole, GroundworkSession } from "./data/types";
-
-/** Role display text per design doc §7.2. */
-const ROLE_LABELS: Record<GroundworkRole, string> = {
-  "property-manager": "Property manager",
-  "gardening-team": "Gardening team",
-  "lawn-team": "Lawn team",
-};
+import AccountsScreen from "./AccountsScreen";
+import { ROLE_LABELS } from "./roles";
+import type { GroundworkSession } from "./data/types";
 
 /**
  * Signed-in home (F-002): identity line with the current user's display name
@@ -16,8 +11,7 @@ const ROLE_LABELS: Record<GroundworkRole, string> = {
  * "Groundwork" text are contractual (smoke gate + E2E first-launch) and stay
  * present in both signed-out and signed-in states. The rest of the signed-in
  * home is minimal and lands fully in F-004.
- */
-function SignedInHome({ session }: { session: GroundworkSession }) {
+ */function SignedInHome({ session }: { session: GroundworkSession }) {
   const [signingOut, setSigningOut] = useState(false);
 
   async function handleSignOut() {
@@ -44,8 +38,26 @@ function SignedInHome({ session }: { session: GroundworkSession }) {
   );
 }
 
+/**
+ * Minimal hash routing (F-003): hash-based so deep links like #/accounts work
+ * under `vite preview` with no server rewrites. Routes other than #/accounts
+ * fall through to the signed-in home.
+ */
+function useHashRoute(): string {
+  const [hash, setHash] = useState(() =>
+    typeof window === "undefined" ? "" : window.location.hash,
+  );
+  useEffect(() => {
+    const onHashChange = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  return hash;
+}
+
 export default function App() {
   const [session, setSession] = useState<GroundworkSession | null>(null);
+  const hash = useHashRoute();
 
   useEffect(() => {
     let active = true;
@@ -61,12 +73,30 @@ export default function App() {
     };
   }, []);
 
+  const onAccountsRoute = hash.startsWith("#/accounts");
+
   return (
     <main data-testid="app-shell">
       {session === null ? (
         <LoginScreen onSignedIn={setSession} />
       ) : (
-        <SignedInHome session={session} />
+        <>
+          <nav aria-label="Primary">
+            <a href="#/">Home</a>
+            {/* §7.12: account management is property-manager only, so the
+                link is visible to nobody else. */}
+            {session.user.role === "property-manager" ? (
+              <a href="#/accounts" data-testid="nav-accounts">
+                Accounts
+              </a>
+            ) : null}
+          </nav>
+          {onAccountsRoute ? (
+            <AccountsScreen session={session} />
+          ) : (
+            <SignedInHome session={session} />
+          )}
+        </>
       )}
     </main>
   );

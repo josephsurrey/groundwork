@@ -72,3 +72,25 @@ describe("data layer", () => {
     expect(() => unsubscribe()).not.toThrow();
   });
 });
+
+describe("account seam (F-003)", () => {
+  it("exposes no account-deletion method on any provider (§7.17: disable only)", () => {
+    const layers = [
+      createStubData({}),
+      createSupabaseData({
+        supabaseUrl: "https://example.supabase.co",
+        supabaseAnonKey: "anon-key",
+      }),
+    ];
+    for (const layer of layers) {
+      expect(Object.keys(layer.accounts).sort()).toEqual([
+        "createAccount",
+        "listAccounts",
+        "setAccountEnabled",
+      ]);
+      for (const method of Object.keys(layer.accounts)) {
+        expect(method).not.toMatch(/delete|remove|destroy/i);
+      }
+    }
+  });
+});

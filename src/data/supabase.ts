@@ -1,11 +1,16 @@
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
 import type {
   DataProviderConfig,
+  GroundworkAccounts,
+  GroundworkCreateAccountResult,
   GroundworkData,
   GroundworkRole,
   GroundworkSession,
+  GroundworkSetAccountEnabledResult,
   GroundworkSignInResult,
+  GroundworkListAccountsResult,
 } from "./types";
+import { GROUNDWORK_ROLES } from "./types";
 
 /**
  * The slice of supabase-js the adapter uses, declared structurally so tests
@@ -37,6 +42,8 @@ export interface SupabaseAuthSession {
     email?: string;
     user_metadata?: Record<string, unknown>;
   };
+  /** The caller's JWT; sent to the create-staff function (F-003). */
+  access_token?: string;
 }interface SupabaseAuthErrorLike {
   message: string;
   status?: number;
@@ -45,13 +52,9 @@ export interface SupabaseAuthSession {
 export interface SupabaseAdapterDeps {
   /** Injectable for tests; defaults to the real supabase-js createClient. */
   createClient?: (supabaseUrl: string, anonKey: string) => SupabaseAuthClient;
+  /** Injectable for tests; defaults to global fetch (F-003 edge calls). */
+  fetchFn?: typeof fetch;
 }
-
-const ROLES: GroundworkRole[] = [
-  "property-manager",
-  "gardening-team",
-  "lawn-team",
-];
 
 /**
  * Supabase-backed provider (F-002): email + password sign-in via
@@ -81,9 +84,13 @@ export function createSupabaseData(
     deps.createClient ??
     ((url: string, anonKey: string) => createSupabaseJsClient(url, anonKey));
   const client = createClient(config.supabaseUrl, config.supabaseAnonKey);
+  const fetchFn = deps.fetchFn ?? fetch;
+  // Captured so narrowing survives into the closures below.
+  const supabaseUrl = config.supabaseUrl;
+  const supabaseAnonKey = config.supabaseAnonKey;
 
   function roleFromMetadata(value: unknown): GroundworkRole {
-    return ROLES.find((role) => role === value) ?? "gardening-team";
+    return GROUNDWORK_ROLES.find((role) => role === value) ?? "gardening-team";
   }
 
   function mapSession(sbSession: SupabaseAuthSession): GroundworkSession {
@@ -104,7 +111,88 @@ export function createSupabaseData(
     };
   }
 
+  /**
+   * Calls the deployed create-staff edge function (F-003). The caller's own
+   * JWT authorizes the request; the function re-verifies the property-manager
+   * role server-side and uses its env-configured admin key — no privileged
+   * credential ever reaches the browser. Responses mirror the seam's result
+   * shapes exactly.
+   */
+  async function callCreateStaff(
+    payload: Record<string, unknown>,
+  ): Promise<
+    | GroundworkCreateAccountResult
+    | GroundworkListAccountsResult
+    | GroundworkSetAccountEnabledResult
+  > {
+    const { data } = await client.auth.getSession();
+    const token = data.session?.access_token;
+    if (typeof token !== "string" || token.length === 0) {
+      return {
+        ok: false,
+        reason: "unauthorized",
+        message: "Sign in as the property manager to manage staff accounts",
+      };
+    }
+    try {
+      const response = await fetchFn(
+        `${supabaseUrl}/functions/v1/create-staff`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            apikey: supabaseAnonKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      const body: unknown = await response.json();
+      if (
+        body === null ||
+        typeof body !== "object" ||
+        typeof (body as { ok?: unknown }).ok !== "boolean"
+      ) {
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: `Account service returned an unexpected response (HTTP ${response.status})`,
+        };
+      }
+      return body as
+        | GroundworkCreateAccountResult
+        | GroundworkListAccountsResult
+        | GroundworkSetAccountEnabledResult;
+    } catch {
+      return {
+        ok: false,
+        reason: "unavailable",
+        message: "The account service is unavailable",
+      };
+    }
+  }
+
+  const accounts: GroundworkAccounts = {
+    listAccounts: () =>
+      callCreateStaff({ action: "list" }) as Promise<GroundworkListAccountsResult>,
+    createAccount: (input) =>
+      callCreateStaff({
+        action: "create",
+        email: input.email,
+        password: input.password,
+        displayName: input.displayName,
+        role: input.role,
+      }) as Promise<GroundworkCreateAccountResult>,
+    setAccountEnabled: (id, enabled) =>
+      callCreateStaff({
+        action: "set-enabled",
+        id,
+        enabled,
+      }) as Promise<GroundworkSetAccountEnabledResult>,
+  };
+
   return {
+    accounts,
     auth: {
       async signIn(email, password): Promise<GroundworkSignInResult> {
         const { data, error } = await client.auth.signInWithPassword({

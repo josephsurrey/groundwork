@@ -357,3 +357,181 @@ describe.skipIf(!LIVE_URL || !LIVE_KEY)("live Supabase path", () => {
     expect(session === null || typeof session === "object").toBe(true);
   });
 });
+
+describe("supabase accounts adapter (F-003, mocked fetch)", () => {
+  const TOKEN = "caller-jwt";
+
+  /** Response-like object: the adapter only reads status and json(). */
+  function jsonResponse(body: unknown, status = 200): Response {
+    return { status, json: () => Promise.resolve(body) } as unknown as Response;
+  }
+
+  function layerWith(
+    fetchFn: ReturnType<typeof vi.fn>,
+    session: SupabaseAuthSession | null = {
+      ...sbSession(),
+      access_token: TOKEN,
+    },
+  ) {
+    const mock = mockClient({
+      getSession: { data: { session }, error: null },
+    });
+    return createSupabaseData(CONFIG, {
+      createClient: mock.createClient,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+  }
+
+  it("createAccount posts to the create-staff function with the caller's JWT", async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse({
+        ok: true,
+        account: {
+          email: "nora@groundwork.test",
+          displayName: "Nora Newgardener",
+          role: "gardening-team",
+          enabled: true,
+        },
+      }),
+    );
+    const layer = layerWith(fetchFn);
+
+    const result = await layer.accounts.createAccount({
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      account: {
+        email: "nora@groundwork.test",
+        displayName: "Nora Newgardener",
+        role: "gardening-team",
+        enabled: true,
+      },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("https://example.supabase.co/functions/v1/create-staff");
+    expect(init.method).toBe("POST");
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(headers.apikey).toBe("anon-key");
+    expect(JSON.parse(String(init.body))).toEqual({
+      action: "create",
+      email: "nora@groundwork.test",
+      password: "harvest-2026",
+      displayName: "Nora Newgardener",
+      role: "gardening-team",
+    });
+  });
+
+  it("listAccounts and setAccountEnabled pass the function's result through", async () => {
+    const fetchFn = vi.fn(async (_url: string, init: RequestInit) =>
+      jsonResponse(
+        String(init.body).includes('"list"')
+          ? {
+            ok: true,
+            accounts: [
+              {
+                email: "pm@groundwork.test",
+                displayName: "Pat Manager",
+                role: "property-manager",
+                enabled: true,
+              },
+            ],
+          }
+          : {
+            ok: true,
+            account: {
+              email: "gardener@groundwork.test",
+              displayName: "Gina Gardener",
+              role: "gardening-team",
+              enabled: false,
+            },
+          },
+      ),
+    );
+    const layer = layerWith(fetchFn);
+
+    await expect(layer.accounts.listAccounts()).resolves.toEqual({
+      ok: true,
+      accounts: [
+        {
+          email: "pm@groundwork.test",
+          displayName: "Pat Manager",
+          role: "property-manager",
+          enabled: true,
+        },
+      ],
+    });
+    await expect(
+      layer.accounts.setAccountEnabled("gardener@groundwork.test", false),
+    ).resolves.toMatchObject({
+      ok: true,
+      account: { email: "gardener@groundwork.test", enabled: false },
+    });
+  });
+
+  it("returns unauthorized without calling the function when signed out", async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new Error("must not be called");
+    });
+    const layer = layerWith(fetchFn, null);
+
+    await expect(layer.accounts.listAccounts()).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("maps network failures and malformed responses to unavailable", async () => {
+    const failing = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    await expect(
+      layerWith(failing).accounts.listAccounts(),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "unavailable",
+      message: "The account service is unavailable",
+    });
+
+    const malformed = vi.fn(async () => jsonResponse("<html>oops", 502));
+    await expect(
+      layerWith(malformed).accounts.listAccounts(),
+    ).resolves.toMatchObject({ ok: false, reason: "unavailable" });
+  });
+
+  it("passes through provider errors such as duplicate email", async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse(
+        {
+          ok: false,
+          reason: "duplicate-email",
+          message: "An account with this email already exists",
+        },
+        409,
+      ),
+    );
+    const layer = layerWith(fetchFn);
+    await expect(
+      layer.accounts.createAccount({
+        email: "pm@groundwork.test",
+        password: "harvest-2026",
+        displayName: "Pat Manager",
+        role: "property-manager",
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "duplicate-email",
+      message: "An account with this email already exists",
+    });
+  });
+});
