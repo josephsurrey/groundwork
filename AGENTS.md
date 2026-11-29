@@ -7,7 +7,9 @@ agreement every agent reads first.
 ## Current state
 
 Empty PWA shell: Vite + React 18 + TypeScript in the repo root, rendering a
-single `<main data-testid="app-shell">Groundwork</main>`. The five dev-team
+single `<main data-testid="app-shell">` wrapping an `<h1>Groundwork</h1>` (the
+testid and the visible text are contractual — smoke gate and E2E assert them).
+The five dev-team
 gates (`lint`, `typecheck`, `test`, `secret-scan`, `smoke`) pass. M0
 scaffolding in progress; no product features implemented yet. No backend, no
 data layer, no offline support (offline registration is M4).

@@ -46,7 +46,7 @@ not a silent change).
    `test`, `secret-scan`, `smoke`; smoke prints `SMOKE:{"ok":true,...}`.
 2. E2E harness passes with the existing `first-launch` scenario UNCHANGED
    (no edits to `devteam/e2e/` in this feature):
-   `node "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\e2e" --tree "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\worktree"`.
+   `node "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\e2e\run.mjs" --tree "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\worktree"`.
 3. Vitest asserts: (a) provider resolves to stub when Supabase env is absent;
    (b) login screen renders labeled email/password inputs and a named submit
    button; (c) submitting credentials shows the "not available yet" message

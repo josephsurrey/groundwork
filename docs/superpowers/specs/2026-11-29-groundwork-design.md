@@ -305,3 +305,7 @@ enforces).
   would have collided with it. `devteam\dashboard\serve.mjs` /
   `dashboard.cmd` / `dom-check.mjs` now default to 7790; the `DASHBOARD_PORT`
   env override is unchanged.
+- **2026-11-30** — Final M0 review fixes: tester E2E-commit path corrected to
+  the devteam\e2e sub-repo (was targeting the main repo); binding-spec E2E
+  commands corrected (missing \run.mjs); e2e harness captures vite preview
+  stderr; AGENTS.md current-state corrected (h1); root README added.

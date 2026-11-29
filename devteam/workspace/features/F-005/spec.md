@@ -12,7 +12,7 @@
 1. Run all five gates from the worktree root (`cmd /c pnpm lint`, `typecheck`,
    `test`, `secret-scan`, `smoke`); record each result line.
 2. Run the E2E harness:
-   `node "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\e2e" --tree "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\worktree"`.
+   `node "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\e2e\run.mjs" --tree "C:\Users\Joseph\Documents\Projects\Gardening Management\devteam\worktree"`.
    All scenarios pass; review `e2e-latest.json` per-scenario results.
 3. Walk every acceptance criterion of F-001, F-002, F-003, F-004 and cite the
    concrete evidence (test name, gate output line, E2E scenario, or DOM
