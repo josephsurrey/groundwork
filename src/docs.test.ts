@@ -85,10 +85,15 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).not.toMatch(/three\s+starter\s+accounts/);
     // Step 4 now distinguishes a first run from a re-used profile and marks
     // extra rows as expected, not a bug. Split index 4 = step 4 (index 0 is
-    // the preamble before step 1).
+    // the preamble before step 1). The re-used-profile concept is pinned in
+    // the guide's own words ("if you have run this guide before on the same
+    // browser profile") — the spec phrases it as "re-used browser profile",
+    // not as required verbatim text.
     const step4 = guide.split(/\*\*Step \d+ [—–-]/g)[4];
     expect(step4).toMatch(/first\s+run/);
-    expect(step4).toMatch(/re-used\s+browser\s+profile/);
+    expect(step4).toMatch(
+      /run\s+this\s+guide\s+before\s+on\s+the\s+same\s+browser\s+profile/,
+    );
     expect(step4).toMatch(/not\s+a\s+bug/);
     // Live-adapter-path note (F-006 amendment (c) in plain tester language):
     // the live connection is verified by hand at review time with runtime
