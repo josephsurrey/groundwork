@@ -1,22 +1,25 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { data } from "./data";
-import type { GroundworkAuth } from "./data/types";
+import type { GroundworkAuth, GroundworkSession } from "./data/types";
 
 interface LoginScreenProps {
-  /** Injectable for tests; defaults to the app's data layer (the stub until
-   * F-002 wires real auth). */
+  /** Injectable for tests; defaults to the app's data layer. */
   auth?: GroundworkAuth;
+  /** Called with the session after a successful sign-in (F-002). */
+  onSignedIn?: (session: GroundworkSession) => void;
 }
 
 /**
- * Login screen skeleton (F-001). The shell testid and the visible
+ * Login screen (F-002): valid fixture credentials sign in; failures show an
+ * inline error in an alert region. The shell testid and the visible
  * "Groundwork" text are contractual — the smoke gate and the E2E
- * first-launch scenario assert them. Submitting against the stub shows a
- * visible not-available message; real wiring lands in F-002 (which also
- * adds the signed-in shell state and keeps shell branding).
+ * first-launch scenario assert them.
  */
-export default function LoginScreen({ auth = data.auth }: LoginScreenProps) {
+export default function LoginScreen({
+  auth = data.auth,
+  onSignedIn,
+}: LoginScreenProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +34,8 @@ export default function LoginScreen({ auth = data.auth }: LoginScreenProps) {
       const result = await auth.signIn(email, password);
       if (!result.ok) {
         setError(result.message);
+      } else {
+        onSignedIn?.(result.session);
       }
     } catch {
       setError("Sign-in failed. Please try again.");

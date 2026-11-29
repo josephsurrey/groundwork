@@ -77,3 +77,35 @@ main[data-testid="app-shell"] {
   color: #1a1a1a;
   font-size: 1rem;
 }
+
+[data-testid="signed-in-home"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="signed-in-home"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="signed-in-home"] [data-testid="identity-line"] {
+  margin: 0 0 1rem;
+  font-size: 1rem;
+}
+
+[data-testid="signed-in-home"] button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="signed-in-home"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}

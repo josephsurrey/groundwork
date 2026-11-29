@@ -30,16 +30,16 @@ describe("data layer", () => {
     expect(layer.auth).toBeDefined();
   });
 
-  it("reports sign-in as unavailable with the skeleton message", async () => {
+  it("rejects unknown credentials with invalid-credentials", async () => {
     const layer = createDataLayer({});
     const result = await layer.auth.signIn(
-      "pm@groundwork.test",
-      "groundwork-dev",
+      "nobody@groundwork.test",
+      "not-the-fixture-password",
     );
     expect(result).toEqual({
       ok: false,
-      reason: "unavailable",
-      message: "Sign-in is not available yet",
+      reason: "invalid-credentials",
+      message: "Invalid email or password",
     });
   });
 
@@ -62,21 +62,6 @@ describe("data layer", () => {
     expect(() =>
       createSupabaseData({ supabaseUrl: "https://example.supabase.co" }),
     ).toThrowError(/VITE_SUPABASE_ANON_KEY/);
-  });
-
-  it("a supabase-configured layer still boots and reports sign-in unavailable (parity with the stub until F-002)", async () => {
-    const layer = createDataLayer({
-      supabaseUrl: "https://example.supabase.co",
-      supabaseAnonKey: "anon-key",
-    });
-    await expect(layer.auth.getSession()).resolves.toBeNull();
-    await expect(
-      layer.auth.signIn("pm@groundwork.test", "groundwork-dev"),
-    ).resolves.toEqual({
-      ok: false,
-      reason: "unavailable",
-      message: "Sign-in is not available yet",
-    });
   });
 
   it("stub signOut resolves and onAuthChange unsubscribe is idempotent", async () => {
