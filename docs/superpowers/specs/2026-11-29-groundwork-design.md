@@ -320,3 +320,12 @@ enforces).
   orchestrator does. Joseph's morning review of `devteam/main` before
   merging into his local `main` is unchanged; GitHub now mirrors the team's
   work as it lands.
+- **2026-11-30 (push-target correction, same directive)** — the branch
+  topology made the original target wrong: `main` carries main-only commits
+  (docs, fix wave, repo chores) that `devteam/main` does not, so the
+  orchestrator's `devteam/main → origin/main` push can never fast-forward.
+  `pushOriginMain` now pushes `devteam/main → origin/devteam/main` (always
+  fast-forwardable — only orchestrator merges advance it). `origin/main`
+  remains Joseph's promotion branch, updated when he merges `devteam/main`
+  into local `main` after review; `origin/devteam/main` is the live view of
+  the team's approved work.

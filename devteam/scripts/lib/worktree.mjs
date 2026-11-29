@@ -137,19 +137,23 @@ export function mergeApprovedFeature(config, feature, log) {
 }
 
 /**
- * Push devteam/main to origin/main (backup after every merge, as in the
- * Learning Tool). The worktree carries origin = this repo's remote;
- * devteam/main is a fast-forward of main by construction (it branches from
- * main and only gains --no-ff merges), so the push needs no force.
+ * Push devteam/main to origin/devteam/main (backup after every merge, as in
+ * the Learning Tool). The worktree carries origin = this repo's remote.
+ * Groundwork deviation (amendment 2026-11-30): origin/main is Joseph's
+ * promotion branch and carries main-only commits, so devteam/main is NOT a
+ * fast-forward of main in this repo — the push targets the devteam/main
+ * branch on origin instead (always fast-forwardable: only these pushes and
+ * merge commits advance it). Joseph merges devteam/main into his local main
+ * after review, as before.
  * Best-effort: a failed push (offline, credential hiccup) must never block
  * the pipeline — the next successful merge retries and origin catches up
- * then. Groundwork config sets pushRemote: false until Joseph turns it on.
+ * then.
  */
 export function pushOriginMain(config, log) {
   const { tree } = config;
-  const pushed = git(tree, ["push", "origin", "devteam/main:main"], 120_000);
+  const pushed = git(tree, ["push", "origin", "devteam/main:devteam/main"], 120_000);
   if (pushed.ok) {
-    log("Pushed devteam/main to origin/main.");
+    log("Pushed devteam/main to origin/devteam/main.");
     return true;
   }
   log(`Push to origin/main FAILED (best-effort; retried at the next merge): ${pushed.out.slice(-300)}`);
