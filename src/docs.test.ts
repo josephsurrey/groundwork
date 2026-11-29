@@ -76,6 +76,28 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     // The testing guide pointer stays (F-004 AC5).
     expect(agents).toContain("docs/testing/m1.md");
   });
+
+  it("m1 guide step-4 row-count nit is fixed and the live-adapter-path note is present (F-006 AC3)", () => {
+    const guide = read("docs/testing/m1.md");
+    // The misleading unconditional row count is gone: the old step 4 claimed
+    // a fixed three-row table, which is wrong on a re-used browser profile
+    // (F-005 verdict's known first-run-only doc nit).
+    expect(guide).not.toMatch(/three\s+starter\s+accounts/);
+    // Step 4 now distinguishes a first run from a re-used profile and marks
+    // extra rows as expected, not a bug. Split index 4 = step 4 (index 0 is
+    // the preamble before step 1).
+    const step4 = guide.split(/\*\*Step \d+ [—–-]/g)[4];
+    expect(step4).toMatch(/first\s+run/);
+    expect(step4).toMatch(/re-used\s+browser\s+profile/);
+    expect(step4).toMatch(/not\s+a\s+bug/);
+    // Live-adapter-path note (F-006 amendment (c) in plain tester language):
+    // the live connection is verified by hand at review time with runtime
+    // credentials, never by the automated checks, never written into the
+    // project.
+    expect(guide).toMatch(/live\s+adapter\s+path/i);
+    expect(guide).toMatch(/never\s+by\s+the\s+automated\s+checks/);
+    expect(guide).toMatch(/never\s+written\s+into\s+the\s+project/);
+  });
 });
 
 describe("text-only repo guard (F-005 checklist item 9, static aspect)", () => {
