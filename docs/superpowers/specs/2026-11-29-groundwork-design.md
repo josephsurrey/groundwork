@@ -309,3 +309,14 @@ enforces).
   the devteam\e2e sub-repo (was targeting the main repo); binding-spec E2E
   commands corrected (missing \run.mjs); e2e harness captures vite preview
   stderr; AGENTS.md current-state corrected (h1); root README added.
+- **2026-11-30 (Joseph's directive — GitHub backup enabled)** — the push
+  policy is superseded: everything is now backed by GitHub. Main app repo:
+  `https://github.com/josephsurrey/groundwork` (private; branches `main` and
+  `devteam/main`). E2E harness sub-repo: `https://github.com/josephsurrey/groundwork-e2e`
+  (private), linked via `.gitmodules`. `devteam/config.json` `pushRemote` is
+  now `true`: after each PM-approved merge the orchestrator mechanically
+  pushes `devteam/main` → `origin/main` (best-effort, retried at the next
+  merge; never blocks the pipeline). Agents still never push — the
+  orchestrator does. Joseph's morning review of `devteam/main` before
+  merging into his local `main` is unchanged; GitHub now mirrors the team's
+  work as it lands.

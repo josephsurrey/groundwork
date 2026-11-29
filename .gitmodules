@@ -1,0 +1,3 @@
+[submodule "devteam/e2e"]
+	path = devteam/e2e
+	url = https://github.com/josephsurrey/groundwork-e2e.git

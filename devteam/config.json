@@ -43,7 +43,7 @@
   "optimizerEveryN": 3,
   "verifyGatesOnApprove": true,
   "e2eOnApprove": true,
-  "pushRemote": false,
+  "pushRemote": true,
 
   "e2e": {
     "enabled": true,
