@@ -6,11 +6,13 @@ agreement every agent reads first.
 
 ## Current state
 
-Empty PWA shell: Vite + React 18 + TypeScript in the repo root, rendering a
-single `<main data-testid="app-shell">Groundwork</main>`. The five dev-team
-gates (`lint`, `typecheck`, `test`, `secret-scan`, `smoke`) pass. M0
-scaffolding in progress; no product features implemented yet. No backend, no
-data layer, no offline support (offline registration is M4).
+M1 (Accounts & setup) build features are implemented and **pending PM stage
+review**: stub/Supabase sign-in (F-002), PM-gated staff account management
+(F-003), and the signed-in shell with phone-usable chrome plus the M1 manual
+testing guide (F-004). Follow `docs/testing/m1.md` for the milestone manual
+test pass. The five dev-team gates (`lint`, `typecheck`, `test`,
+`secret-scan`, `smoke`) pass. Still absent: task capture (M2), offline
+support (M4), deploy enablement (hosting credentials are a human step).
 
 ## Working agreement
 

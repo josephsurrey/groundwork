@@ -10,7 +10,7 @@ import type { GroundworkSession } from "./data/types";
  * and role, plus a sign-out control. The shell testid and the visible
  * "Groundwork" text are contractual (smoke gate + E2E first-launch) and stay
  * present in both signed-out and signed-in states. The rest of the signed-in
- * home is minimal and lands fully in F-004.
+ * home is minimal: identity line, M2 empty state, sign-out (F-002/F-004).
  */
 function SignedInHome({ session }: { session: GroundworkSession }) {
   const [signingOut, setSigningOut] = useState(false);
@@ -31,6 +31,11 @@ function SignedInHome({ session }: { session: GroundworkSession }) {
       <p data-testid="identity-line">
         Signed in as {session.user.displayName} (
         {ROLE_LABELS[session.user.role]})
+      </p>
+      {/* Honest empty state (F-004): nothing fake is shown before M2 lands. */}
+      <p data-testid="home-empty-state">
+        No tasks to show yet. Task capture arrives in the next milestone (M2);
+        sign-in and accounts are ready to use now.
       </p>
       <button type="button" onClick={handleSignOut} disabled={signingOut}>
         Sign out
