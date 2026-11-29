@@ -3,14 +3,21 @@ import type {
   DataProviderConfig,
   GroundworkAccounts,
   GroundworkCreateAccountResult,
+  GroundworkCreateTaskResult,
   GroundworkData,
+  GroundworkListAccountsResult,
+  GroundworkListRecentTasksResult,
   GroundworkRole,
   GroundworkSession,
   GroundworkSetAccountEnabledResult,
   GroundworkSignInResult,
-  GroundworkListAccountsResult,
+  GroundworkTask,
+  GroundworkTaskLocation,
+  GroundworkTaskResident,
+  GroundworkTasks,
 } from "./types";
-import { GROUNDWORK_ROLES } from "./types";
+import { DEFAULT_VILLAGE_KEY, GROUNDWORK_ROLES } from "./types";
+import { TASK_LOCATION_SOURCES, validateNewTask } from "./task-validation";
 
 /**
  * The slice of supabase-js the adapter uses, declared structurally so tests
@@ -53,9 +60,172 @@ interface SupabaseAuthErrorLike {
   status?: number;
 }
 
+/** The private photo bucket this adapter uploads to (F-007; migration 0001). */
+const TASK_PHOTO_BUCKET = "task-photos";
+
+/**
+ * The tasks-table row this adapter writes and reads (column names per
+ * supabase/migrations/0001_tasks.sql).
+ */
+export interface SupabaseTaskRow {
+  id: string;
+  village_key: string;
+  description: string;
+  photo_refs: string[] | null;
+  location_source: string | null;
+  location_lat: number | null;
+  location_lon: number | null;
+  location_accuracy_m: number | null;
+  location_note: string | null;
+  status: string | null;
+  resident_unit: string | null;
+  resident_lumin_ref: string | null;
+  resident_requester_name: string | null;
+  created_by: string | null;
+  created_at: string | null;
+}
+
+/** The tasks-table row this adapter writes (migration 0001). */
+export interface SupabaseTasksInsert {
+  id: string;
+  village_key: string;
+  description: string;
+  photo_refs: string[];
+  location_source: string;
+  location_lat: number | null;
+  location_lon: number | null;
+  location_accuracy_m: number | null;
+  location_note: string | null;
+  status: string;
+  resident_unit: string | null;
+  resident_lumin_ref: string | null;
+  resident_requester_name: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+/**
+ * The slice of the tasks query builder this adapter uses, declared
+ * structurally (thenable, like the real supabase-js PostgrestFilterBuilder)
+ * so tests can inject a deterministic mock.
+ */
+export interface SupabaseTasksSelectQuery
+  extends PromiseLike<{
+    data: SupabaseTaskRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseTasksSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseTasksSelectQuery;
+  limit(count: number): SupabaseTasksSelectQuery;
+}
+
+export interface SupabaseTasksTable {
+  insert(row: SupabaseTasksInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseTasksSelectQuery;
+}
+
+/** The slice of supabase-js Storage this adapter uses (photo upload, F-007). */
+export interface SupabaseStorageBucket {
+  upload(
+    path: string,
+    body: Uint8Array,
+    options?: { contentType?: string },
+  ): Promise<{
+    data: { path: string } | null;
+    error: SupabaseAuthErrorLike | null;
+  }>;
+}
+
+export interface SupabaseStorageClient {
+  from(bucket: string): SupabaseStorageBucket;
+}
+
+const signedOut = (message: string) =>
+  ({ ok: false, reason: "unauthorized", message }) as const;
+
+/**
+ * Task ids are generated client-side so photo storage paths can include
+ * them before the row is inserted. crypto.randomUUID requires a secure
+ * context; the fallback keeps plain-http LAN deployments working.
+ */
+function newTaskId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `task-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+/** Storage path: village/task/photo — village-scoped from the start (§7.15). */
+function taskPhotoPath(
+  taskId: string,
+  index: number,
+  filename: string,
+): string {
+  const safe = filename.trim().replace(/[^A-Za-z0-9._-]+/g, "-");
+  return `${DEFAULT_VILLAGE_KEY}/${taskId}/${index + 1}-${safe.length > 0 ? safe : "photo"}`;
+}
+
+function locationFromRow(row: SupabaseTaskRow): GroundworkTaskLocation {
+  const source =
+    TASK_LOCATION_SOURCES.find((candidate) => candidate === row.location_source) ??
+    "none";
+  const location: GroundworkTaskLocation = { source };
+  if (row.location_lat !== null) location.lat = row.location_lat;
+  if (row.location_lon !== null) location.lon = row.location_lon;
+  if (row.location_accuracy_m !== null) location.accuracyM = row.location_accuracy_m;
+  if (row.location_note !== null) location.note = row.location_note;
+  return location;
+}
+
+function residentFromRow(row: SupabaseTaskRow): GroundworkTaskResident | undefined {
+  const resident: GroundworkTaskResident = {};
+  if (row.resident_unit !== null) resident.unit = row.resident_unit;
+  if (row.resident_lumin_ref !== null) resident.luminRef = row.resident_lumin_ref;
+  if (row.resident_requester_name !== null) {
+    resident.requesterName = row.resident_requester_name;
+  }
+  return Object.keys(resident).length > 0 ? resident : undefined;
+}
+
+/** Maps a tasks-table row to the seam's GroundworkTask. Nullable columns map
+ * to absent fields; unknown location sources map to "none" (the schema
+ * default). status is "new" until M3 ships transitions and extends this
+ * mapping with them. */
+function rowToTask(row: SupabaseTaskRow): GroundworkTask {
+  return {
+    id: row.id,
+    villageKey: row.village_key,
+    description: row.description,
+    photoRefs: row.photo_refs ?? [],
+    location: locationFromRow(row),
+    status: "new",
+    resident: residentFromRow(row),
+    createdBy: row.created_by ?? "",
+    createdAt: row.created_at ?? "",
+  };
+}
+
+/**
+ * The full structural client: auth (above) plus the PostgREST and Storage
+ * slices the task methods use (F-007). The real supabase-js client
+ * satisfies this shape.
+ */
+export interface SupabaseDataClient extends SupabaseAuthClient {
+  from(table: string): SupabaseTasksTable;
+  storage: SupabaseStorageClient;
+}
+
 export interface SupabaseAdapterDeps {
   /** Injectable for tests; defaults to the real supabase-js createClient. */
-  createClient?: (supabaseUrl: string, anonKey: string) => SupabaseAuthClient;
+  createClient?: (supabaseUrl: string, anonKey: string) => SupabaseDataClient;
   /** Injectable for tests; defaults to global fetch (F-003 edge calls). */
   fetchFn?: typeof fetch;
 }
@@ -88,7 +258,11 @@ export function createSupabaseData(
 
   const createClient =
     deps.createClient ??
-    ((url: string, anonKey: string) => createSupabaseJsClient(url, anonKey));
+    ((url: string, anonKey: string) =>
+      // The real supabase-js client satisfies this structural slice, but
+      // comparing its full builder generics against it instantiates
+      // excessively deep — cast at this single boundary instead.
+      createSupabaseJsClient(url, anonKey) as unknown as SupabaseDataClient);
   const client = createClient(config.supabaseUrl, config.supabaseAnonKey);
   const fetchFn = deps.fetchFn ?? fetch;
   // Captured so narrowing survives into the closures below.
@@ -201,8 +375,120 @@ export function createSupabaseData(
       }) as Promise<GroundworkSetAccountEnabledResult>,
   };
 
+  /**
+   * Reads the signed-in user's email, or null when signed out / unattributable.
+   * getSession reads the locally persisted session — no network call — so the
+   * signed-out refusal happens before any request (F-007).
+   */
+  async function currentEmail(): Promise<string | null> {
+    const { data } = await client.auth.getSession();
+    const email = data.session?.user.email;
+    return typeof email === "string" && email.length > 0 ? email : null;
+  }
+
+  const tasks: GroundworkTasks = {
+    async createTask(input): Promise<GroundworkCreateTaskResult> {
+      const email = await currentEmail();
+      if (email === null) {
+        return signedOut("Sign in to capture tasks");
+      }
+      const validated = validateNewTask(input);
+      if (!validated.ok) {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: validated.message,
+        };
+      }
+      const value = validated.value;
+      const id = newTaskId();
+      const createdAt = new Date().toISOString();
+      // Photos upload before the row insert: a task row never points at a
+      // missing object. A rejected insert may orphan uploaded objects —
+      // acceptable, storage objects without a task row are inert.
+      const photoRefs: string[] = [];
+      for (const [index, photo] of value.photos.entries()) {
+        const path = taskPhotoPath(id, index, photo.filename);
+        const { error } = await client.storage
+          .from(TASK_PHOTO_BUCKET)
+          .upload(path, photo.bytes, { contentType: photo.mime });
+        if (error !== null) {
+          return {
+            ok: false,
+            reason: "unavailable",
+            message: `Could not save the photo: ${error.message}`,
+          };
+        }
+        photoRefs.push(path);
+      }
+      const { error } = await client.from("tasks").insert({
+        id,
+        village_key: DEFAULT_VILLAGE_KEY,
+        description: value.description,
+        photo_refs: photoRefs,
+        location_source: value.location.source,
+        location_lat: value.location.lat ?? null,
+        location_lon: value.location.lon ?? null,
+        location_accuracy_m: value.location.accuracyM ?? null,
+        location_note: value.location.note ?? null,
+        status: "new",
+        resident_unit: value.resident?.unit ?? null,
+        resident_lumin_ref: value.resident?.luminRef ?? null,
+        resident_requester_name: value.resident?.requesterName ?? null,
+        created_by: email,
+        created_at: createdAt,
+      });
+      if (error !== null) {
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: `Could not save the task: ${error.message}`,
+        };
+      }
+      return {
+        ok: true,
+        task: {
+          id,
+          villageKey: DEFAULT_VILLAGE_KEY,
+          description: value.description,
+          photoRefs,
+          location: value.location,
+          status: "new",
+          resident: value.resident,
+          createdBy: email,
+          createdAt,
+        },
+      };
+    },
+
+    async listRecentTasks(limit): Promise<GroundworkListRecentTasksResult> {
+      const { data } = await client.auth.getSession();
+      if (data.session === null) {
+        return signedOut("Sign in to see recent tasks");
+      }
+      const bounded = Number.isFinite(limit)
+        ? Math.max(0, Math.floor(limit))
+        : 0;
+      const { data: rows, error } = await client
+        .from("tasks")
+        .select()
+        .eq("village_key", DEFAULT_VILLAGE_KEY)
+        .order("created_at", { ascending: false })
+        .limit(bounded);
+      if (error !== null) {
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: `Could not load tasks: ${error.message}`,
+        };
+      }
+      return { ok: true, tasks: (rows ?? []).map(rowToTask) };
+    },
+  };
+
   return {
     accounts,
+    tasks,
     auth: {
       async signIn(email, password): Promise<GroundworkSignInResult> {
         const { data, error } = await client.auth.signInWithPassword({

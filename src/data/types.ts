@@ -5,10 +5,10 @@
  *
  * Two implementations sit behind these types: a deterministic stub (default)
  * and a Supabase-backed adapter (selected only when VITE_SUPABASE_URL +
- * VITE_SUPABASE_ANON_KEY are present). For M1 only the auth/session methods
- * from F-002's spec and the account-management methods from F-003's spec are
- * declared; task and board methods land with M2+ features instead of being
- * speculated here.
+ * VITE_SUPABASE_ANON_KEY are present). M1 shipped the auth/session methods
+ * (F-002) and the account-management methods (F-003); M2 adds task
+ * capture/listing (F-007). Board methods land with M3+ features instead of
+ * being speculated here.
  */
 
 /** Roles per design doc §7.2. */
@@ -99,9 +99,105 @@ export interface GroundworkAccounts {
   ): Promise<GroundworkSetAccountEnabledResult>;
 }
 
+/**
+ * Phase 1 runs a single village with no tenant-switching UI (design doc
+ * §7.15): both adapters stamp every task with this key. The schema and seam
+ * carry the village key from day one; multi-village selection is a later
+ * milestone's concern.
+ */
+export const DEFAULT_VILLAGE_KEY = "default";
+
+/** Status transitions are M3 (F-007): only "new" exists until then. */
+export type GroundworkTaskStatus = "new";
+
+/** How a task's location was captured (F-007; §7.5 GPS/free-pin). */
+export type GroundworkTaskLocationSource = "gps" | "manual" | "none";
+
+export interface GroundworkTaskLocation {
+  lat?: number;
+  lon?: number;
+  accuracyM?: number;
+  note?: string;
+  source: GroundworkTaskLocationSource;
+}
+
+/**
+ * Optional resident-request fields (§7.7). Minimal-PII default: the
+ * requester's name is optional and off by default in the UI (F-009's
+ * concern, not the seam's).
+ */
+export interface GroundworkTaskResident {
+  unit?: string;
+  luminRef?: string;
+  requesterName?: string;
+}
+
+/** A captured task (F-007). photoRefs are provider-shaped strings: in-memory
+ * data URLs on the stub, storage paths on Supabase. */
+export interface GroundworkTask {
+  id: string;
+  villageKey: string;
+  description: string;
+  photoRefs: string[];
+  location: GroundworkTaskLocation;
+  status: GroundworkTaskStatus;
+  resident?: GroundworkTaskResident;
+  /** Email of the signed-in user who captured the task (the identity key). */
+  createdBy: string;
+  /** ISO timestamp of capture. */
+  createdAt: string;
+}
+
+/**
+ * Photo bytes handed to the seam at capture (F-007). Compression is F-009's
+ * job; whether photos are required at the UI is decided there too — the seam
+ * permits photo-less tasks so F-008's text-only capture path works.
+ */
+export interface GroundworkNewTaskPhoto {
+  bytes: Uint8Array;
+  filename: string;
+  mime: string;
+}
+
+/** Input for createTask (F-007). Location/resident are optional; a task with
+ * neither is a plain text capture. */
+export interface GroundworkNewTask {
+  description: string;
+  photos?: GroundworkNewTaskPhoto[];
+  location?: GroundworkTaskLocation;
+  resident?: GroundworkTaskResident;
+}
+
+export type GroundworkCreateTaskResult =
+  | { ok: true; task: GroundworkTask }
+  | {
+      ok: false;
+      reason: "unauthorized" | "invalid-input" | "unavailable";
+      message: string;
+    };
+
+export type GroundworkListRecentTasksResult =
+  | { ok: true; tasks: GroundworkTask[] }
+  | { ok: false; reason: "unauthorized" | "unavailable"; message: string };
+
+/**
+ * Task capture and listing (F-007, design doc §7.5/§7.7). Any signed-in
+ * member of the village may create and read tasks; signed-out callers
+ * receive reason "unauthorized". There is deliberately NO deletion method:
+ * §7.17 is correct-forward — tasks are corrected with follow-up edits,
+ * never removed (mirrors GroundworkAccounts above). Status transitions
+ * arrive with M3; nothing in M2 mutates the status field.
+ */
+export interface GroundworkTasks {
+  createTask(input: GroundworkNewTask): Promise<GroundworkCreateTaskResult>;
+  /** Newest-first, bounded by limit, scoped to the session's village. */
+  listRecentTasks(limit: number): Promise<GroundworkListRecentTasksResult>;
+}
+
 export interface GroundworkData {
   auth: GroundworkAuth;
   accounts: GroundworkAccounts;
+  tasks: GroundworkTasks;
 }
 
 /**
