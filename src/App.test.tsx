@@ -60,3 +60,70 @@ it("routes #/accounts for the PM and blocks other roles (F-003)", async () => {
   expect(screen.getByRole("alert").textContent).toContain("Not authorized");
   expect(screen.queryByTestId("accounts-list")).toBeNull();
 });
+
+it("shows the identity line with display name and role, plus the M2 empty state (F-004)", async () => {
+  await signInAs("pm@groundwork.test");
+  expect(screen.getByTestId("identity-line").textContent).toBe(
+    "Signed in as Pat Manager (Property manager)",
+  );
+  const empty = screen.getByTestId("home-empty-state");
+  expect(empty.textContent).toContain("M2");
+  expect(empty.textContent).toContain("Task capture");
+});
+
+it("sign-out returns to the login screen (F-004)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  await screen.findByTestId("login-screen");
+  expect(screen.queryByTestId("signed-in-home")).toBeNull();
+  expect(screen.queryByTestId("identity-line")).toBeNull();
+});
+
+it("shows the login screen for any route while signed out (F-004)", async () => {
+  for (const route of ["#/accounts", "#/tasks", "#/unknown"]) {
+    resetBetween();
+    window.location.hash = route;
+    render(<App />);
+    await screen.findByTestId("login-screen");
+    expect(screen.queryByTestId("signed-in-home")).toBeNull();
+    expect(screen.queryByTestId("accounts-screen")).toBeNull();
+  }
+});
+
+it("falls back to the signed-in home for unknown routes (F-004)", async () => {
+  await signInAs("gardener@groundwork.test");
+  window.location.hash = "#/nonsense";
+  await screen.findByTestId("signed-in-home");
+  expect(screen.getByTestId("identity-line").textContent).toBe(
+    "Signed in as Gina Gardener (Gardening team)",
+  );
+  expect(screen.queryByTestId("accounts-screen")).toBeNull();
+});
+
+it("shows the signed-in home for the explicit #/ route (F-004)", async () => {
+  await signInAs("pm@groundwork.test");
+  window.location.hash = "#/";
+  await screen.findByTestId("signed-in-home");
+  expect(screen.getByTestId("identity-line").textContent).toContain(
+    "Pat Manager",
+  );
+  expect(screen.queryByTestId("accounts-screen")).toBeNull();
+});
+
+it("falls back to the signed-in home for unknown routes as PM too (F-004)", async () => {
+  await signInAs("pm@groundwork.test");
+  window.location.hash = "#/nothing-here";
+  await screen.findByTestId("signed-in-home");
+  expect(screen.queryByTestId("accounts-screen")).toBeNull();
+  expect(screen.getByTestId("nav-accounts")).toBeDefined();
+});
+
+it("shows an honest empty state with no fake task content (F-004)", async () => {
+  await signInAs("pm@groundwork.test");
+  const empty = screen.getByTestId("home-empty-state");
+  expect(empty.textContent).toContain("No tasks to show yet");
+  // The design doc forbids fake sample data before task capture exists (M2):
+  // nothing on the signed-in home may wear a task-ish test id.
+  expect(screen.queryByTestId((id) => /task/i.test(id))).toBeNull();
+  expect(document.body.querySelector("table, ul, ol")).toBeNull();
+});
