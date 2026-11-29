@@ -7,13 +7,21 @@
 // Note: the forbidden decorative property names are assembled from fragments
 // below so that this file never contains them literally — a grep-based check
 // over src/** must stay at zero matches, and this file is inside src/**.
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const srcDir = fileURLToPath(new URL(".", import.meta.url));
-const css = readFileSync(join(srcDir, "styles.css"), "utf8");
+/**
+ * Raw contents of every src/**\/{ts,tsx,css} file, via Vite's raw import.
+ * (Vitest stubs `.css` raw imports to an empty string, so styles.css itself
+ * is read from disk below; everything else is covered here.)
+ */
+const sources = import.meta.glob("./**/*.{ts,tsx,css}", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
 const FORBIDDEN_DECORATIVE = new RegExp(
   [
@@ -41,15 +49,6 @@ function ruleBlocks(cssText: string): RuleBlock[] {
     });
   }
   return blocks;
-}
-
-/** Every .ts/.tsx/.css file under src/, recursively. */
-function* sourceFiles(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) yield* sourceFiles(full);
-    else if (/\.(ts|tsx|css)$/.test(entry.name)) yield full;
-  }
 }
 
 describe("phone-usable chrome CSS (F-004 AC3)", () => {
@@ -80,12 +79,10 @@ describe("phone-usable chrome CSS (F-004 AC3)", () => {
   });
 
   it("keeps src/** free of the forbidden decorative styling properties", () => {
-    const offenders: string[] = [];
-    for (const file of sourceFiles(srcDir)) {
-      if (FORBIDDEN_DECORATIVE.test(readFileSync(file, "utf8"))) {
-        offenders.push(file);
-      }
-    }
+    const offenders = Object.entries(sources)
+      .filter(([path, text]) => path !== "./styles.css" && FORBIDDEN_DECORATIVE.test(text))
+      .map(([path]) => path);
+    if (FORBIDDEN_DECORATIVE.test(css)) offenders.push("./styles.css");
     expect(offenders).toEqual([]);
   });
 });
