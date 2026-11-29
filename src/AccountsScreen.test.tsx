@@ -227,4 +227,28 @@ describe("AccountsScreen (F-003)", () => {
     );
     expect(screen.queryAllByTestId("account-row")).toHaveLength(0);
   });
+
+  it("offers exactly the three §7.2 roles in the create form (gv-tester)", () => {
+    const accounts = mockAccounts();
+    render(<AccountsScreen session={sessionFor("property-manager")} accounts={accounts} />);
+    const roleSelect = screen.getByLabelText("Role") as HTMLSelectElement;
+    const options = Array.from(roleSelect.options).map((option) => option.textContent);
+    expect(options).toEqual(["Property manager", "Gardening team", "Lawn team"]);
+  });
+
+  it("accepts a password of exactly 8 characters (boundary, gv-tester)", async () => {
+    const layer = createStubData();
+    const signedIn = await layer.auth.signIn(
+      "pm@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture PM sign-in failed");
+    render(<AccountsScreen session={signedIn.session} accounts={layer.accounts} />);
+
+    fillForm({ password: "12345678" });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("account-row")).toHaveLength(4),
+    );
+  });
 });

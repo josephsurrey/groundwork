@@ -534,4 +534,29 @@ describe("supabase accounts adapter (F-003, mocked fetch)", () => {
       message: "An account with this email already exists",
     });
   });
+
+  it("passes through the function's unauthorized verdict for a non-PM session (gv-tester)", async () => {
+    // The adapter does not police roles client-side; the function is the
+    // authority (§7.12). Its unauthorized verdict must surface unchanged.
+    const fetchFn = vi.fn(async () =>
+      jsonResponse(
+        {
+          ok: false,
+          reason: "unauthorized",
+          message: "Only the property manager can manage staff accounts",
+        },
+        403,
+      ),
+    );
+    const layer = layerWith(fetchFn);
+    await expect(
+      layer.accounts.createAccount({
+        email: "nora@groundwork.test",
+        password: "harvest-2026",
+        displayName: "Nora Newgardener",
+        role: "gardening-team",
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: "unauthorized" });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
 });

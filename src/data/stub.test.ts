@@ -563,4 +563,125 @@ describe("stub accounts (F-003)", () => {
     );
     },
   );
+
+  it("accepts a password of exactly 8 characters and rejects 7 (boundary, gv-tester)", async () => {
+    const layer = await asManager();
+    await expect(layer.accounts.createAccount({
+      email: "eight@groundwork.test",
+      password: "12345678",
+      displayName: "Eight Boundary",
+      role: "gardening-team",
+    })).resolves.toMatchObject({ ok: true });
+    await expect(layer.accounts.createAccount({
+      email: "seven@groundwork.test",
+      password: "1234567",
+      displayName: "Seven Boundary",
+      role: "gardening-team",
+    })).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Password must be at least 8 characters",
+    });
+  });
+
+  it("fails safe when the PM disables their own account: the session does not survive (gv-tester)", async () => {
+    // The provider has no guard against self-disable (flagged in the test
+    // report) — but if it happens, the system must fail safe: a disabled
+    // account has no valid session, not even the PM's own.
+    const layer = await asManager();
+    const disabled = await layer.accounts.setAccountEnabled(
+      "pm@groundwork.test",
+      false,
+    );
+    expect(disabled).toMatchObject({ ok: true, account: { enabled: false } });
+    await expect(layer.auth.getSession()).resolves.toBeNull();
+    await expect(layer.accounts.listAccounts()).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+  });
+
+  it("an empty accounts payload in storage falls back to seeds, not an empty list (gv-tester)", async () => {
+    // Isolated fixture: custom seeds so this test is order-independent even
+    // though the stub currently shares mutable seed objects across instances.
+    storage.map.set(STUB_ACCOUNTS_STORAGE_KEY, "[]");
+    const customSeeds: StubSeedUser[] = [
+      {
+        email: "own-pm@groundwork.test",
+        displayName: "Own PM",
+        role: "property-manager",
+        enabled: true,
+        password: STUB_FIXTURE_PASSWORD,
+      },
+    ];
+    const layer = createStubData({ storage, seedUsers: customSeeds });
+    const signedIn = await layer.auth.signIn(
+      "own-pm@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture PM sign-in failed");
+    const result = await layer.accounts.listAccounts();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.accounts.map((account) => account.email)).toEqual([
+      "own-pm@groundwork.test",
+    ]);
+  });
+
+  it("a FAILED disable does not leak into later instances (gv-tester)", async () => {
+    // Regression test for a seed-aliasing bug (gv-tester, 2026-11-30):
+    // readAccounts() returns aliases of the module-level seed objects when no
+    // accounts payload is persisted yet, and setAccountEnabled mutates them in
+    // place — so a disable whose WRITE FAILS is still reflected as applied
+    // (list shows Disabled, sign-ins rejected as disabled) until reload, and
+    // the mutation leaks into every later stub instance in the same JS
+    // context. Correct behavior: a failed write leaves nothing behind.
+    const customSeeds: StubSeedUser[] = [
+      {
+        email: "own-pm@groundwork.test",
+        displayName: "Own PM",
+        role: "property-manager",
+        enabled: true,
+        password: STUB_FIXTURE_PASSWORD,
+      },
+      {
+        email: "own-gardener@groundwork.test",
+        displayName: "Own Gardener",
+        role: "gardening-team",
+        enabled: true,
+        password: STUB_FIXTURE_PASSWORD,
+      },
+    ];
+    const layer = createStubData({ storage, seedUsers: customSeeds });
+    const signedIn = await layer.auth.signIn(
+      "own-pm@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture PM sign-in failed");
+
+    storage.setItem = () => {
+      throw new Error("quota");
+    };
+    const disable = await layer.accounts.setAccountEnabled(
+      "own-gardener@groundwork.test",
+      false,
+    );
+    expect(disable).toMatchObject({ ok: false, reason: "unavailable" });
+
+    // Nothing was persisted (the write failed): the seeds must be untouched —
+    // a later instance over the same storage still signs the gardener in.
+    const later = createStubData({ storage, seedUsers: customSeeds });
+    await expect(
+      later.auth.signIn("own-gardener@groundwork.test", STUB_FIXTURE_PASSWORD),
+    ).resolves.toMatchObject({ ok: true });
+
+    // And this instance's own list must still show the gardener enabled.
+    const list = await layer.accounts.listAccounts();
+    expect(list.ok).toBe(true);
+    if (!list.ok) return;
+    const gardener = list.accounts.find(
+      (account) => account.email === "own-gardener@groundwork.test",
+    );
+    expect(gardener?.enabled).toBe(true);
+  });
 });
