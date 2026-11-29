@@ -127,3 +127,32 @@ it("shows an honest empty state with no fake task content (F-004)", async () => 
   expect(screen.queryByTestId((id) => /task/i.test(id))).toBeNull();
   expect(document.body.querySelector("table, ul, ol")).toBeNull();
 });
+
+it("shows the Capture nav link to every signed-in role (F-008)", async () => {
+  await signInAs("gardener@groundwork.test");
+  expect(screen.getByTestId("nav-capture")).toBeDefined();
+
+  resetBetween();
+  await signInAs("pm@groundwork.test");
+  expect(screen.getByTestId("nav-capture")).toBeDefined();
+});
+
+it("routes #/capture to the capture screen for any signed-in staff member (F-008)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByTestId("nav-capture"));
+  await screen.findByRole("heading", { level: 1, name: "Capture a task" });
+  expect(screen.getByTestId("capture-screen")).toBeDefined();
+  // Staff-wide: a direct deep link works the same as the nav link.
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  window.location.hash = "#/capture";
+  await screen.findByRole("heading", { level: 1, name: "Capture a task" });
+});
+
+it("gates #/capture behind sign-in like every other route (F-008)", async () => {
+  window.location.hash = "#/capture";
+  render(<App />);
+  await screen.findByTestId("login-screen");
+  expect(screen.queryByTestId("capture-screen")).toBeNull();
+  expect(screen.queryByTestId("signed-in-home")).toBeNull();
+});

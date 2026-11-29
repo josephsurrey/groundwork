@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { data } from "./data";
 import LoginScreen from "./LoginScreen";
 import AccountsScreen from "./AccountsScreen";
+import CaptureScreen from "./CaptureScreen";
 import { ROLE_LABELS } from "./roles";
+import { isUnknownHash, resolveRoute, ROUTE_HASHES } from "./routes";
 import type { GroundworkSession } from "./data/types";
 
 /**
@@ -32,10 +34,11 @@ function SignedInHome({ session }: { session: GroundworkSession }) {
         Signed in as {session.user.displayName} (
         {ROLE_LABELS[session.user.role]})
       </p>
-      {/* Honest empty state (F-004): nothing fake is shown before M2 lands. */}
+      {/* Honest empty state (F-004): nothing fake is shown. Task capture is
+          live as of F-008 (M2); the recent list is still to come (F-011). */}
       <p data-testid="home-empty-state">
-        No tasks to show yet. Task capture arrives in the next milestone (M2);
-        sign-in and accounts are ready to use now.
+        No tasks to show yet. Task capture is on the Capture tab (M2); the
+        recent list arrives later.
       </p>
       <button type="button" onClick={handleSignOut} disabled={signingOut}>
         Sign out
@@ -45,9 +48,9 @@ function SignedInHome({ session }: { session: GroundworkSession }) {
 }
 
 /**
- * Minimal hash routing (F-003): hash-based so deep links like #/accounts work
- * under `vite preview` with no server rewrites. Routes other than #/accounts
- * fall through to the signed-in home.
+ * Raw location-hash listener (F-008): resolution happens in the route table
+ * (src/routes.ts, the single source of route truth); this hook only tracks
+ * the hash so re-renders follow hashchange events.
  */
 function useHashRoute(): string {
   const [hash, setHash] = useState(() =>
@@ -79,7 +82,16 @@ export default function App() {
     };
   }, []);
 
-  const onAccountsRoute = hash.startsWith("#/accounts");
+  // Unknown hashes (F-008): normalize the address bar to #/ so an unknown
+  // deep link lands — and stays — on the home view. Known routes (including
+  // #/) keep their hash; the signed-out gate below is untouched.
+  useEffect(() => {
+    if (isUnknownHash(hash) && typeof window !== "undefined") {
+      window.location.hash = ROUTE_HASHES.home;
+    }
+  }, [hash]);
+
+  const route = resolveRoute(hash);
 
   return (
     <main data-testid="app-shell">
@@ -88,16 +100,23 @@ export default function App() {
       ) : (
         <>
           <nav aria-label="Primary">
-            <a href="#/">Home</a>
+            <a href={ROUTE_HASHES.home}>Home</a>
+            {/* F-008: capture is staff-wide (§7.5) — every signed-in role
+                gets the link; only the route gate below is role-aware. */}
+            <a href={ROUTE_HASHES.capture} data-testid="nav-capture">
+              Capture
+            </a>
             {/* §7.12: account management is property-manager only, so the
                 link is visible to nobody else. */}
             {session.user.role === "property-manager" ? (
-              <a href="#/accounts" data-testid="nav-accounts">
+              <a href={ROUTE_HASHES.accounts} data-testid="nav-accounts">
                 Accounts
               </a>
             ) : null}
           </nav>
-          {onAccountsRoute ? (
+          {route === "capture" ? (
+            <CaptureScreen />
+          ) : route === "accounts" ? (
             <AccountsScreen session={session} />
           ) : (
             <SignedInHome session={session} />
