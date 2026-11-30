@@ -3,6 +3,7 @@ import { data } from "./data";
 import LoginScreen from "./LoginScreen";
 import AccountsScreen from "./AccountsScreen";
 import CaptureScreen from "./CaptureScreen";
+import RecentTasks from "./RecentTasks";
 import { ROLE_LABELS } from "./roles";
 import { isUnknownHash, resolveRoute, ROUTE_HASHES } from "./routes";
 import type { GroundworkSession } from "./data/types";
@@ -12,7 +13,7 @@ import type { GroundworkSession } from "./data/types";
  * and role, plus a sign-out control. The shell testid and the visible
  * "Groundwork" text are contractual (smoke gate + E2E first-launch) and stay
  * present in both signed-out and signed-in states. The rest of the signed-in
- * home is minimal: identity line, M2 empty state, sign-out (F-002/F-004).
+ * home is minimal: identity line, the recent-captures list (F-011), sign-out.
  */
 function SignedInHome({ session }: { session: GroundworkSession }) {
   const [signingOut, setSigningOut] = useState(false);
@@ -34,12 +35,10 @@ function SignedInHome({ session }: { session: GroundworkSession }) {
         Signed in as {session.user.displayName} (
         {ROLE_LABELS[session.user.role]})
       </p>
-      {/* Honest empty state (F-004): nothing fake is shown. Task capture is
-          live as of F-008 (M2); the recent list is still to come (F-011). */}
-      <p data-testid="home-empty-state">
-        No tasks to show yet. Task capture is on the Capture tab (M2); the
-        recent list arrives later.
-      </p>
+      {/* Recent captures (F-011): the last 10 tasks from the seam, newest
+          first, with an honest empty state while there are none. */}
+      <h2 data-testid="recent-captures-heading">Recent captures</h2>
+      <RecentTasks />
       <button type="button" onClick={handleSignOut} disabled={signingOut}>
         Sign out
       </button>

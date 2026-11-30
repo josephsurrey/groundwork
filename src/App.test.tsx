@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import App from "./App";
+import { data } from "./data";
 import { STUB_FIXTURE_PASSWORD } from "./data/stub";
 
 afterEach(() => {
@@ -67,14 +68,13 @@ it("routes #/accounts for the PM and blocks other roles (F-003)", async () => {
   expect(screen.queryByTestId("accounts-list")).toBeNull();
 });
 
-it("shows the identity line with display name and role, plus the M2 empty state (F-004)", async () => {
+it("shows the identity line with display name and role, plus the recent-captures empty state (F-011)", async () => {
   await signInAs("pm@groundwork.test");
   expect(screen.getByTestId("identity-line").textContent).toBe(
     "Signed in as Pat Manager (Property manager)",
   );
-  const empty = screen.getByTestId("home-empty-state");
-  expect(empty.textContent).toContain("M2");
-  expect(empty.textContent).toContain("Task capture");
+  const empty = await screen.findByTestId("home-empty-state");
+  expect(empty.textContent).toContain("No tasks captured yet");
 });
 
 it("sign-out returns to the login screen (F-004)", async () => {
@@ -124,13 +124,15 @@ it("falls back to the signed-in home for unknown routes as PM too (F-004)", asyn
   expect(screen.getByTestId("nav-accounts")).toBeDefined();
 });
 
-it("shows an honest empty state with no fake task content (F-004)", async () => {
+it("shows an honest empty state with no fake task content (F-004/F-011)", async () => {
   await signInAs("pm@groundwork.test");
-  const empty = screen.getByTestId("home-empty-state");
-  expect(empty.textContent).toContain("No tasks to show yet");
-  // The design doc forbids fake sample data before task capture exists (M2):
-  // nothing on the signed-in home may wear a task-ish test id.
-  expect(screen.queryByTestId((id) => /task/i.test(id))).toBeNull();
+  const empty = await screen.findByTestId("home-empty-state");
+  expect(empty.textContent).toContain("No tasks captured yet");
+  // F-004 honesty, restated for F-011: with nothing captured the home
+  // renders no list at all — rows exist only when the seam returned tasks.
+  expect(
+    screen.queryByTestId((id) => id.startsWith("recent-task")),
+  ).toBeNull();
   expect(document.body.querySelector("table, ul, ol")).toBeNull();
 });
 
@@ -170,4 +172,53 @@ it("normalizes an unknown hash to #/ in the address bar (F-008 redirect)", async
   // Spec: "Unknown hashes behave deterministically (redirect to #/)" — the
   // view lands on home AND the address bar is cleaned up.
   await waitFor(() => expect(window.location.hash).toBe("#/"));
+});
+
+it("lists captured tasks on the home, newest first, with their fields (F-011)", async () => {
+  // Unit-test jsdom has no localStorage: the stub's session reaches App via
+  // onAuthChange, so sign in through the UI like the other tests do. The
+  // seeded in-memory tasks cannot leak into earlier tests — this runs last.
+  render(<App />);
+  fireEvent.change(screen.getByLabelText("Email", { exact: true }), {
+    target: { value: "gardener@groundwork.test" },
+  });
+  fireEvent.change(screen.getByLabelText("Password", { exact: true }), {
+    target: { value: STUB_FIXTURE_PASSWORD },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByTestId("identity-line");
+  // Honest empty state before anything is captured in this session.
+  await screen.findByTestId("home-empty-state");
+
+  // Seed two tasks through the real seam (the stub keeps tasks in memory).
+  const first = await data.tasks.createTask({
+    description: "First seeded capture",
+    photos: [
+      { bytes: new Uint8Array(8), filename: "a.jpg", mime: "image/jpeg" },
+    ],
+  });
+  const second = await data.tasks.createTask({
+    description: "Second seeded capture",
+    location: { source: "manual", note: "Villa 3 shed" },
+    photos: [
+      { bytes: new Uint8Array(8), filename: "b.jpg", mime: "image/jpeg" },
+    ],
+  });
+  if (!first.ok || !second.ok) throw new Error("stub task creation failed");
+
+  // Leave home and return — the list refetches on remount, exactly as it
+  // does after a real capture round-trip through #/capture.
+  window.location.hash = "#/capture";
+  await screen.findByTestId("capture-screen");
+  window.location.hash = "#/";
+  const rows = await screen.findAllByTestId("recent-task");
+  expect(rows).toHaveLength(2);
+  // Newest first: the second capture is the first row.
+  expect(rows[0]?.textContent).toContain("Second seeded capture");
+  expect(rows[1]?.textContent).toContain("First seeded capture");
+  expect(rows[0]?.textContent).toContain("Villa 3 shed"); // note text
+  expect(rows[0]?.textContent).toContain("1 photo");
+  expect(rows[0]?.textContent).toContain("new"); // the only M2 status
+  // Staff-wide: any signed-in member sees the list, still no Accounts link.
+  expect(screen.queryByTestId("nav-accounts")).toBeNull();
 });

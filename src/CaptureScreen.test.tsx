@@ -11,6 +11,7 @@ import CaptureScreen from "./CaptureScreen";
 import { createStubData, STUB_FIXTURE_PASSWORD } from "./data/stub";
 import type {
   GroundworkCreateTaskResult,
+  GroundworkTask,
   GroundworkTasks,
 } from "./data/types";
 import type { GeoReader } from "./geo";
@@ -21,21 +22,23 @@ afterEach(() => {
   if (typeof localStorage !== "undefined") localStorage.clear();
 });
 
+/** A persisted task shape the mock seam can hand back. */
+function okTask(): GroundworkTask {
+  return {
+    id: "capture-test-1",
+    villageKey: "default",
+    description: "",
+    photoRefs: [],
+    location: { source: "none" },
+    status: "new",
+    createdBy: "gardener@groundwork.test",
+    createdAt: new Date().toISOString(),
+  };
+}
+
 /** A full ok result, so the mock's resolve type stays honest. */
 function okResult(): GroundworkCreateTaskResult {
-  return {
-    ok: true,
-    task: {
-      id: "capture-test-1",
-      villageKey: "default",
-      description: "",
-      photoRefs: [],
-      location: { source: "none" },
-      status: "new",
-      createdBy: "gardener@groundwork.test",
-      createdAt: new Date().toISOString(),
-    },
-  };
+  return { ok: true, task: okTask() };
 }
 
 /** Tasks double with call recording; returns the given result on create. */
@@ -131,7 +134,7 @@ describe("CaptureScreen (F-008)", () => {
     });
   });
 
-  it("calls the seam with the entered resident fields and shows the placeholder confirmation", async () => {
+  it("calls the seam with the entered resident fields and shows the confirmation with reference, count, and location (F-011)", async () => {
     const tasks = mockTasks(okResult());
     render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
@@ -153,9 +156,13 @@ describe("CaptureScreen (F-008)", () => {
       photos: [expect.objectContaining({ mime: "image/jpeg" })],
       resident: { unit: "12", luminRef: "LUM-0042" },
     });
-    expect(screen.getByTestId("capture-confirmation").textContent).toBe(
-      "Task captured. 1 photo attached.",
+    expect(screen.getByTestId("capture-confirmation-text").textContent).toBe(
+      "Task captured. Reference capture-test-1. 1 photo attached.",
     );
+    // The mock seam stores source "none": the confirmation says so honestly.
+    expect(
+      screen.getByTestId("capture-confirmation-location").textContent,
+    ).toBe("Location: No location.");
     // The form resets so the next capture starts clean.
     expect(
       (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
@@ -472,11 +479,77 @@ describe("CaptureScreen photos (F-009)", () => {
       description: "Photograph the flooded border",
       photos: [expect.anything(), expect.anything()],
     });
-    expect(screen.getByTestId("capture-confirmation").textContent).toBe(
-      "Task captured. 2 photos attached.",
+    expect(screen.getByTestId("capture-confirmation-text").textContent).toBe(
+      "Task captured. Reference capture-test-1. 2 photos attached.",
     );
     // The form resets, photo list included.
     expect(screen.queryByTestId("capture-photo-list")).toBeNull();
+  });
+
+  // ---- F-011: confirmation details + repeat capture ----
+
+  it("shows the location summary the seam stored: note text, or the GPS marker for a bare fix", async () => {
+    const tasks = mockTasks({
+      ok: true,
+      task: {
+        ...okTask(),
+        location: {
+          source: "gps",
+          lat: 51.5074,
+          lon: -0.1278,
+          accuracyM: 12,
+          note: "Villa 12 back gate",
+        },
+      },
+    });
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Clear the drains by the greenhouse");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-confirmation");
+    expect(
+      screen.getByTestId("capture-confirmation-location").textContent,
+    ).toBe("Location: Villa 12 back gate.");
+
+    // A bare fix without a note shows the GPS marker instead.
+    cleanup();
+    const bareTasks = mockTasks({
+      ok: true,
+      task: {
+        ...okTask(),
+        location: { source: "gps", lat: 51.5074, lon: -0.1278, accuracyM: 12 },
+      },
+    });
+    render(<CaptureScreen tasks={bareTasks} photoCodec={fakeCodec()} />);
+    fillDescription("Clear the drains by the greenhouse");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-confirmation");
+    expect(
+      screen.getByTestId("capture-confirmation-location").textContent,
+    ).toBe("Location: GPS.");
+  });
+
+  it("'Capture another' clears the confirmation and leaves the form clean", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Trim the hedge along the clubhouse path");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-confirmation");
+
+    fireEvent.click(screen.getByTestId("capture-another"));
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+    // The form is clean and back to its starting gates: description empty,
+    // photo list gone, submit disabled until the next capture is filled in.
+    expect(
+      (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
+        .value,
+    ).toBe("");
+    expect(screen.queryByTestId("capture-photo-list")).toBeNull();
+    expect(submitButton().disabled).toBe(true);
   });
 
   it("hands the seam compressed JPEG bytes, never the picked file's bytes", async () => {

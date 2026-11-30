@@ -126,6 +126,34 @@ main[data-testid="app-shell"] {
   color: #1a1a1a;
 }
 
+/* Recent-captures list (F-011): a plain dense list, newest first; each row
+ * is the description over a summary line (date, photo count, location,
+ * status). Same 1px-border tokens as every other surface. */
+[data-testid="signed-in-home"] h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+[data-testid="recent-tasks"] {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+[data-testid="recent-tasks"] [data-testid="recent-task"] {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="recent-tasks"] p {
+  margin: 0;
+}
+
+[data-testid="recent-tasks"] [data-testid="recent-task-description"] {
+  font-weight: 600;
+}
+
 /* Primary chrome (F-004): a flat nav strip across the top of the signed-in
  * shell; links get a 44px tap area via padding, square corners. */
 nav[aria-label="Primary"] {

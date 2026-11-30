@@ -105,6 +105,60 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
   });
 });
 
+describe("M2 manual testing guide doc guard (F-011)", () => {
+  it("m2 guide exists with the m1-mirroring structure and the required sections", () => {
+    const guide = read("docs/testing/m2.md");
+    // The section structure deliverable 3 requires.
+    expect(guide).toContain("## Before you start");
+    expect(guide).toContain("## Start the app");
+    expect(guide).toContain("## Capture steps on the phone");
+    expect(guide).toContain("## The 30-second check");
+    expect(guide).toContain("## Recent-captures list");
+    expect(guide).toContain("## Signed-out and role gating");
+    expect(guide).toContain("## Human must-check");
+  });
+
+  it("m2 guide steps 1–10 each state an expected result", () => {
+    const guide = read("docs/testing/m2.md");
+    const stepBodies = guide.split(/\*\*Step \d+ [—–-]/g).slice(1);
+    expect(stepBodies.length).toBe(10);
+    for (const [index, body] of stepBodies.entries()) {
+      expect(body, `guide step ${index + 1} states an expected result`).toContain(
+        "Expected:",
+      );
+    }
+  });
+
+  it("m2 guide covers the field realities: fixtures, photo cap, GPS paths, 30s loop, HTTPS, offline note", () => {
+    const guide = read("docs/testing/m2.md");
+    // Fixture sign-in and start command a non-technical human can follow.
+    expect(guide).toContain("gardener@groundwork.test");
+    expect(guide).toContain("groundwork-dev");
+    expect(guide).toContain("cmd /c pnpm dev");
+    expect(guide).toContain("http://localhost:5173");
+    // Live-adapter note (F-006 amendment (c)), same wording family as m1.md.
+    expect(guide).toMatch(/live\s+adapter\s+path/i);
+    expect(guide).toMatch(/never\s+by\s+the\s+automated\s+checks/);
+    expect(guide).toMatch(/never\s+written\s+into\s+the\s+project/);
+    // Photo limit (§6 Volume row: 1–2 photos) and the GPS grant AND deny
+    // paths, plus the manual location note fallback.
+    expect(guide).toMatch(/Attach at most 2 photos/);
+    expect(guide).toMatch(/deny/i);
+    expect(guide).toContain("By the sunroom gate");
+    // The 30-second repeat-capture loop (§2 goal 1).
+    expect(guide).toContain("Capture another");
+    expect(guide).toMatch(/30\s+seconds/);
+    // Recent-captures list expectations: empty state, newest first.
+    expect(guide).toContain("No tasks captured yet");
+    expect(guide).toMatch(/newest\s+first/i);
+    // Human must-check: geolocation and camera are secure-context (§5), and
+    // offline capture arrives in M4.
+    expect(guide).toMatch(/plain\s+HTTP/i);
+    expect(guide).toMatch(/HTTPS/);
+    expect(guide).toMatch(/M4/);
+  });
+});
+
 describe("text-only repo guard (F-005 checklist item 9, static aspect)", () => {
   // Image and PDF extensions — the file types the text-only working
   // agreement forbids agents to add or read. An SVG is an image file.
