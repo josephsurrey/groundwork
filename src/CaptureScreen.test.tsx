@@ -46,6 +46,23 @@ function mockTasks(result: GroundworkCreateTaskResult): GroundworkTasks {
   return {
     createTask: vi.fn<GroundworkTasks["createTask"]>(async () => result),
     listRecentTasks: vi.fn(),
+    ...unusedLifecycleMethods(),
+  };
+}
+
+/**
+ * M3 lifecycle methods (F-021): present to satisfy the widened
+ * GroundworkTasks seam type; the M2 screens under test never call them.
+ */
+function unusedLifecycleMethods() {
+  return {
+    listQueues: vi.fn(),
+    claimTask: vi.fn(),
+    assignTask: vi.fn(),
+    releaseTask: vi.fn(),
+    completeTask: vi.fn(),
+    updateTaskTags: vi.fn(),
+    listTaskEvents: vi.fn(),
   };
 }
 
@@ -225,6 +242,7 @@ describe("CaptureScreen (F-008)", () => {
         throw new Error("network down");
       }),
       listRecentTasks: vi.fn(),
+      ...unusedLifecycleMethods(),
     };
     render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
@@ -243,7 +261,11 @@ describe("CaptureScreen (F-008)", () => {
     const createTask = vi.fn<GroundworkTasks["createTask"]>(
       async () => new Promise<GroundworkCreateTaskResult>(() => {}),
     );
-    const tasks: GroundworkTasks = { createTask, listRecentTasks: vi.fn() };
+    const tasks: GroundworkTasks = {
+      createTask,
+      listRecentTasks: vi.fn(),
+      ...unusedLifecycleMethods(),
+    };
     render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Sweep the potting bench");
@@ -693,6 +715,7 @@ describe("CaptureScreen photo edges (gv-tester, F-009)", () => {
         async () => new Promise<GroundworkCreateTaskResult>(() => {}),
       ),
       listRecentTasks: vi.fn(),
+      ...unusedLifecycleMethods(),
     };
     render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
@@ -935,6 +958,7 @@ describe("CaptureScreen location (F-010)", () => {
           }),
       ),
       listRecentTasks: vi.fn(),
+      ...unusedLifecycleMethods(),
     };
     let resolveEncode: (bytes: Uint8Array) => void = () => {};
     const codec: PhotoCodec = {

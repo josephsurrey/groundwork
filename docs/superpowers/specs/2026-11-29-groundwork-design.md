@@ -402,3 +402,24 @@ enforces).
   unaffected: no product file changed, E2E stayed green (19 scenarios, 206
   checks). This follows the established F-015 follow-up pattern (tester
   guard-test support files on infra features).
+- **2026-12-01** — (F-021, M3 data model) Planner decisions D1–D4 recorded
+  per the F-021 spec so nothing moves silently: **(D1)** §7.4's optional
+  "blocked" status is deferred — M3's lifecycle stays New →
+  Assigned/Claimed → Done (statuses "new" | "assigned" | "done", with
+  claimed and assigned sharing "assigned"), revisit on field evidence.
+  **(D2)** Completion permission: the task's owner (claimer or assignee) or
+  the PM may mark a task done; the completed event records the actor, which
+  is §7.5's mandatory who-marked-done record. Completion photos obey the
+  capture rules (allowlist, max 2) and stay optional. **(D3)** Release + tag
+  corrections: the current owner (or the PM) may release an owned task back
+  to New via a recorded released event, and team/specialty tags may be
+  corrected post-capture only by the PM via a recorded tagged event (§7.2:
+  the PM oversees assignment) — legal at any lifecycle stage (§7.17
+  correct-forward). **(D4)** Tasks captured without a team tag surface in an
+  "Untagged" queue claimable by anyone (the smallest consistent extension
+  of §7.3, which defines queue behavior for tagged tasks only), and queues
+  list oldest-unfinished-first with done tasks excluded from default views
+  (still reachable via includeDone / task detail). All transitions and these
+  permission rules are enforced at the data seam; events are append-only
+  ({ id, taskId, type, actorId, at, payload }, §7.17) shaped for M4's
+  offline outbox to reuse (§7.9).

@@ -1,14 +1,28 @@
 import type {
+  GroundworkCompleteTaskInput,
   GroundworkData,
+  GroundworkListQueuesResult,
+  GroundworkListTaskEventsResult,
   GroundworkNewTaskPhoto,
   GroundworkRole,
   GroundworkSession,
   GroundworkSignInResult,
   GroundworkTask,
+  GroundworkTaskEvent,
+  GroundworkTaskEventPayload,
+  GroundworkTaskQueueFilter,
+  GroundworkTaskTransitionResult,
   GroundworkUser,
 } from "./types";
 import { DEFAULT_VILLAGE_KEY, GROUNDWORK_ROLES } from "./types";
-import { validateNewTask } from "./task-validation";
+import {
+  TASK_LIFECYCLE_MESSAGES,
+  TASK_OWNER_PERMISSION_MESSAGES,
+  taskTransitionRefusal,
+  validateCompleteTask,
+  validateNewTask,
+  validateTaskTags,
+} from "./task-validation";
 
 /**
  * Namespaced localStorage key for the stub's persisted session (F-002 spec:
@@ -116,6 +130,13 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
    */
   const tasks: Array<{ seq: number; task: GroundworkTask }> = [];
   let taskSequence = 0;
+  /**
+   * Append-only event history (F-021, §7.4/§7.17), ordered by insertion
+   * (oldest → newest); a per-instance sequence keeps ids and same-timestamp
+   * appends deterministic.
+   */
+  const taskEvents: GroundworkTaskEvent[] = [];
+  let eventSequence = 0;
 
   /**
    * Fresh copies of account records. The seed fixtures are module-level
@@ -260,7 +281,53 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
       photoRefs: [...task.photoRefs],
       location: { ...task.location },
       resident: task.resident === undefined ? undefined : { ...task.resident },
+      team: task.team,
+      specialtyTags:
+        task.specialtyTags === undefined ? undefined : [...task.specialtyTags],
+      ownerId: task.ownerId,
     };
+  }
+
+  /**
+   * Fresh copies of event records (F-021): the append-only history is
+   * read-only for callers, so returned events (and payload arrays) are
+   * copies too.
+   */
+  function copyEvent(event: GroundworkTaskEvent): GroundworkTaskEvent {
+    const payload: GroundworkTaskEventPayload = { ...event.payload };
+    if (payload.photoRefs !== undefined) {
+      payload.photoRefs = [...payload.photoRefs];
+    }
+    if (payload.specialtyTags !== undefined) {
+      payload.specialtyTags = [...payload.specialtyTags];
+    }
+    return { ...event, payload };
+  }
+
+  /** Appends one lifecycle event; the only writer of taskEvents (§7.17). */
+  function appendEvent(
+    event: Omit<GroundworkTaskEvent, "id" | "at">,
+  ): GroundworkTaskEvent {
+    eventSequence += 1;
+    const record: GroundworkTaskEvent = {
+      ...event,
+      id: `event-${String(eventSequence).padStart(4, "0")}`,
+      at: now(),
+    };
+    taskEvents.push(record);
+    return record;
+  }
+
+  /** Village-scoped task lookup by id (§7.15). */
+  function findTask(
+    id: string,
+  ): { seq: number; task: GroundworkTask } | undefined {
+    const normalized = id.trim();
+    return tasks.find(
+      (record) =>
+        record.task.id === normalized &&
+        record.task.villageKey === DEFAULT_VILLAGE_KEY,
+    );
   }
 
   /** Reads a persisted session, validating it against the current seed users. */
@@ -445,6 +512,13 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           createdAt: now(),
         };
         tasks.push({ seq: taskSequence, task });
+        // §7.4: creation is recorded like every later transition (F-021).
+        appendEvent({
+          taskId: task.id,
+          type: "created",
+          actorId: user.email,
+          payload: { description: task.description },
+        });
         return { ok: true, task: copyTask(task) };
       },
 
@@ -463,6 +537,250 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           .slice(0, bounded)
           .map((record) => copyTask(record.task));
         return { ok: true, tasks: recent };
+      },
+
+      /**
+       * §7.3 queues (F-021): oldest-unfinished-first (D4), done excluded by
+       * default, filtered client-side by team (incl. untagged, D4) and
+       * optional specialty tag — one village's tasks are small enough to
+       * filter in memory (§7.15 phase 1).
+       */
+      async listQueues(
+        filter: GroundworkTaskQueueFilter = {},
+      ): Promise<GroundworkListQueuesResult> {
+        if (currentUser() === null) return signedOut("Sign in to see the queues");
+        const includeDone = filter.includeDone === true;
+        const queues = tasks
+          .filter((record) => record.task.villageKey === DEFAULT_VILLAGE_KEY)
+          .filter((record) => includeDone || record.task.status !== "done")
+          .filter((record) => {
+            if (filter.team === undefined) return true;
+            if (filter.team === "untagged") return record.task.team === undefined;
+            return record.task.team === filter.team;
+          })
+          .filter((record) =>
+            filter.specialtyTag === undefined
+              ? true
+              : (record.task.specialtyTags ?? []).includes(filter.specialtyTag),
+          )
+          .sort((a, b) =>
+            a.task.createdAt === b.task.createdAt
+              ? a.seq - b.seq
+              : a.task.createdAt.localeCompare(b.task.createdAt),
+          )
+          .map((record) => copyTask(record.task));
+        return { ok: true, tasks: queues };
+      },
+
+      /** §7.3 claim: any signed-in staff, only from "new" (F-021). */
+      async claimTask(id): Promise<GroundworkTaskTransitionResult> {
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to claim tasks");
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        if (record.task.status !== "new") {
+          return invalid(
+            taskTransitionRefusal("claim", record.task.status),
+          );
+        }
+        record.task.status = "assigned";
+        record.task.ownerId = user.email;
+        appendEvent({
+          taskId: record.task.id,
+          type: "claimed",
+          actorId: user.email,
+          payload: { ownerId: user.email },
+        });
+        return { ok: true, task: copyTask(record.task) };
+      },
+
+      /** §7.3 assign: PM-only, from "new" or a re-assign (F-021). */
+      async assignTask(id, userId): Promise<GroundworkTaskTransitionResult> {
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to assign tasks");
+        if (user.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_LIFECYCLE_MESSAGES.assignPermission,
+          };
+        }
+        const assignee = typeof userId === "string" ? userId.trim() : "";
+        if (assignee.length === 0) {
+          return invalid(TASK_LIFECYCLE_MESSAGES.assignNeedsPerson);
+        }
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        if (record.task.status === "done") {
+          return invalid(taskTransitionRefusal("assign", record.task.status));
+        }
+        record.task.status = "assigned";
+        record.task.ownerId = assignee;
+        appendEvent({
+          taskId: record.task.id,
+          type: "assigned",
+          actorId: user.email,
+          payload: { ownerId: assignee },
+        });
+        return { ok: true, task: copyTask(record.task) };
+      },
+
+      /** D3 release: current owner or PM returns the task to "new". */
+      async releaseTask(id): Promise<GroundworkTaskTransitionResult> {
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to release tasks");
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        if (record.task.status !== "assigned") {
+          return invalid(taskTransitionRefusal("release", record.task.status));
+        }
+        const isOwner = record.task.ownerId === user.email;
+        if (!isOwner && user.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_OWNER_PERMISSION_MESSAGES.release,
+          };
+        }
+        const previousOwnerId = record.task.ownerId ?? "";
+        record.task.status = "new";
+        record.task.ownerId = undefined;
+        appendEvent({
+          taskId: record.task.id,
+          type: "released",
+          actorId: user.email,
+          payload: { previousOwnerId },
+        });
+        return { ok: true, task: copyTask(record.task) };
+      },
+
+      /** §7.5/D2 completion: owner or PM, only from "assigned" (F-021). */
+      async completeTask(
+        id,
+        input = {} as GroundworkCompleteTaskInput,
+      ): Promise<GroundworkTaskTransitionResult> {
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to complete tasks");
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        if (record.task.status !== "assigned") {
+          return invalid(taskTransitionRefusal("complete", record.task.status));
+        }
+        const isOwner = record.task.ownerId === user.email;
+        if (!isOwner && user.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_OWNER_PERMISSION_MESSAGES.complete,
+          };
+        }
+        const validated = validateCompleteTask(input);
+        if (!validated.ok) {
+          return invalid(validated.message);
+        }
+        const payload: GroundworkTaskEventPayload = {
+          photoRefs: validated.value.photos.map(photoRef),
+        };
+        if (validated.value.note !== undefined) {
+          payload.note = validated.value.note;
+        }
+        record.task.status = "done";
+        appendEvent({
+          taskId: record.task.id,
+          type: "completed",
+          actorId: user.email,
+          payload,
+        });
+        return { ok: true, task: copyTask(record.task) };
+      },
+
+      /** D3 tag correction: PM-only, any lifecycle stage (§7.17). */
+      async updateTaskTags(
+        id,
+        update,
+      ): Promise<GroundworkTaskTransitionResult> {
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to change task tags");
+        if (user.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_LIFECYCLE_MESSAGES.tagsPermission,
+          };
+        }
+        const validated = validateTaskTags(update);
+        if (!validated.ok) {
+          return invalid(validated.message);
+        }
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        if (validated.value.team !== undefined) {
+          record.task.team =
+            validated.value.team === null ? undefined : validated.value.team;
+        }
+        if (validated.value.specialtyTags !== undefined) {
+          record.task.specialtyTags =
+            validated.value.specialtyTags.length > 0
+              ? validated.value.specialtyTags
+              : undefined;
+        }
+        appendEvent({
+          taskId: record.task.id,
+          type: "tagged",
+          actorId: user.email,
+          payload: {
+            team: record.task.team ?? null,
+            specialtyTags: record.task.specialtyTags ?? [],
+          },
+        });
+        return { ok: true, task: copyTask(record.task) };
+      },
+
+      /** §7.4 event history, oldest → newest (F-021). */
+      async listTaskEvents(id): Promise<GroundworkListTaskEventsResult> {
+        if (currentUser() === null) return signedOut("Sign in to see task history");
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        const events = taskEvents
+          .filter((event) => event.taskId === record.task.id)
+          .map(copyEvent);
+        return { ok: true, events };
       },
     },
   };

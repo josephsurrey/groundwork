@@ -37,6 +37,14 @@ function mockTasks(
     listRecentTasks: vi.fn<GroundworkTasks["listRecentTasks"]>(
       async () => result,
     ),
+    // M3 lifecycle methods (F-021): unused by the list under test.
+    listQueues: vi.fn(),
+    claimTask: vi.fn(),
+    assignTask: vi.fn(),
+    releaseTask: vi.fn(),
+    completeTask: vi.fn(),
+    updateTaskTags: vi.fn(),
+    listTaskEvents: vi.fn(),
   };
 }
 
@@ -126,6 +134,13 @@ describe("RecentTasks (F-011)", () => {
             pending.resolve = resolve;
           }),
       ),
+      listQueues: vi.fn(),
+      claimTask: vi.fn(),
+      assignTask: vi.fn(),
+      releaseTask: vi.fn(),
+      completeTask: vi.fn(),
+      updateTaskTags: vi.fn(),
+      listTaskEvents: vi.fn(),
     };
     render(<RecentTasks tasks={tasks} />);
 
@@ -184,6 +199,13 @@ describe("RecentTasks (F-011)", () => {
             pending.resolve = resolve;
           }),
       ),
+      listQueues: vi.fn(),
+      claimTask: vi.fn(),
+      assignTask: vi.fn(),
+      releaseTask: vi.fn(),
+      completeTask: vi.fn(),
+      updateTaskTags: vi.fn(),
+      listTaskEvents: vi.fn(),
     };
     const fresh = mockTasks(
       okResult([task({ id: "task-0002", description: "Fresh task" })]),

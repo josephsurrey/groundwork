@@ -94,3 +94,31 @@ describe("account seam (F-003)", () => {
     }
   });
 });
+
+describe("task seam (F-021)", () => {
+  it("exposes exactly the lifecycle surface with no task-deletion or event-mutation method on any provider (§7.17)", () => {
+    const layers = [
+      createStubData({}),
+      createSupabaseData({
+        supabaseUrl: "https://example.supabase.co",
+        supabaseAnonKey: "anon-key",
+      }),
+    ];
+    for (const layer of layers) {
+      expect(Object.keys(layer.tasks).sort()).toEqual([
+        "assignTask",
+        "claimTask",
+        "completeTask",
+        "createTask",
+        "listQueues",
+        "listRecentTasks",
+        "listTaskEvents",
+        "releaseTask",
+        "updateTaskTags",
+      ]);
+      for (const method of Object.keys(layer.tasks)) {
+        expect(method).not.toMatch(/delete|remove|destroy/i);
+      }
+    }
+  });
+});

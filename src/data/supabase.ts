@@ -2,22 +2,45 @@ import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
 import type {
   DataProviderConfig,
   GroundworkAccounts,
+  GroundworkCompleteTaskInput,
   GroundworkCreateAccountResult,
   GroundworkCreateTaskResult,
   GroundworkData,
   GroundworkListAccountsResult,
+  GroundworkListQueuesResult,
   GroundworkListRecentTasksResult,
+  GroundworkListTaskEventsResult,
   GroundworkRole,
   GroundworkSession,
   GroundworkSetAccountEnabledResult,
   GroundworkSignInResult,
   GroundworkTask,
+  GroundworkTaskEvent,
+  GroundworkTaskEventPayload,
+  GroundworkTaskEventType,
   GroundworkTaskLocation,
+  GroundworkTaskQueueFilter,
   GroundworkTaskResident,
+  GroundworkTaskTransitionResult,
   GroundworkTasks,
+  GroundworkUser,
 } from "./types";
-import { DEFAULT_VILLAGE_KEY, GROUNDWORK_ROLES } from "./types";
-import { TASK_LOCATION_SOURCES, validateNewTask } from "./task-validation";
+import {
+  DEFAULT_VILLAGE_KEY,
+  GROUNDWORK_ROLES,
+  GROUNDWORK_TASK_EVENT_TYPES,
+  GROUNDWORK_TASK_STATUSES,
+  GROUNDWORK_TASK_TEAMS,
+} from "./types";
+import {
+  TASK_LIFECYCLE_MESSAGES,
+  TASK_LOCATION_SOURCES,
+  TASK_OWNER_PERMISSION_MESSAGES,
+  taskTransitionRefusal,
+  validateCompleteTask,
+  validateNewTask,
+  validateTaskTags,
+} from "./task-validation";
 
 /**
  * The slice of supabase-js the adapter uses, declared structurally so tests
@@ -65,7 +88,7 @@ const TASK_PHOTO_BUCKET = "task-photos";
 
 /**
  * The tasks-table row this adapter writes and reads (column names per
- * supabase/migrations/0001_tasks.sql).
+ * supabase/migrations/0001_tasks.sql and 0002_task_lifecycle.sql).
  */
 export interface SupabaseTaskRow {
   id: string;
@@ -78,6 +101,9 @@ export interface SupabaseTaskRow {
   location_accuracy_m: number | null;
   location_note: string | null;
   status: string | null;
+  team: string | null;
+  specialty_tags: string[] | null;
+  owner_id: string | null;
   resident_unit: string | null;
   resident_lumin_ref: string | null;
   resident_requester_name: string | null;
@@ -85,7 +111,7 @@ export interface SupabaseTaskRow {
   created_at: string | null;
 }
 
-/** The tasks-table row this adapter writes (migration 0001). */
+/** The tasks-table row this adapter writes (migrations 0001 + 0002). */
 export interface SupabaseTasksInsert {
   id: string;
   village_key: string;
@@ -97,11 +123,39 @@ export interface SupabaseTasksInsert {
   location_accuracy_m: number | null;
   location_note: string | null;
   status: string;
+  team: string | null;
+  specialty_tags: string[];
+  owner_id: string | null;
   resident_unit: string | null;
   resident_lumin_ref: string | null;
   resident_requester_name: string | null;
   created_by: string;
   created_at: string;
+}
+
+/** The tasks-table columns a lifecycle mutation writes (F-021). */
+export type SupabaseTasksUpdate = Partial<SupabaseTasksInsert>;
+
+/** The task_events row this adapter writes and reads (migration 0002). */
+export interface SupabaseTaskEventRow {
+  id: string;
+  task_id: string;
+  village_key: string;
+  type: string | null;
+  actor_id: string | null;
+  at: string | null;
+  payload: Record<string, unknown> | null;
+}
+
+/** The task_events row this adapter writes (append-only, F-021). */
+export interface SupabaseTaskEventsInsert {
+  id: string;
+  task_id: string;
+  village_key: string;
+  type: string;
+  actor_id: string;
+  at: string;
+  payload: GroundworkTaskEventPayload;
 }
 
 /**
@@ -122,11 +176,42 @@ export interface SupabaseTasksSelectQuery
   limit(count: number): SupabaseTasksSelectQuery;
 }
 
+/** The update-builder slice a lifecycle mutation uses (F-021). */
+export interface SupabaseTasksUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseTasksUpdateQuery;
+}
+
 export interface SupabaseTasksTable {
   insert(row: SupabaseTasksInsert): PromiseLike<{
     error: SupabaseAuthErrorLike | null;
   }>;
   select(): SupabaseTasksSelectQuery;
+  update(row: SupabaseTasksUpdate): SupabaseTasksUpdateQuery;
+}
+
+/** The event-history query builder slice (F-021, listTaskEvents). */
+export interface SupabaseTaskEventsSelectQuery
+  extends PromiseLike<{
+    data: SupabaseTaskEventRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseTaskEventsSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseTaskEventsSelectQuery;
+}
+
+/** The task_events table slice: insert + select only — there is no update
+ * or delete on this table anywhere in the adapter (§7.17 append-only). */
+export interface SupabaseTaskEventsTable {
+  insert(row: SupabaseTaskEventsInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseTaskEventsSelectQuery;
 }
 
 /** The slice of supabase-js Storage this adapter uses (photo upload, F-007). */
@@ -163,14 +248,51 @@ function newTaskId(): string {
   return `task-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
 
+/** Event ids are client-generated like task ids (same secure-context
+ * fallback; migration 0002 stores them unique per row). */
+function newEventId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `event-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+/** A row's lifecycle status; "new" fallback is unreachable while the
+ * migration 0002 check constraint holds (same defensive pattern as
+ * locationFromRow). */
+function rowStatus(row: SupabaseTaskRow): "new" | "assigned" | "done" {
+  return (
+    GROUNDWORK_TASK_STATUSES.find(
+      (candidate) => candidate === row.status,
+    ) ?? "new"
+  );
+}
+
 /** Storage path: village/task/photo — village-scoped from the start (§7.15). */
 function taskPhotoPath(
   taskId: string,
   index: number,
   filename: string,
 ): string {
+  return `${DEFAULT_VILLAGE_KEY}/${taskId}/${index + 1}-${safeFilename(filename)}`;
+}
+
+/** Completion-evidence storage path (F-021, §7.5), sibling of the capture
+ * paths: village/task/done/photo. */
+function completedPhotoPath(
+  taskId: string,
+  index: number,
+  filename: string,
+): string {
+  return `${DEFAULT_VILLAGE_KEY}/${taskId}/done/${index + 1}-${safeFilename(filename)}`;
+}
+
+function safeFilename(filename: string): string {
   const safe = filename.trim().replace(/[^A-Za-z0-9._-]+/g, "-");
-  return `${DEFAULT_VILLAGE_KEY}/${taskId}/${index + 1}-${safe.length > 0 ? safe : "photo"}`;
+  return safe.length > 0 ? safe : "photo";
 }
 
 function locationFromRow(row: SupabaseTaskRow): GroundworkTaskLocation {
@@ -197,28 +319,67 @@ function residentFromRow(row: SupabaseTaskRow): GroundworkTaskResident | undefin
 
 /** Maps a tasks-table row to the seam's GroundworkTask. Nullable columns map
  * to absent fields; unknown location sources map to "none" (the schema
- * default). status is "new" until M3 ships transitions and extends this
- * mapping with them. */
+ * default) and unknown statuses/teams are unreachable while the migration's
+ * check constraints hold. */
 function rowToTask(row: SupabaseTaskRow): GroundworkTask {
-  return {
+  const task: GroundworkTask = {
     id: row.id,
     villageKey: row.village_key,
     description: row.description,
     photoRefs: row.photo_refs ?? [],
     location: locationFromRow(row),
-    status: "new",
+    status:
+      GROUNDWORK_TASK_STATUSES.find(
+        (candidate) => candidate === row.status,
+      ) ?? "new",
     resident: residentFromRow(row),
     createdBy: row.created_by ?? "",
     createdAt: row.created_at ?? "",
+  };
+  const team = GROUNDWORK_TASK_TEAMS.find(
+    (candidate) => candidate === row.team,
+  );
+  if (team !== undefined) task.team = team;
+  const specialtyTags = (row.specialty_tags ?? []).filter(
+    (tag) => tag.length > 0,
+  );
+  if (specialtyTags.length > 0) task.specialtyTags = specialtyTags;
+  if (row.owner_id !== null && row.owner_id.length > 0) {
+    task.ownerId = row.owner_id;
+  }
+  return task;
+}
+
+/** Maps a task_events row to the seam's GroundworkTaskEvent (F-021). The
+ * payload jsonb is written only by this adapter (insert policy requires
+ * actor_id = auth.email()), so the cast is trusted; an unknown type is
+ * unreachable while the migration's check constraint holds. */
+function rowToEvent(row: SupabaseTaskEventRow): GroundworkTaskEvent {
+  const payload: GroundworkTaskEventPayload =
+    row.payload === null || typeof row.payload !== "object"
+      ? {}
+      : { ...row.payload };
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    type:
+      GROUNDWORK_TASK_EVENT_TYPES.find(
+        (candidate) => candidate === row.type,
+      ) ?? "created",
+    actorId: row.actor_id ?? "",
+    at: row.at ?? "",
+    payload,
   };
 }
 
 /**
  * The full structural client: auth (above) plus the PostgREST and Storage
- * slices the task methods use (F-007). The real supabase-js client
- * satisfies this shape.
+ * slices the task methods use (F-007, F-021). The real supabase-js client
+ * satisfies this shape. The task_events overload precedes the string one so
+ * it wins overload resolution.
  */
 export interface SupabaseDataClient extends SupabaseAuthClient {
+  from(table: "task_events"): SupabaseTaskEventsTable;
   from(table: string): SupabaseTasksTable;
   storage: SupabaseStorageClient;
 }
@@ -376,20 +537,94 @@ export function createSupabaseData(
   };
 
   /**
-   * Reads the signed-in user's email, or null when signed out / unattributable.
-   * getSession reads the locally persisted session — no network call — so the
-   * signed-out refusal happens before any request (F-007).
+   * Reads the signed-in user, or null when signed out. getSession reads the
+   * locally persisted session — no network call — so every signed-out
+   * refusal happens before any request (F-007; F-021 adds the role for the
+   * PM-only methods).
    */
-  async function currentEmail(): Promise<string | null> {
+  async function currentUser(): Promise<GroundworkUser | null> {
     const { data } = await client.auth.getSession();
-    const email = data.session?.user.email;
-    return typeof email === "string" && email.length > 0 ? email : null;
+    return data.session === null ? null : mapSession(data.session).user;
   }
+
+  /** Reads one village-scoped task row, or refuses with not-found. */
+  async function readTaskRow(
+    id: string,
+  ): Promise<
+    | { ok: true; row: SupabaseTaskRow }
+    | { ok: false; reason: "not-found" | "unavailable"; message: string }
+  > {
+    const { data: rows, error } = await client
+      .from("tasks")
+      .select()
+      .eq("id", id)
+      .eq("village_key", DEFAULT_VILLAGE_KEY);
+    if (error !== null) {
+      return {
+        ok: false,
+        reason: "unavailable",
+        message: `Could not load the task: ${error.message}`,
+      };
+    }
+    const row = (rows ?? [])[0];
+    return row === undefined
+      ? {
+          ok: false,
+          reason: "not-found",
+          message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+        }
+      : { ok: true, row };
+  }
+
+  /**
+   * Appends one lifecycle event row (§7.4). Event-first ordering in the
+   * mutations: §7.5's who-marked-done record (and every transition record)
+   * must never be lost, so the event lands before the status change; a
+   * failed status update then leaves an event without a transition, which
+   * queue views ignore because they read the tasks table.
+   */
+  async function appendTaskEvent(event: {
+    taskId: string;
+    type: GroundworkTaskEventType;
+    actorId: string;
+    payload: GroundworkTaskEventPayload;
+  }): Promise<{ ok: true } | { ok: false; message: string }> {
+    const { error } = await client.from("task_events").insert({
+      id: newEventId(),
+      task_id: event.taskId,
+      village_key: DEFAULT_VILLAGE_KEY,
+      type: event.type,
+      actor_id: event.actorId,
+      at: new Date().toISOString(),
+      payload: event.payload,
+    });
+    return error === null
+      ? { ok: true }
+      : { ok: false, message: `Could not save the task event: ${error.message}` };
+  }
+
+  /** Applies one lifecycle update to the village-scoped task row. */
+  async function updateTaskRow(
+    id: string,
+    changes: SupabaseTasksUpdate,
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    const { error } = await client
+      .from("tasks")
+      .update(changes)
+      .eq("id", id)
+      .eq("village_key", DEFAULT_VILLAGE_KEY);
+    return error === null
+      ? { ok: true }
+      : { ok: false, message: `Could not update the task: ${error.message}` };
+  }
+
+  const unavailableTaskEvent = (message: string) =>
+    ({ ok: false, reason: "unavailable", message }) as const;
 
   const tasks: GroundworkTasks = {
     async createTask(input): Promise<GroundworkCreateTaskResult> {
-      const email = await currentEmail();
-      if (email === null) {
+      const user = await currentUser();
+      if (user === null) {
         return signedOut("Sign in to capture tasks");
       }
       const validated = validateNewTask(input);
@@ -432,10 +667,15 @@ export function createSupabaseData(
         location_accuracy_m: value.location.accuracyM ?? null,
         location_note: value.location.note ?? null,
         status: "new",
+        // Capture never tags or owns a task (F-021: the PM corrects tags
+        // post-capture, D3; claims start from "new").
+        team: null,
+        specialty_tags: [],
+        owner_id: null,
         resident_unit: value.resident?.unit ?? null,
         resident_lumin_ref: value.resident?.luminRef ?? null,
         resident_requester_name: value.resident?.requesterName ?? null,
-        created_by: email,
+        created_by: user.email,
         created_at: createdAt,
       });
       if (error !== null) {
@@ -444,6 +684,20 @@ export function createSupabaseData(
           reason: "unavailable",
           message: `Could not save the task: ${error.message}`,
         };
+      }
+      // §7.4: creation is recorded like every later transition (F-021).
+      // The row is already saved, so a failed event insert is reported as
+      // unavailable rather than silently dropped (a retry re-captures, and
+      // the duplicate is correctable per §7.17; M4's outbox makes the pair
+      // atomic, §7.9).
+      const appended = await appendTaskEvent({
+        taskId: id,
+        type: "created",
+        actorId: user.email,
+        payload: { description: value.description },
+      });
+      if (!appended.ok) {
+        return unavailableTaskEvent(appended.message);
       }
       return {
         ok: true,
@@ -455,7 +709,7 @@ export function createSupabaseData(
           location: value.location,
           status: "new",
           resident: value.resident,
-          createdBy: email,
+          createdBy: user.email,
           createdAt,
         },
       };
@@ -483,6 +737,309 @@ export function createSupabaseData(
         };
       }
       return { ok: true, tasks: (rows ?? []).map(rowToTask) };
+    },
+
+    /**
+     * §7.3 queues (F-021): oldest-unfinished-first straight from the query
+     * (created_at ascending, D4); done excluded by default, and team/
+     * specialty filters applied client-side — one village's tasks are small
+     * enough (§7.15 phase 1), and it keeps the builder mock deterministic.
+     */
+    async listQueues(
+      filter = {} as GroundworkTaskQueueFilter,
+    ): Promise<GroundworkListQueuesResult> {
+      const user = await currentUser();
+      if (user === null) {
+        return signedOut("Sign in to see the queues");
+      }
+      const { data: rows, error } = await client
+        .from("tasks")
+        .select()
+        .eq("village_key", DEFAULT_VILLAGE_KEY)
+        .order("created_at", { ascending: true });
+      if (error !== null) {
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: `Could not load tasks: ${error.message}`,
+        };
+      }
+      const includeDone = filter.includeDone === true;
+      const queues = (rows ?? [])
+        .map(rowToTask)
+        .filter((task) => includeDone || task.status !== "done")
+        .filter((task) => {
+          if (filter.team === undefined) return true;
+          if (filter.team === "untagged") return task.team === undefined;
+          return task.team === filter.team;
+        })
+        .filter((task) =>
+          filter.specialtyTag === undefined
+            ? true
+            : (task.specialtyTags ?? []).includes(filter.specialtyTag),
+        );
+      return { ok: true, tasks: queues };
+    },
+
+    /** §7.3 claim: any signed-in staff, only from "new" (F-021). */
+    async claimTask(id): Promise<GroundworkTaskTransitionResult> {
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to claim tasks");
+      const task = await readTaskRow(id);
+      if (!task.ok) return task;
+      if (task.row.status !== "new") {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: taskTransitionRefusal("claim", rowStatus(task.row)),
+        };
+      }
+      const appended = await appendTaskEvent({
+        taskId: task.row.id,
+        type: "claimed",
+        actorId: user.email,
+        payload: { ownerId: user.email },
+      });
+      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const updated = await updateTaskRow(task.row.id, {
+        status: "assigned",
+        owner_id: user.email,
+      });
+      if (!updated.ok) return unavailableTaskEvent(updated.message);
+      return {
+        ok: true,
+        task: rowToTask({ ...task.row, status: "assigned", owner_id: user.email }),
+      };
+    },
+
+    /** §7.3 assign: PM-only, from "new" or a re-assign (F-021). The target
+     * staff member is picked from listAccounts in the UI (F-022/F-023);
+     * the seam validates the id shape only — existence is not verifiable
+     * client-side against auth.users. */
+    async assignTask(id, userId): Promise<GroundworkTaskTransitionResult> {
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to assign tasks");
+      if (user.role !== "property-manager") {
+        return {
+          ok: false,
+          reason: "unauthorized",
+          message: TASK_LIFECYCLE_MESSAGES.assignPermission,
+        };
+      }
+      const assignee = typeof userId === "string" ? userId.trim() : "";
+      if (assignee.length === 0) {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: TASK_LIFECYCLE_MESSAGES.assignNeedsPerson,
+        };
+      }
+      const task = await readTaskRow(id);
+      if (!task.ok) return task;
+      if (rowStatus(task.row) === "done") {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: taskTransitionRefusal("assign", "done"),
+        };
+      }
+      const appended = await appendTaskEvent({
+        taskId: task.row.id,
+        type: "assigned",
+        actorId: user.email,
+        payload: { ownerId: assignee },
+      });
+      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const updated = await updateTaskRow(task.row.id, {
+        status: "assigned",
+        owner_id: assignee,
+      });
+      if (!updated.ok) return unavailableTaskEvent(updated.message);
+      return {
+        ok: true,
+        task: rowToTask({ ...task.row, status: "assigned", owner_id: assignee }),
+      };
+    },
+
+    /** D3 release: current owner or PM returns the task to "new". */
+    async releaseTask(id): Promise<GroundworkTaskTransitionResult> {
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to release tasks");
+      const task = await readTaskRow(id);
+      if (!task.ok) return task;
+      const status = rowStatus(task.row);
+      if (status !== "assigned") {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: taskTransitionRefusal("release", status),
+        };
+      }
+      const isOwner = task.row.owner_id !== null && task.row.owner_id === user.email;
+      if (!isOwner && user.role !== "property-manager") {
+        return {
+          ok: false,
+          reason: "unauthorized",
+          message: TASK_OWNER_PERMISSION_MESSAGES.release,
+        };
+      }
+      const previousOwnerId = task.row.owner_id ?? "";
+      const appended = await appendTaskEvent({
+        taskId: task.row.id,
+        type: "released",
+        actorId: user.email,
+        payload: { previousOwnerId },
+      });
+      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const updated = await updateTaskRow(task.row.id, {
+        status: "new",
+        owner_id: null,
+      });
+      if (!updated.ok) return unavailableTaskEvent(updated.message);
+      return {
+        ok: true,
+        task: rowToTask({ ...task.row, status: "new", owner_id: null }),
+      };
+    },
+
+    /** §7.5/D2 completion: owner or PM, only from "assigned" (F-021). */
+    async completeTask(
+      id,
+      input = {} as GroundworkCompleteTaskInput,
+    ): Promise<GroundworkTaskTransitionResult> {
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to complete tasks");
+      const task = await readTaskRow(id);
+      if (!task.ok) return task;
+      const status = rowStatus(task.row);
+      if (status !== "assigned") {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: taskTransitionRefusal("complete", status),
+        };
+      }
+      const isOwner = task.row.owner_id !== null && task.row.owner_id === user.email;
+      if (!isOwner && user.role !== "property-manager") {
+        return {
+          ok: false,
+          reason: "unauthorized",
+          message: TASK_OWNER_PERMISSION_MESSAGES.complete,
+        };
+      }
+      const validated = validateCompleteTask(input);
+      if (!validated.ok) {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: validated.message,
+        };
+      }
+      // Completion photos upload before the event: an event never points at
+      // a missing object (same rule as capture photos, F-007).
+      const photoRefs: string[] = [];
+      for (const [index, photo] of validated.value.photos.entries()) {
+        const path = completedPhotoPath(task.row.id, index, photo.filename);
+        const { error } = await client.storage
+          .from(TASK_PHOTO_BUCKET)
+          .upload(path, photo.bytes, { contentType: photo.mime });
+        if (error !== null) {
+          return {
+            ok: false,
+            reason: "unavailable",
+            message: `Could not save the photo: ${error.message}`,
+          };
+        }
+        photoRefs.push(path);
+      }
+      const payload: GroundworkTaskEventPayload = { photoRefs };
+      if (validated.value.note !== undefined) {
+        payload.note = validated.value.note;
+      }
+      const appended = await appendTaskEvent({
+        taskId: task.row.id,
+        type: "completed",
+        actorId: user.email,
+        payload,
+      });
+      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const updated = await updateTaskRow(task.row.id, { status: "done" });
+      if (!updated.ok) return unavailableTaskEvent(updated.message);
+      return { ok: true, task: rowToTask({ ...task.row, status: "done" }) };
+    },
+
+    /** D3 tag correction: PM-only, any lifecycle stage (§7.17). */
+    async updateTaskTags(
+      id,
+      update,
+    ): Promise<GroundworkTaskTransitionResult> {
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to change task tags");
+      if (user.role !== "property-manager") {
+        return {
+          ok: false,
+          reason: "unauthorized",
+          message: TASK_LIFECYCLE_MESSAGES.tagsPermission,
+        };
+      }
+      const validated = validateTaskTags(update);
+      if (!validated.ok) {
+        return {
+          ok: false,
+          reason: "invalid-input",
+          message: validated.message,
+        };
+      }
+      const task = await readTaskRow(id);
+      if (!task.ok) return task;
+      const team =
+        validated.value.team !== undefined
+          ? validated.value.team
+          : (GROUNDWORK_TASK_TEAMS.find(
+              (candidate) => candidate === task.row.team,
+            ) ?? null);
+      const specialtyTags =
+        validated.value.specialtyTags !== undefined
+          ? validated.value.specialtyTags
+          : (task.row.specialty_tags ?? []);
+      const appended = await appendTaskEvent({
+        taskId: task.row.id,
+        type: "tagged",
+        actorId: user.email,
+        payload: { team, specialtyTags },
+      });
+      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const updated = await updateTaskRow(task.row.id, {
+        team,
+        specialty_tags: specialtyTags,
+      });
+      if (!updated.ok) return unavailableTaskEvent(updated.message);
+      return {
+        ok: true,
+        task: rowToTask({ ...task.row, team, specialty_tags: specialtyTags }),
+      };
+    },
+
+    /** §7.4 event history, oldest → newest (F-021). */
+    async listTaskEvents(id): Promise<GroundworkListTaskEventsResult> {
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to see task history");
+      const task = await readTaskRow(id);
+      if (!task.ok) return task;
+      const { data: rows, error } = await client
+        .from("task_events")
+        .select()
+        .eq("task_id", task.row.id)
+        .eq("village_key", DEFAULT_VILLAGE_KEY)
+        .order("seq", { ascending: true });
+      if (error !== null) {
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: `Could not load the task history: ${error.message}`,
+        };
+      }
+      return { ok: true, events: (rows ?? []).map(rowToEvent) };
     },
   };
 
