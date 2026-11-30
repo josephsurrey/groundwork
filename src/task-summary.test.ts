@@ -32,6 +32,20 @@ describe("formatLocationSummary (F-011)", () => {
     ).toBe("GPS");
   });
 
+  it("shows the GPS marker when the note is whitespace-only (gv-tester)", () => {
+    // A note that trims to nothing is no note: the marker, not "No location",
+    // because a real fix exists — and not the whitespace itself.
+    expect(
+      formatLocationSummary({
+        source: "gps",
+        lat: 51.5,
+        lon: -0.1,
+        accuracyM: 12,
+        note: "   ",
+      }),
+    ).toBe("GPS");
+  });
+
   it("shows No location when the capture had neither (source none)", () => {
     expect(formatLocationSummary({ source: "none" })).toBe("No location");
     expect(formatLocationSummary({ source: "manual", note: "   " })).toBe(
@@ -55,5 +69,10 @@ describe("formatTaskDate (F-011)", () => {
 
   it("returns the raw string when the timestamp is unparseable", () => {
     expect(formatTaskDate("not-a-date")).toBe("not-a-date");
+  });
+
+  it("drops seconds from the timestamp (gv-tester)", () => {
+    const iso = new Date(2026, 10, 30, 14, 5, 59).toISOString();
+    expect(formatTaskDate(iso)).toBe("30 Nov 2026, 14:05");
   });
 });

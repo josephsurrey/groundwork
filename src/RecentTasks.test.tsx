@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import RecentTasks from "./RecentTasks";
 import type {
   GroundworkListRecentTasksResult,
@@ -166,5 +166,42 @@ describe("RecentTasks (F-011)", () => {
     render(<RecentTasks tasks={tasks} limit={3} />);
     await screen.findByTestId("home-empty-state");
     expect(tasks.listRecentTasks).toHaveBeenCalledWith(3);
+  });
+
+  it("ignores a stale response that lands after the tasks seam changes", async () => {
+    // gv-tester (F-011) lifecycle regression: Home → Capture → Home quickly
+    // means a previous effect's slow promise can land after the fresh one.
+    // The active-guard must drop it — a stale list must never overwrite the
+    // fresh one (nothing-gets-lost corollary: the list shows what IS stored).
+    const pending: {
+      resolve?: (result: GroundworkListRecentTasksResult) => void;
+    } = {};
+    const stale: GroundworkTasks = {
+      createTask: vi.fn(),
+      listRecentTasks: vi.fn<GroundworkTasks["listRecentTasks"]>(
+        () =>
+          new Promise<GroundworkListRecentTasksResult>((resolve) => {
+            pending.resolve = resolve;
+          }),
+      ),
+    };
+    const fresh = mockTasks(
+      okResult([task({ id: "task-0002", description: "Fresh task" })]),
+    );
+    const { rerender } = render(<RecentTasks tasks={stale} />);
+    rerender(<RecentTasks tasks={fresh} />);
+    await screen.findByTestId("recent-tasks");
+    expect(screen.getByTestId("recent-tasks").textContent).toContain(
+      "Fresh task",
+    );
+    // The stale mount's promise lands late; act flushes its then-callback.
+    await act(async () => {
+      pending.resolve?.(
+        okResult([task({ id: "task-0001", description: "Stale task" })]),
+      );
+    });
+    const listText = screen.getByTestId("recent-tasks").textContent;
+    expect(listText).toContain("Fresh task");
+    expect(listText).not.toContain("Stale task");
   });
 });
