@@ -434,6 +434,114 @@ describe("board screen (F-022)", () => {
     expect(alert.textContent).toBe("Data layer unavailable");
     expect(screen.queryByTestId("board-task")).toBeNull();
   });
+
+  // gv-tester adversarial blocks (F-022): the board-level wiring of the
+  // PM-side Complete path, Release (D3), and re-assign — none of which the
+  // spec's named tests pin directly.
+
+  it("PM sees Complete/Release/Assign on another user's assigned task and completes it through the board (role gating)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "pm@groundwork.test");
+    const created = await seedTask(stub, "Repot the citrus trees by the hall");
+    const assigned = await stub.tasks.assignTask(
+      created.id,
+      "gardener@groundwork.test",
+    );
+    if (!assigned.ok) throw new Error(`stub assign failed: ${assigned.message}`);
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <BoardScreen
+        session={session}
+        tasks={stub.tasks}
+        accounts={stub.accounts}
+      />,
+    );
+    await screen.findByTestId("board-task");
+    // PM affordances on a task they do not own: Complete + Release (owner or
+    // PM) and the assign picker (re-assign, legal from "assigned").
+    expect(screen.getByTestId("board-complete")).toBeDefined();
+    expect(screen.getByTestId("board-release")).toBeDefined();
+    expect(screen.getByTestId("board-assign-select")).toBeDefined();
+    // No "(you)" marker — the owner is the gardener, not the PM.
+    expect(screen.getByTestId("board-task-owner").textContent).toContain(
+      "gardener@groundwork.test",
+    );
+    expect(screen.getByTestId("board-task-owner").textContent).not.toContain(
+      "(you)",
+    );
+    fireEvent.click(screen.getByTestId("board-complete"));
+    const empty = await screen.findByTestId("board-queue-untagged-empty");
+    expect(empty.textContent).toBe("No open tasks");
+    // Done work stays reachable, and the owner line still names the gardener.
+    fireEvent.click(screen.getByTestId("board-include-done-toggle"));
+    await screen.findByTestId("board-task");
+    expect(screen.getByTestId("board-task-status").textContent).toBe("done");
+    expect(screen.getByTestId("board-task-owner").textContent).toContain(
+      "gardener@groundwork.test",
+    );
+  });
+
+  it("release returns the task to new with no owner and the Claim control back (D3 wiring)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "gardener@groundwork.test");
+    await seedTask(stub, "Clear the leaves from the gutter");
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    render(
+      <BoardScreen
+        session={session}
+        tasks={stub.tasks}
+        accounts={stub.accounts}
+      />,
+    );
+    await screen.findByTestId("board-task");
+    fireEvent.click(screen.getByTestId("board-claim"));
+    await screen.findByTestId("board-release");
+    fireEvent.click(screen.getByTestId("board-release"));
+    // Refetch lands: back to "new", owner line gone, claimable again.
+    await waitFor(() =>
+      expect(screen.getByTestId("board-task-status").textContent).toBe("new"),
+    );
+    expect(screen.queryByTestId("board-task-owner")).toBeNull();
+    expect(screen.queryByTestId("board-release")).toBeNull();
+    expect(screen.getByTestId("board-claim")).toBeDefined();
+    expect(screen.queryByTestId("board-complete")).toBeNull();
+  });
+
+  it("PM re-assigns an owned task through the picker and the owner line follows (F-021 re-assign)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "pm@groundwork.test");
+    const created = await seedTask(stub, "Reseed the bare patch by the gate");
+    const assigned = await stub.tasks.assignTask(
+      created.id,
+      "gardener@groundwork.test",
+    );
+    if (!assigned.ok) throw new Error(`stub assign failed: ${assigned.message}`);
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <BoardScreen
+        session={session}
+        tasks={stub.tasks}
+        accounts={stub.accounts}
+      />,
+    );
+    await screen.findByTestId("board-task");
+    expect(screen.getByTestId("board-task-owner").textContent).toContain(
+      "gardener@groundwork.test",
+    );
+    fireEvent.change(screen.getByTestId("board-assign-select"), {
+      target: { value: "lawn@groundwork.test" },
+    });
+    fireEvent.click(screen.getByTestId("board-assign-button"));
+    await waitFor(() =>
+      expect(screen.getByTestId("board-task-owner").textContent).toBe(
+        "Owner: lawn@groundwork.test",
+      ),
+    );
+    expect(screen.getByTestId("board-task-status").textContent).toBe(
+      "assigned",
+    );
+    expect(screen.queryByTestId("board-claim")).toBeNull();
+  });
 });
 
 /** Type-level guard: a GroundworkUser list shape used by the picker tests. */
