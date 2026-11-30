@@ -339,3 +339,11 @@ enforces).
   commit, and at every verify/PM/stage boundary, all five gates (`lint
   typecheck test secret-scan smoke`) remain mandatory — this de-duplicates
   the loop only; the "gates before proposals" guarantee is unchanged.
+- **2026-11-30** — (F-009, recorded at the tester verification pass; the
+  F-009 build report cited this entry but it was missing from the record)
+  The §7.5 photo-at-creation rule is implemented on the M2 capture screen as
+  *submit stays disabled until at least one photo is attached*; the data seam
+  deliberately still accepts photo-less tasks so non-capture writers (none in
+  M2) and future flows keep working — the requirement lives at the UI, per
+  the F-009 spec deliverable 2. Client-side compression always runs on-device
+  at file-select time (§6 Volume row), before any seam call.
