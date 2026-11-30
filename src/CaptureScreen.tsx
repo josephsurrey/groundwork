@@ -12,6 +12,7 @@ import { browserGeo, formatGeoFix, getCurrentFix } from "./geo";
 import type { GeoFix, GeoReader } from "./geo";
 import { browserCodec, compressPhoto } from "./photo";
 import type { PhotoCodec, PhotoSize } from "./photo";
+import { formatLocationSummary } from "./task-summary";
 
 interface CaptureScreenProps {
   /** Injectable for tests; defaults to the app's data layer. */
@@ -26,6 +27,15 @@ interface CaptureScreenProps {
 interface AttachedPhoto {
   photo: GroundworkNewTaskPhoto;
   size: PhotoSize;
+}
+
+/** What the confirmation shows after a successful submit (F-011). */
+interface CaptureConfirmation {
+  /** The persisted task's reference/id. */
+  reference: string;
+  photoCount: number;
+  /** The location as the seam stored it (note text, or the "GPS" marker). */
+  locationSummary: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -47,8 +57,10 @@ function formatBytes(bytes: number): string {
  * always available. GPS never gates submit — the flow stays sub-30s (§2).
  * Resident-request fields sit behind an explicit toggle, collapsed by
  * default (minimal-PII default, §7.7/§10.1); the requester's name is
- * optional per §7.7. The confirmation details (F-011) arrive later — the
- * confirmation here is a deliberate placeholder.
+ * optional per §7.7. The confirmation (F-011) is the persistence evidence:
+ * after a successful submit it names the task's reference, the photo count,
+ * and the location as the seam stored it, with a "Capture another" action
+ * that keeps the form clean for the sub-30s repeat-capture loop (§2).
  */
 export default function CaptureScreen({
   tasks = data.tasks,
@@ -72,7 +84,8 @@ export default function CaptureScreen({
   // is discarded if a later request started or the form was reset by a
   // submit — an in-flight fix must never populate the NEXT capture.
   const geoRequestRef = useRef(0);
-  const [capturedPhotoCount, setCapturedPhotoCount] = useState<number | null>(
+  // F-011: the full confirmation — reference, photo count, location summary.
+  const [confirmation, setConfirmation] = useState<CaptureConfirmation | null>(
     null,
   );
   const [submitting, setSubmitting] = useState(false);
@@ -137,6 +150,31 @@ export default function CaptureScreen({
     }
   }
 
+  /**
+   * F-011: clears every field so the next capture starts clean — run after a
+   * successful submit and again by "Capture another" (idempotent; it also
+   * discards any fix still in flight so it can never repopulate the form).
+   */
+  function resetForm() {
+    setPhotos([]);
+    setDescription("");
+    setLocationNote("");
+    setUnit("");
+    setLuminRef("");
+    setRequesterName("");
+    setResidentOpen(false);
+    geoRequestRef.current += 1;
+    setLocating(false);
+    setGeoFix(null);
+    setGeoError(null);
+  }
+
+  /** F-011: dismiss the confirmation; the form is already clean. */
+  function handleCaptureAnother() {
+    setConfirmation(null);
+    resetForm();
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting || compressing || !descriptionFilled || photos.length === 0) {
@@ -179,28 +217,20 @@ export default function CaptureScreen({
       const result = await tasks.createTask(input);
       if (!result.ok) {
         // F-008 (tester fix, 2026-11-30): drop any previous capture's stale
-        // "Task captured." — a refusal must never sit beside a success text,
-        // or the screen reads as if the refused capture also landed.
-        setCapturedPhotoCount(null);
+        // confirmation — a refusal must never sit beside a success text, or
+        // the screen reads as if the refused capture also landed.
+        setConfirmation(null);
         setError(result.message);
       } else {
-        // The confirmation names the photo count (F-009); the photos are
-        // cleared with the rest of the form so the next capture starts clean.
-        setCapturedPhotoCount(photos.length);
-        setPhotos([]);
-        setDescription("");
-        setLocationNote("");
-        setUnit("");
-        setLuminRef("");
-        setRequesterName("");
-        setResidentOpen(false);
-        // gv-fix (F-010): a GPS readout is this capture's data — it must not
-        // leak onto the next one. Bumping the request counter also discards
-        // any fix still in flight, so it can never repopulate the form.
-        geoRequestRef.current += 1;
-        setLocating(false);
-        setGeoFix(null);
-        setGeoError(null);
+        // F-011: the confirmation is the persistence evidence — the task's
+        // reference, the photo count, and the location as the seam stored
+        // it. The form resets so the next capture starts clean.
+        setConfirmation({
+          reference: result.task.id,
+          photoCount: photos.length,
+          locationSummary: formatLocationSummary(result.task.location),
+        });
+        resetForm();
       }
     } catch {
       setError("Capture failed. Please try again.");
@@ -212,11 +242,24 @@ export default function CaptureScreen({
   return (
     <section data-testid="capture-screen" aria-labelledby="capture-heading">
       <h1 id="capture-heading">Capture a task</h1>
-      {capturedPhotoCount === null ? null : (
-        <p role="status" data-testid="capture-confirmation">
-          Task captured. {capturedPhotoCount}{" "}
-          {capturedPhotoCount === 1 ? "photo" : "photos"} attached.
-        </p>
+      {confirmation === null ? null : (
+        <div role="status" data-testid="capture-confirmation">
+          <p data-testid="capture-confirmation-text">
+            Task captured. Reference {confirmation.reference}.{" "}
+            {confirmation.photoCount}{" "}
+            {confirmation.photoCount === 1 ? "photo" : "photos"} attached.
+          </p>
+          <p data-testid="capture-confirmation-location">
+            Location: {confirmation.locationSummary}.
+          </p>
+          <button
+            type="button"
+            onClick={handleCaptureAnother}
+            data-testid="capture-another"
+          >
+            Capture another
+          </button>
+        </div>
       )}
       <form onSubmit={handleSubmit}>
         <label htmlFor="capture-description">Description</label>
