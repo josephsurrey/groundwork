@@ -506,3 +506,131 @@ describe("CaptureScreen photos (F-009)", () => {
     );
   });
 });
+
+// ---- gv-tester additions (F-009 verification pass) ----
+
+function makeGate(): { release: () => void; promise: Promise<void> } {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { release, promise };
+}
+
+/** Codec double: each encodeJpeg call waits for the next gate in order. */
+function gatedCodec(gates: Array<{ promise: Promise<void> }>): PhotoCodec {
+  return {
+    decodeSize: vi.fn(async (): Promise<PhotoSize> => ({
+      width: 800,
+      height: 600,
+    })),
+    encodeJpeg: vi.fn(async (): Promise<Uint8Array> => {
+      const gate = gates.shift();
+      if (gate) await gate.promise;
+      return new Uint8Array(64);
+    }),
+  };
+}
+
+describe("CaptureScreen photo edges (gv-tester, F-009)", () => {
+  it("three files in one pick keep the first two and refuse the overage visibly", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Photograph the collapsed drain");
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: {
+        files: [photoFile("a.png"), photoFile("b.png"), photoFile("c.png")],
+      },
+    });
+    await screen.findByText("Attach at most 2 photos");
+    await waitFor(() =>
+      expect(screen.getAllByTestId("capture-photo-item")).toHaveLength(2),
+    );
+    expect(screen.queryByText("c.png")).toBeNull();
+    expect(tasks.createTask).not.toHaveBeenCalled();
+  });
+
+  it("an empty pick is a no-op: no error, photo requirement unchanged", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Check the gate hinge");
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: { files: [] },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submitButton().disabled).toBe(true);
+    expect(tasks.createTask).not.toHaveBeenCalled();
+  });
+
+  it("a webp photo passes the allowlist end to end", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Photograph the mossy steps");
+    await attachPhoto(photoFile("steps.webp", "image/webp"));
+    expect(screen.getByTestId("capture-photo-item").textContent).toContain(
+      "steps.webp",
+    );
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Photograph the mossy steps",
+      photos: [expect.objectContaining({ mime: "image/jpeg" })],
+    });
+  });
+
+  it("submit stays disabled while a picked photo is still compressing, so a reset can never drop it", async () => {
+    const tasks = mockTasks(okResult());
+    const first = makeGate();
+    const second = makeGate();
+    render(<CaptureScreen tasks={tasks} photoCodec={gatedCodec([first, second])} />);
+
+    fillDescription("Log the collapsed drain");
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: { files: [photoFile("first.png")] },
+    });
+    // Compression pending: submit must stay disabled — a submit now would
+    // snapshot the photos and the reset could silently drop a later pick.
+    expect(submitButton().disabled).toBe(true);
+
+    first.release();
+    await waitFor(() => expect(submitButton().disabled).toBe(false));
+
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: { files: [photoFile("second.png")] },
+    });
+    expect(submitButton().disabled).toBe(true);
+    second.release();
+    await waitFor(() => expect(submitButton().disabled).toBe(false));
+
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Log the collapsed drain",
+      photos: [expect.anything(), expect.anything()],
+    });
+  });
+
+  it("the file input is disabled while a submit is in flight, so no pick can start", async () => {
+    const tasks: GroundworkTasks = {
+      createTask: vi.fn(
+        async () => new Promise<GroundworkCreateTaskResult>(() => {}),
+      ),
+      listRecentTasks: vi.fn(),
+    };
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Sweep the gravel path");
+    await attachPhoto(photoFile());
+    const input = screen.getByLabelText("Photo", {
+      exact: true,
+    }) as HTMLInputElement;
+    expect(input.disabled).toBe(false);
+
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(1));
+    expect(input.disabled).toBe(true);
+  });
+});

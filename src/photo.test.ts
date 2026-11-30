@@ -157,3 +157,53 @@ describe("compressPhoto (F-009)", () => {
     }
   });
 });
+
+// ---- gv-tester additions (F-009 verification pass: boundary pins) ----
+
+describe("compressPhoto edges (gv-tester, F-009)", () => {
+  it("accepts webp via the allowlist and re-encodes it as JPEG", async () => {
+    const double = codecDouble({ width: 800, height: 600 });
+    const result = await compressPhoto(
+      fixturePhoto(undefined, "image/webp"),
+      double.codec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(double.encodeJpeg.mock.calls[0]?.[1]).toBe("image/webp");
+    if (result.ok) {
+      expect(result.photo.mime).toBe("image/jpeg");
+    }
+  });
+
+  it("leaves a photo already exactly at the cap unscaled", async () => {
+    const double = codecDouble({ width: 1600, height: 900 });
+    await compressPhoto(fixturePhoto(), double.codec);
+
+    expect(double.encodeJpeg.mock.calls[0]?.[2]).toEqual({
+      width: 1600,
+      height: 900,
+    });
+  });
+
+  it("floors the target dimensions at 1px for a degenerate 1×1 photo", async () => {
+    const double = codecDouble({ width: 1, height: 1 });
+    const result = await compressPhoto(fixturePhoto(), double.codec);
+
+    expect(result.ok).toBe(true);
+    expect(double.encodeJpeg.mock.calls[0]?.[2]).toEqual({ width: 1, height: 1 });
+  });
+
+  it("refuses an uppercase mime (exact allowlist match, mirrors the seam)", async () => {
+    const double = codecDouble({ width: 800, height: 600 });
+    const result = await compressPhoto(
+      fixturePhoto(undefined, "IMAGE/PNG"),
+      double.codec,
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toBe("Photos must be JPEG, PNG, or WebP");
+    }
+    expect(double.decodeSize).not.toHaveBeenCalled();
+  });
+});

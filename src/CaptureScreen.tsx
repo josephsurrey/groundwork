@@ -56,6 +56,11 @@ export default function CaptureScreen({
     null,
   );
   const [submitting, setSubmitting] = useState(false);
+  // gv-tester fix (F-009, 2026-11-30): true while a picked photo is being
+  // read + compressed. Submit and the file input stay unavailable so a
+  // submit can never snapshot a partial photo set (the reset would silently
+  // drop a still-compressing pick) and no pick can start mid-flight.
+  const [compressing, setCompressing] = useState(false);
 
   const descriptionFilled = description.trim().length > 0;
   const photoSlots = TASK_PHOTO_MAX_COUNT - photos.length;
@@ -69,27 +74,35 @@ export default function CaptureScreen({
       setError(`Attach at most ${TASK_PHOTO_MAX_COUNT} photos`);
     }
     const accepted = files.slice(0, Math.max(0, photoSlots));
-    for (const file of accepted) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      // Compress here, before submit — the seam only ever sees JPEG bytes.
-      const result = await compressPhoto(
-        { bytes, filename: file.name, mime: file.type },
-        photoCodec,
-      );
-      if (!result.ok) {
-        setError(result.message);
-        continue;
+    if (accepted.length === 0) return;
+    setCompressing(true);
+    try {
+      for (const file of accepted) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        // Compress here, before submit — the seam only ever sees JPEG bytes.
+        const result = await compressPhoto(
+          { bytes, filename: file.name, mime: file.type },
+          photoCodec,
+        );
+        if (!result.ok) {
+          setError(result.message);
+          continue;
+        }
+        setPhotos((current) => [
+          ...current,
+          { photo: result.photo, size: result.size },
+        ]);
       }
-      setPhotos((current) => [
-        ...current,
-        { photo: result.photo, size: result.size },
-      ]);
+    } finally {
+      setCompressing(false);
     }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || !descriptionFilled || photos.length === 0) return;
+    if (submitting || compressing || !descriptionFilled || photos.length === 0) {
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -200,6 +213,7 @@ export default function CaptureScreen({
           accept="image/*"
           capture="environment"
           multiple
+          disabled={submitting || compressing}
           data-testid="capture-photo-input"
           onChange={handlePhotoChange}
         />
@@ -221,7 +235,9 @@ export default function CaptureScreen({
         <button
           type="submit"
           data-testid="capture-submit"
-          disabled={!descriptionFilled || photos.length === 0 || submitting}
+          disabled={
+            !descriptionFilled || photos.length === 0 || submitting || compressing
+          }
         >
           Capture task
         </button>
