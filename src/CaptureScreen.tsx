@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { data } from "./data";
 import { TASK_PHOTO_MAX_COUNT } from "./data/task-validation";
@@ -8,6 +8,8 @@ import type {
   GroundworkTaskResident,
   GroundworkTasks,
 } from "./data/types";
+import { browserGeo, formatGeoFix, getCurrentFix } from "./geo";
+import type { GeoFix, GeoReader } from "./geo";
 import { browserCodec, compressPhoto } from "./photo";
 import type { PhotoCodec, PhotoSize } from "./photo";
 
@@ -16,6 +18,8 @@ interface CaptureScreenProps {
   tasks?: GroundworkTasks;
   /** Injectable for tests; defaults to the real browser canvas codec. */
   photoCodec?: PhotoCodec;
+  /** Injectable for tests; defaults to the real browser geolocation. */
+  geo?: GeoReader;
 }
 
 /** One attached photo after compression, with its dimensions for the list. */
@@ -30,28 +34,44 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Capture screen (F-008/F-009): text-first quick capture at #/capture,
- * reachable by any signed-in staff member (capture is staff-wide; the PM gate
- * stays accounts-only). The description is required and, per §7.5, the photo
- * is captured at creation too: 1–2 photos (§6 Volume row), compressed
- * on-device at file-select time (before the seam call), and the submit button
- * stays disabled until at least one photo is attached. Resident-request
- * fields sit behind an explicit toggle, collapsed by default (minimal-PII
- * default, §7.7/§10.1); the requester's name is optional per §7.7. GPS
- * (F-010) and the confirmation details (F-011) arrive later — the
+ * Capture screen (F-008/F-009/F-010): text-first quick capture at
+ * #/capture, reachable by any signed-in staff member (capture is staff-wide;
+ * the PM gate stays accounts-only). The description is required and, per
+ * §7.5, the photo is captured at creation too: 1–2 photos (§6 Volume row),
+ * compressed on-device at file-select time (before the seam call), and the
+ * submit button stays disabled until at least one photo is attached.
+ * Location (F-010, M2's "GPS/free-pin" read as GPS auto-capture + manual
+ * note — see the design doc Amendment record, 2026-11-30): a "Use my
+ * location" button reads one fix into a visible text readout, a failure
+ * shows guidance instead of blocking, and a freeform "Where is it?" note is
+ * always available. GPS never gates submit — the flow stays sub-30s (§2).
+ * Resident-request fields sit behind an explicit toggle, collapsed by
+ * default (minimal-PII default, §7.7/§10.1); the requester's name is
+ * optional per §7.7. The confirmation details (F-011) arrive later — the
  * confirmation here is a deliberate placeholder.
  */
 export default function CaptureScreen({
   tasks = data.tasks,
   photoCodec = browserCodec(),
+  geo = browserGeo(),
 }: CaptureScreenProps) {
   const [description, setDescription] = useState("");
   const [photos, setPhotos] = useState<AttachedPhoto[]>([]);
+  const [locationNote, setLocationNote] = useState("");
   const [residentOpen, setResidentOpen] = useState(false);
   const [unit, setUnit] = useState("");
   const [luminRef, setLuminRef] = useState("");
   const [requesterName, setRequesterName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [geoFix, setGeoFix] = useState<GeoFix | null>(null);
+  const [geoError, setGeoError] = useState<string | null>(null);
+  // True while a GPS fix is being read; the button is unavailable so a
+  // second read can never start mid-flight (mirrors the compressing gate).
+  const [locating, setLocating] = useState(false);
+  // gv-fix (F-010): each "Use my location" request is numbered; a resolution
+  // is discarded if a later request started or the form was reset by a
+  // submit — an in-flight fix must never populate the NEXT capture.
+  const geoRequestRef = useRef(0);
   const [capturedPhotoCount, setCapturedPhotoCount] = useState<number | null>(
     null,
   );
@@ -64,6 +84,25 @@ export default function CaptureScreen({
 
   const descriptionFilled = description.trim().length > 0;
   const photoSlots = TASK_PHOTO_MAX_COUNT - photos.length;
+
+  function handleUseLocation() {
+    if (locating || submitting || compressing) return;
+    setGeoError(null);
+    setLocating(true);
+    const requestId = ++geoRequestRef.current;
+    void getCurrentFix(geo).then((result) => {
+      if (geoRequestRef.current !== requestId) return; // superseded or reset
+      setLocating(false);
+      if (result.ok) {
+        setGeoFix(result.fix);
+        setGeoError(null);
+      } else {
+        // Failure is visible but non-blocking: the note field and submit
+        // stay fully available (§2 — capture never waits on GPS).
+        setGeoError(result.message);
+      }
+    });
+  }
 
   async function handlePhotoChange(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -110,6 +149,23 @@ export default function CaptureScreen({
         description: description.trim(),
         photos: photos.map((entry) => entry.photo),
       };
+      // Location (F-010): GPS fix and note may both exist — "gps" wins as the
+      // more precise source and the note rides along. With neither, location
+      // is omitted and the seam defaults it to { source: "none" } (F-008's
+      // text-only path).
+      const note = locationNote.trim();
+      if (geoFix !== null) {
+        const location: GroundworkNewTask["location"] = {
+          source: "gps",
+          lat: geoFix.lat,
+          lon: geoFix.lon,
+          accuracyM: geoFix.accuracyM,
+        };
+        if (note.length > 0) location.note = note;
+        input.location = location;
+      } else if (note.length > 0) {
+        input.location = { source: "manual", note };
+      }
       if (residentOpen) {
         // Optional fields: trimmed, empty ones dropped (mirrors the seam).
         const resident: GroundworkTaskResident = {};
@@ -133,10 +189,18 @@ export default function CaptureScreen({
         setCapturedPhotoCount(photos.length);
         setPhotos([]);
         setDescription("");
+        setLocationNote("");
         setUnit("");
         setLuminRef("");
         setRequesterName("");
         setResidentOpen(false);
+        // gv-fix (F-010): a GPS readout is this capture's data — it must not
+        // leak onto the next one. Bumping the request counter also discards
+        // any fix still in flight, so it can never repopulate the form.
+        geoRequestRef.current += 1;
+        setLocating(false);
+        setGeoFix(null);
+        setGeoError(null);
       }
     } catch {
       setError("Capture failed. Please try again.");
@@ -166,6 +230,33 @@ export default function CaptureScreen({
         <p data-testid="capture-description-hint">
           Required — one sentence is enough.
         </p>
+        <label htmlFor="capture-location-note">
+          Where is it? e.g. Villa 12 back gate
+        </label>
+        <input
+          id="capture-location-note"
+          name="locationNote"
+          type="text"
+          value={locationNote}
+          onChange={(event) => setLocationNote(event.target.value)}
+          data-testid="capture-location-note"
+        />
+        <button
+          type="button"
+          onClick={handleUseLocation}
+          disabled={locating || submitting || compressing}
+          data-testid="capture-geo-button"
+        >
+          {locating ? "Finding your location…" : "Use my location"}
+        </button>
+        {geoFix === null ? null : (
+          <p data-testid="capture-geo-readout">{formatGeoFix(geoFix)}</p>
+        )}
+        {geoError === null ? null : (
+          <p role="status" data-testid="capture-geo-error">
+            {geoError}
+          </p>
+        )}
         <input
           id="capture-resident-toggle"
           name="resident-toggle"

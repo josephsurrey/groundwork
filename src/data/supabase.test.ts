@@ -807,6 +807,15 @@ describe("supabase tasks adapter (F-007, mocked client)", () => {
         description: "x",
         location: { source: "gps" as const, lat: Number.NaN, lon: 0 },
       },
+      // F-010: out-of-range coordinate bounds are refused before any call.
+      {
+        description: "x",
+        location: { source: "gps" as const, lat: 90.000001, lon: 0 },
+      },
+      {
+        description: "x",
+        location: { source: "gps" as const, lat: 0, lon: -180.000001 },
+      },
     ];
     for (const badInput of badInputs) {
       const { layer, mock } = signedInLayer();
