@@ -5,6 +5,16 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "node",
+    poolOptions: {
+      // F-018 (2026-12-01): every test fork that touches `localStorage`
+      // (Node's experimental global) emits an ExperimentalWarning block into
+      // `pnpm test` output. This flag suppresses ONLY the ExperimentalWarning
+      // class (filtered form, Node >= 21.3) — other warnings still print —
+      // so test-gate context stays clean without blanket-silencing.
+      forks: {
+        execArgv: ["--no-warnings=ExperimentalWarning"],
+      },
+    },
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
