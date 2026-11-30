@@ -305,3 +305,122 @@ nav[aria-label="Primary"] a {
   background: #ffffff;
   color: #1a1a1a;
 }
+
+/* Board screen (F-022): stacked queue sections, plain dense rows. Same
+ * utilitarian tokens as every other surface — 1px borders, square corners,
+ * 44px controls. Filter checkboxes follow the capture toggle pattern. */
+[data-testid="board-screen"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="board-screen"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="board-screen"] [data-testid="board-filters"] {
+  margin: 0 0 1rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="board-screen"] [data-testid="board-filters"] legend {
+  padding: 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="board-screen"] [data-testid="board-filters"] input[type="checkbox"] {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin: 0 0.25rem 0 0;
+  vertical-align: middle;
+  accent-color: #1a1a1a;
+}
+
+[data-testid="board-screen"] [data-testid="board-filters"] label {
+  display: inline-block;
+  margin: 0 1rem 0 0;
+  font-size: 1rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+[data-testid="board-screen"] [data-testid="board-filters"] select {
+  display: block;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
+
+[data-testid="board-screen"] h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+[data-testid="board-screen"] ul {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+[data-testid="board-screen"] [data-testid="board-task"] {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="board-screen"] [data-testid="board-task"] p {
+  margin: 0;
+}
+
+[data-testid="board-screen"] [data-testid="board-task-description"] {
+  font-weight: 600;
+}
+
+[data-testid="board-screen"] [data-testid="board-task-actions"] {
+  margin-top: 0.5rem;
+}
+
+[data-testid="board-screen"] [data-testid="board-task-actions"] label {
+  display: block;
+  margin: 0.5rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="board-screen"] [data-testid="board-task-actions"] select {
+  display: block;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
+
+[data-testid="board-screen"] button {
+  margin-top: 0.5rem;
+  margin-right: 0.5rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="board-screen"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}

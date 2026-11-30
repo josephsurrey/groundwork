@@ -7,14 +7,15 @@
  * an unknown deep link lands — and stays — on the home view.
  */
 
-/** The app's routes (M2: home, capture, accounts; later milestones extend). */
-export type GroundworkRoute = "home" | "capture" | "accounts";
+/** The app's routes (M2: home, capture, accounts; M3 adds the board). */
+export type GroundworkRoute = "home" | "capture" | "accounts" | "board";
 
 /** The canonical hash for each route. Matching is against these exact strings. */
 export const ROUTE_HASHES: Readonly<Record<GroundworkRoute, string>> = {
   home: "#/",
   capture: "#/capture",
   accounts: "#/accounts",
+  board: "#/board",
 };
 
 const KNOWN_HASHES: ReadonlySet<string> = new Set(
@@ -29,6 +30,7 @@ const KNOWN_HASHES: ReadonlySet<string> = new Set(
 export function resolveRoute(hash: string): GroundworkRoute {
   if (hash === ROUTE_HASHES.capture) return "capture";
   if (hash === ROUTE_HASHES.accounts) return "accounts";
+  if (hash === ROUTE_HASHES.board) return "board";
   return "home";
 }
 

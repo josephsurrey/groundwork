@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { formatLocationSummary, formatTaskDate } from "./task-summary";
+import { formatLocationSummary, formatTaskDate, formatTaskShortDate } from "./task-summary";
 
 describe("formatLocationSummary (F-011)", () => {
   it("shows the note when there is one, trimmed", () => {
@@ -74,5 +74,18 @@ describe("formatTaskDate (F-011)", () => {
   it("drops seconds from the timestamp (gv-tester)", () => {
     const iso = new Date(2026, 10, 30, 14, 5, 59).toISOString();
     expect(formatTaskDate(iso)).toBe("30 Nov 2026, 14:05");
+  });
+});
+
+describe("formatTaskShortDate (F-022)", () => {
+  it("formats a timestamp as '30 Nov 2026' without the time of day", () => {
+    // Local wall-clock components, like formatTaskDate, so the expectation
+    // holds in every timezone.
+    const iso = new Date(2026, 10, 30, 14, 5).toISOString();
+    expect(formatTaskShortDate(iso)).toBe("30 Nov 2026");
+  });
+
+  it("returns the raw string when the timestamp is unparseable", () => {
+    expect(formatTaskShortDate("not-a-date")).toBe("not-a-date");
   });
 });

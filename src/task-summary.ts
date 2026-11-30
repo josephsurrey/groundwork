@@ -50,3 +50,14 @@ export function formatTaskDate(iso: string): string {
     `${pad(date.getHours())}:${pad(date.getMinutes())}`
   );
 }
+
+/**
+ * Short created date as "30 Nov 2026" (F-022 board rows: the task's age at a
+ * glance, no time-of-day clutter on a dense board row). Same no-locale-APIs
+ * rule as formatTaskDate so every phone renders identically (§11).
+ */
+export function formatTaskShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
+}
