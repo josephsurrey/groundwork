@@ -849,4 +849,108 @@ describe("CaptureScreen location (F-010)", () => {
     const first = vi.mocked(tasks.createTask).mock.calls[0]?.[0];
     expect(first.location).toBeUndefined();
   });
+
+  // gv-tester (F-010): the builder claimed the geo button is "disabled while a
+  // fix is in flight or the form is busy" — that gating was untested.
+  it("disables the geo button while locating, compressing, and submitting", async () => {
+    let resolveCreate: (r: GroundworkCreateTaskResult) => void = () => {};
+    const tasks: GroundworkTasks = {
+      createTask: vi.fn(
+        () =>
+          new Promise<GroundworkCreateTaskResult>((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ),
+      listRecentTasks: vi.fn(),
+    };
+    let resolveEncode: (bytes: Uint8Array) => void = () => {};
+    const codec: PhotoCodec = {
+      decodeSize: vi.fn(async () => ({ width: 800, height: 600 })),
+      encodeJpeg: vi.fn(
+        () =>
+          new Promise<Uint8Array>((resolve) => {
+            resolveEncode = resolve;
+          }),
+      ),
+    };
+    const double = geoDouble();
+    render(<CaptureScreen tasks={tasks} photoCodec={codec} geo={double.reader} />);
+    const geoButton = () =>
+      screen.getByTestId("capture-geo-button") as HTMLButtonElement;
+
+    fillDescription("Tie back the rose hedge");
+    fireEvent.change(screen.getByLabelText(/Where is it\?/), {
+      target: { value: "Rose arch" },
+    });
+
+    // Locating: the in-flight fix disables the button and relabels it.
+    fireEvent.click(geoButton());
+    expect(geoButton().disabled).toBe(true);
+    expect(geoButton().textContent).toContain("Finding your location");
+    double.succeed();
+    await waitFor(() => expect(geoButton().disabled).toBe(false));
+    expect(geoButton().textContent).toContain("Use my location");
+
+    // Compressing: a pending encode disables the geo button too.
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: { files: [photoFile()] },
+    });
+    await waitFor(() => expect(geoButton().disabled).toBe(true));
+    resolveEncode(new Uint8Array(64));
+    await waitFor(() => expect(geoButton().disabled).toBe(false));
+
+    // Submitting: a pending createTask disables the geo button.
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(geoButton().disabled).toBe(true));
+    resolveCreate(okResult());
+    await screen.findByTestId("capture-confirmation");
+    expect(geoButton().disabled).toBe(false);
+  });
+
+  // gv-tester (F-010): the note cap (500 chars) is a new visible refusal a
+  // user can trigger from this form — the seam's message must be shown, the
+  // form kept, and recovery possible without retyping everything.
+  it("shows the note-cap refusal, keeps the form, and recovers on the next submit", async () => {
+    const tasks = mockTasks(okResult());
+    vi.mocked(tasks.createTask).mockImplementationOnce(async () => ({
+      ok: false,
+      reason: "invalid-input",
+      message: "Keep the location note within 500 characters",
+    }));
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Clear the ivy from the noticeboard");
+    await attachPhoto(photoFile());
+    fireEvent.change(screen.getByLabelText(/Where is it\?/), {
+      target: { value: "x".repeat(501) },
+    });
+    fireEvent.click(submitButton());
+    await screen.findByText("Keep the location note within 500 characters");
+
+    // Refused, not captured: no confirmation beside the refusal, and the form
+    // (description + photo + note) is still intact for correction.
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+    expect(
+      (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
+        .value,
+    ).toBe("Clear the ivy from the noticeboard");
+    expect(
+      (screen.getByLabelText(/Where is it\?/) as HTMLInputElement).value,
+    ).toBe("x".repeat(501));
+
+    // Recovery: trimming the note under the cap lets the same submit through.
+    fireEvent.change(screen.getByLabelText(/Where is it\?/), {
+      target: { value: "Villa 12 back gate" },
+    });
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+    // Call 1 was the refused attempt (the seam is what refused it); call 2
+    // carried the corrected note and landed.
+    expect(tasks.createTask).toHaveBeenCalledTimes(2);
+    expect(tasks.createTask).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        location: { source: "manual", note: "Villa 12 back gate" },
+      }),
+    );
+  });
 });

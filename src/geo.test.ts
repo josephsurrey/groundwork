@@ -85,6 +85,20 @@ describe("getCurrentFix (F-010)", () => {
     double.succeed(Number.NaN, -0.1278);
     await expect(pending).resolves.toEqual({ ok: false, message: GEO_UNAVAILABLE_MESSAGE });
   });
+
+  // gv-tester (F-010): pins the §2 sub-30s claim — the wrapper must give up
+  // on a fix well inside the capture budget and never wait forever.
+  it("requests a high-accuracy fix with a 10s timeout and 30s maximumAge", async () => {
+    const double = readerDouble();
+    const pending = getCurrentFix(double.reader);
+    double.succeed();
+    await pending;
+    expect(double.reader.getCurrentPosition).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.any(Function),
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 },
+    );
+  });
 });
 
 describe("formatGeoFix (F-010)", () => {
