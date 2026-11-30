@@ -103,6 +103,9 @@ describe("LoginScreen", () => {
     expect(screen.queryByTestId("signed-in-home")).toBeNull();
   });
 
+  // Skipped when jsdom does not expose localStorage (HAS_LOCAL_STORAGE is
+  // false): the test asserts real-storage session persistence, which cannot
+  // run without it. Gate: runs only when localStorage exists.
   it.skipIf(!HAS_LOCAL_STORAGE)(
     "restores the session from localStorage on reload (signed-in home renders)",
     async () => {
