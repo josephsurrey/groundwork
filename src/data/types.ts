@@ -6,9 +6,10 @@
  * Two implementations sit behind these types: a deterministic stub (default)
  * and a Supabase-backed adapter (selected only when VITE_SUPABASE_URL +
  * VITE_SUPABASE_ANON_KEY are present). M1 shipped the auth/session methods
- * (F-002) and the account-management methods (F-003); M2 adds task
- * capture/listing (F-007). Board methods land with M3+ features instead of
- * being speculated here.
+ * (F-002) and the account-management methods (F-003); M2 added task
+ * capture/listing (F-007); M3 adds the lifecycle surface — queues, claim &
+ * assign, release, completion, PM tag corrections, and the append-only event
+ * history (F-021). Board UI lands with F-022/F-023.
  */
 
 /** Roles per design doc §7.2. */
@@ -107,8 +108,32 @@ export interface GroundworkAccounts {
  */
 export const DEFAULT_VILLAGE_KEY = "default";
 
-/** Status transitions are M3 (F-007): only "new" exists until then. */
-export type GroundworkTaskStatus = "new";
+/**
+ * Lifecycle statuses per §7.4 (F-021): New → Assigned/Claimed → Done.
+ * "Claimed" and "assigned" share the "assigned" status — the event history
+ * distinguishes them. D1 (Amendment 2026-12-01): §7.4's optional "blocked"
+ * status is deferred, revisit on field evidence.
+ */
+export type GroundworkTaskStatus = "new" | "assigned" | "done";
+
+/** Canonical status order (shared by every provider; migration 0002 check). */
+export const GROUNDWORK_TASK_STATUSES: readonly GroundworkTaskStatus[] = [
+  "new",
+  "assigned",
+  "done",
+];
+
+/**
+ * §7.3 team tags. Teams are cross-capable (§7.2) — the tag routes queueing,
+ * it never gates who may claim or complete the work.
+ */
+export type GroundworkTaskTeam = "gardening" | "lawn";
+
+/** The two §7.3 team tags, canonical order. */
+export const GROUNDWORK_TASK_TEAMS: readonly GroundworkTaskTeam[] = [
+  "gardening",
+  "lawn",
+];
 
 /** How a task's location was captured (F-007; §7.5 GPS/free-pin). */
 export type GroundworkTaskLocationSource = "gps" | "manual" | "none";
@@ -142,6 +167,16 @@ export interface GroundworkTask {
   location: GroundworkTaskLocation;
   status: GroundworkTaskStatus;
   resident?: GroundworkTaskResident;
+  /** §7.3 team tag; absent = untagged (D4: claimable by anyone). */
+  team?: GroundworkTaskTeam;
+  /** §7.3 optional specialty tags (e.g. irrigation). */
+  specialtyTags?: string[];
+  /**
+   * §7.3/§7.4 current owner (claimer or PM assignee) — the email identity
+   * key, same as createdBy. Absent while the task is "new" (including after
+   * a release, D3).
+   */
+  ownerId?: string;
   /** Email of the signed-in user who captured the task (the identity key). */
   createdBy: string;
   /** ISO timestamp of capture. */
@@ -181,17 +216,167 @@ export type GroundworkListRecentTasksResult =
   | { ok: false; reason: "unauthorized" | "unavailable"; message: string };
 
 /**
- * Task capture and listing (F-007, design doc §7.5/§7.7). Any signed-in
- * member of the village may create and read tasks; signed-out callers
- * receive reason "unauthorized". There is deliberately NO deletion method:
- * §7.17 is correct-forward — tasks are corrected with follow-up edits,
- * never removed (mirrors GroundworkAccounts above). Status transitions
- * arrive with M3; nothing in M2 mutates the status field.
+ * Filter for listQueues (F-021, §7.3 + D4). Done tasks are excluded unless
+ * `includeDone` is set (D4: queues list oldest-unfinished-first; done work
+ * stays reachable through this flag or the task detail).
+ */
+export interface GroundworkTaskQueueFilter {
+  /** `"untagged"` selects tasks with no team tag (D4). */
+  team?: GroundworkTaskTeam | "untagged";
+  /** Only tasks carrying this specialty tag. */
+  specialtyTag?: string;
+  /** Include done tasks; excluded by default (D4). */
+  includeDone?: boolean;
+}
+
+export type GroundworkListQueuesResult =
+  | { ok: true; tasks: GroundworkTask[] }
+  | { ok: false; reason: "unauthorized" | "unavailable"; message: string };
+
+/** Input for completeTask (F-021, §7.5): both fields optional — a completion
+ * photo is encouraged but not blocking; the actor record is mandatory. */
+export interface GroundworkCompleteTaskInput {
+  note?: string;
+  photos?: GroundworkNewTaskPhoto[];
+}
+
+/** Input for updateTaskTags (F-021, D3): each provided field replaces the
+ * stored value; `team: null` clears the tag (making the task untagged) and
+ * an empty specialtyTags array clears the list. */
+export interface GroundworkTaskTagUpdate {
+  team?: GroundworkTaskTeam | null;
+  specialtyTags?: string[];
+}
+
+/** Event types appended on every lifecycle mutation (F-021, §7.4). */
+export type GroundworkTaskEventType =
+  | "created"
+  | "claimed"
+  | "assigned"
+  | "released"
+  | "completed"
+  | "tagged";
+
+export const GROUNDWORK_TASK_EVENT_TYPES: readonly GroundworkTaskEventType[] = [
+  "created",
+  "claimed",
+  "assigned",
+  "released",
+  "completed",
+  "tagged",
+];
+
+/**
+ * Per-type event payloads (F-021). Each event type sets only its documented
+ * keys: created → description; claimed/assigned → ownerId; released →
+ * previousOwnerId; completed → note?/photoRefs; tagged → team (null when
+ * untagged)/specialtyTags. The open shape is deliberate: M4's offline outbox
+ * replays these events (§7.9) and may extend payloads without a seam break.
+ */
+export interface GroundworkTaskEventPayload {
+  description?: string;
+  ownerId?: string;
+  previousOwnerId?: string;
+  note?: string;
+  photoRefs?: string[];
+  team?: GroundworkTaskTeam | null;
+  specialtyTags?: string[];
+}
+
+/**
+ * One append-only lifecycle record (F-021, §7.4/§7.17): actor + timestamp on
+ * every transition. No seam method mutates or removes events — they are the
+ * correction record itself.
+ */
+export interface GroundworkTaskEvent {
+  id: string;
+  taskId: string;
+  type: GroundworkTaskEventType;
+  actorId: string;
+  /** ISO timestamp of the transition. */
+  at: string;
+  payload: GroundworkTaskEventPayload;
+}
+
+export type GroundworkListTaskEventsResult =
+  | { ok: true; events: GroundworkTaskEvent[] }
+  | {
+      ok: false;
+      reason: "unauthorized" | "not-found" | "unavailable";
+      message: string;
+    };
+
+/**
+ * Result of every lifecycle mutation (F-021). Transition and permission
+ * rules are enforced here at the seam: invalid transitions refuse with
+ * reason "invalid-input", permission violations with "unauthorized", and
+ * unknown task ids with "not-found" — with explicit messages.
+ */
+export type GroundworkTaskTransitionResult =
+  | { ok: true; task: GroundworkTask }
+  | {
+      ok: false;
+      reason: "unauthorized" | "not-found" | "invalid-input" | "unavailable";
+      message: string;
+    };
+
+/**
+ * Task capture and listing (F-007, design doc §7.5/§7.7) plus the M3
+ * lifecycle surface (F-021, §7.3/§7.4): team/specialty queues, claim & assign,
+ * release (D3), completion (D2), PM-only tag corrections (D3), and the
+ * append-only event history. Any signed-in member of the village may create,
+ * read, and claim; signed-out callers receive reason "unauthorized". There
+ * is deliberately NO deletion method and NO event-mutation method: §7.17 is
+ * correct-forward — work is corrected with follow-up recorded events, never
+ * removed (mirrors GroundworkAccounts above).
  */
 export interface GroundworkTasks {
   createTask(input: GroundworkNewTask): Promise<GroundworkCreateTaskResult>;
   /** Newest-first, bounded by limit, scoped to the session's village. */
   listRecentTasks(limit: number): Promise<GroundworkListRecentTasksResult>;
+  /**
+   * §7.3 queues (F-021): oldest-unfinished-first (D4), done excluded by
+   * default, filterable by team (incl. the untagged queue, D4) and optional
+   * specialty tag; scoped to the session's village.
+   */
+  listQueues(
+    filter?: GroundworkTaskQueueFilter,
+  ): Promise<GroundworkListQueuesResult>;
+  /**
+   * §7.3 claim: any signed-in staff member takes an unowned ("new") task;
+   * claiming an owned or done task is refused (invalid-input). Appends a
+   * `claimed` event.
+   */
+  claimTask(id: string): Promise<GroundworkTaskTransitionResult>;
+  /**
+   * §7.3 assign: PM-only, legal from "new" or when re-assigning an owned
+   * task. Appends an `assigned` event.
+   */
+  assignTask(id: string, userId: string): Promise<GroundworkTaskTransitionResult>;
+  /**
+   * D3 release: the current owner or the PM returns the task to "new".
+   * Appends a `released` event.
+   */
+  releaseTask(id: string): Promise<GroundworkTaskTransitionResult>;
+  /**
+   * §7.5/D2 completion: the owner or the PM marks an "assigned" task done;
+   * note and photos optional (photo rules as createTask). Appends a
+   * `completed` event carrying the actor (mandatory), note, and photo refs.
+   */
+  completeTask(
+    id: string,
+    input?: GroundworkCompleteTaskInput,
+  ): Promise<GroundworkTaskTransitionResult>;
+  /**
+   * D3 tag correction: PM-only, at any lifecycle stage (§7.17
+   * correct-forward). Appends a `tagged` event.
+   */
+  updateTaskTags(
+    id: string,
+    update: GroundworkTaskTagUpdate,
+  ): Promise<GroundworkTaskTransitionResult>;
+  /** Full append-only event history for one task, oldest → newest (§7.4). */
+  listTaskEvents(id: string): Promise<GroundworkListTaskEventsResult>;
 }
 
 export interface GroundworkData {

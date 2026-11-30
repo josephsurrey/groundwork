@@ -2,9 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   SupabaseDataClient,
   SupabaseAuthSession,
+  SupabaseTaskEventRow,
+  SupabaseTaskEventsInsert,
   SupabaseTaskRow,
   SupabaseTasksInsert,
+  SupabaseTaskEventsSelectQuery,
   SupabaseTasksSelectQuery,
+  SupabaseTasksUpdateQuery,
 } from "./supabase";
 import { createSupabaseData } from "./supabase";
 import { DEFAULT_VILLAGE_KEY } from "./types";
@@ -33,6 +37,11 @@ interface MockTaskOptions {
   insertError?: { message: string } | null;
   rows?: SupabaseTaskRow[];
   selectError?: { message: string } | null;
+  /** Lifecycle mutation writes (F-021). */
+  updateError?: { message: string } | null;
+  eventInsertError?: { message: string } | null;
+  eventsRows?: SupabaseTaskEventRow[];
+  eventsSelectError?: { message: string } | null;
 }
 
 /** Deterministic mock client (no network) with per-test behavior overrides. */
@@ -83,7 +92,7 @@ function mockClient(
   const insert = vi.fn<InsertFn>(() =>
     Promise.resolve({ error: options.tasks?.insertError ?? null }),
   );
-  const selectResult = {
+  const tasksSelectResult = {
     data: options.tasks?.rows ?? null,
     error: options.tasks?.selectError ?? null,
   };
@@ -92,11 +101,43 @@ function mockClient(
     order: vi.fn(() => selectQuery),
     limit: vi.fn(() => selectQuery),
     then: (onFulfilled, onRejected) =>
-      Promise.resolve(selectResult).then(onFulfilled, onRejected),
+      Promise.resolve(tasksSelectResult).then(onFulfilled, onRejected),
   };
   const select = vi.fn(() => selectQuery);
+  type UpdateFn = (
+    row: Partial<SupabaseTasksInsert>,
+  ) => SupabaseTasksUpdateQuery;
+  const updateResult = { error: options.tasks?.updateError ?? null };
+  const updateQuery: SupabaseTasksUpdateQuery = {
+    eq: vi.fn(() => updateQuery),
+    then: (onFulfilled, onRejected) =>
+      Promise.resolve(updateResult).then(onFulfilled, onRejected),
+  };
+  const update = vi.fn<UpdateFn>(() => updateQuery);
+  const eventInsert = vi.fn<(row: SupabaseTaskEventsInsert) => Promise<{
+    error: { message: string } | null;
+  }>>(() =>
+    Promise.resolve({ error: options.tasks?.eventInsertError ?? null }),
+  );
+  const eventsSelectResult = {
+    data: options.tasks?.eventsRows ?? null,
+    error: options.tasks?.eventsSelectError ?? null,
+  };
+  const eventsSelectQuery: SupabaseTaskEventsSelectQuery = {
+    eq: vi.fn(() => eventsSelectQuery),
+    order: vi.fn(() => eventsSelectQuery),
+    then: (onFulfilled, onRejected) =>
+      Promise.resolve(eventsSelectResult).then(onFulfilled, onRejected),
+  };
+  const eventsSelect = vi.fn(() => eventsSelectQuery);
   const storageFrom = vi.fn(() => ({ upload }));
-  const from = vi.fn(() => ({ insert, select }));
+  // Table dispatch: task_events serves the events table, anything else the
+  // tasks table (matches the adapter's overloaded from()).
+  const from = vi.fn((table: string) =>
+    table === "task_events"
+      ? { insert: eventInsert, select: eventsSelect }
+      : { insert, select, update },
+  );
   const client: SupabaseDataClient = {
     auth: {
       signInWithPassword,
@@ -111,7 +152,7 @@ function mockClient(
         return { data: { subscription: { unsubscribe } } };
       }),
     },
-    from,
+    from: from as unknown as SupabaseDataClient["from"],
     storage: { from: storageFrom },
   };
   return {
@@ -123,6 +164,12 @@ function mockClient(
     createClient: vi.fn(() => client),
     upload,
     insert,
+    select,
+    update,
+    eventInsert,
+    eventsSelect,
+    eventsSelectQuery,
+    updateQuery,
     from,
     storageFrom,
     selectQuery,
@@ -695,11 +742,28 @@ function taskRow(overrides: Partial<SupabaseTaskRow> = {}): SupabaseTaskRow {
     location_accuracy_m: 5,
     location_note: "by the gate",
     status: "new",
+    team: null,
+    specialty_tags: [],
+    owner_id: null,
     resident_unit: "Villa 4",
     resident_lumin_ref: null,
     resident_requester_name: null,
     created_by: "gardener@groundwork.test",
     created_at: "2026-11-30T09:00:00.000Z",
+    ...overrides,
+  };
+}
+
+/** A task_events row as migration 0002 stores it (F-021). */
+function eventRow(overrides: Partial<SupabaseTaskEventRow> = {}): SupabaseTaskEventRow {
+  return {
+    id: "aaaaaaaa-0000-0000-0000-000000000001",
+    task_id: "11111111-1111-1111-1111-111111111111",
+    village_key: DEFAULT_VILLAGE_KEY,
+    type: "created",
+    actor_id: "gardener@groundwork.test",
+    at: "2026-11-30T09:00:00.000Z",
+    payload: { description: "Trim the hedge by villa 4" },
     ...overrides,
   };
 }
@@ -925,6 +989,573 @@ describe("supabase tasks adapter (F-007, mocked client)", () => {
       ok: false,
       reason: "unavailable",
       message: "Could not save the task: rls denied",
+    });
+  });
+});
+
+describe("supabase task lifecycle (F-021, mocked client)", () => {
+  const TASK_ID = "11111111-1111-1111-1111-111111111111";
+  const GARDENER = "gardener@groundwork.test";
+  const LAWN = "lawn@groundwork.test";
+
+  function sessionFor(
+    role: string,
+    email = GARDENER,
+  ): SupabaseAuthSession {
+    return {
+      user: {
+        email,
+        user_metadata: { display_name: "Staff", role },
+      },
+    };
+  }
+
+  function layerFor(
+    role: string,
+    taskOptions: MockTaskOptions = {},
+    email = GARDENER,
+  ) {
+    const mock = mockClient({
+      getSession: { data: { session: sessionFor(role, email) }, error: null },
+      tasks: taskOptions,
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    return { layer, mock };
+  }
+
+  it("creates a task with a created event after the row insert", async () => {
+    const { layer, mock } = layerFor("gardening-team");
+    const result = await layer.tasks.createTask(TASK_INPUT);
+    expect(result.ok).toBe(true);
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: mock.insert.mock.calls[0]?.[0].id,
+        village_key: "default",
+        type: "created",
+        actor_id: GARDENER,
+        payload: { description: "Trim the hedge by villa 4" },
+      }),
+    );
+    expect(mock.eventInsert.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mock.insert.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("maps a created-event failure to unavailable after the row insert", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      eventInsertError: { message: "events rls denied" },
+    });
+    const result = await layer.tasks.createTask(TASK_INPUT);
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the task event: events rls denied",
+    });
+    expect(mock.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims a new task: event first, then the status/owner update", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow()],
+    });
+    const result = await layer.tasks.claimTask(TASK_ID);
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, status: "assigned", ownerId: GARDENER },
+    });
+    if (!result.ok) throw new Error("claimTask refused a valid claim");
+    expect(result.task.team).toBeUndefined();
+    expect(result.task.specialtyTags).toBeUndefined();
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "claimed",
+        actor_id: GARDENER,
+        payload: { ownerId: GARDENER },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({ status: "assigned", owner_id: GARDENER });
+    expect(mock.eventInsert.mock.invocationCallOrder[0]).toBeLessThan(
+      mock.update.mock.invocationCallOrder[0],
+    );
+    expect(mock.updateQuery.eq).toHaveBeenCalledWith("id", TASK_ID);
+    expect(mock.updateQuery.eq).toHaveBeenCalledWith("village_key", "default");
+  });
+
+  it("refuses to claim an owned or done task without any write", async () => {
+    for (const status of ["assigned", "done"] as const) {
+      const { layer, mock } = layerFor("lawn-team", {
+        rows: [taskRow({ status, owner_id: GARDENER })],
+      });
+      const result = await layer.tasks.claimTask(TASK_ID);
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "invalid-input",
+        message:
+          status === "done"
+            ? "A done task cannot be claimed"
+            : "This task is already claimed or assigned",
+      });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.eventInsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses signed-out lifecycle callers before any network call", async () => {
+    const mock = mockClient({ getSession: { data: { session: null }, error: null } });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const results = [
+      await layer.tasks.listQueues(),
+      await layer.tasks.claimTask(TASK_ID),
+      await layer.tasks.assignTask(TASK_ID, LAWN),
+      await layer.tasks.releaseTask(TASK_ID),
+      await layer.tasks.completeTask(TASK_ID),
+      await layer.tasks.updateTaskTags(TASK_ID, { team: "lawn" }),
+      await layer.tasks.listTaskEvents(TASK_ID),
+    ];
+    for (const result of results) {
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("unauthorized");
+    }
+    expect(mock.from).not.toHaveBeenCalled();
+    expect(mock.storageFrom).not.toHaveBeenCalled();
+  });
+
+  it("refuses every lifecycle mutation for an unknown task with not-found", async () => {
+    const { layer, mock } = layerFor("property-manager", { rows: [] });
+    const results = [
+      await layer.tasks.claimTask(TASK_ID),
+      await layer.tasks.assignTask(TASK_ID, LAWN),
+      await layer.tasks.releaseTask(TASK_ID),
+      await layer.tasks.completeTask(TASK_ID),
+      await layer.tasks.updateTaskTags(TASK_ID, { team: "lawn" }),
+      await layer.tasks.listTaskEvents(TASK_ID),
+    ];
+    for (const result of results) {
+      expect(result).toMatchObject({ ok: false, reason: "not-found" });
+    }
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+  });
+
+  it("assigns by the PM from new and re-assigns an owned task", async () => {
+    for (const status of ["new", "assigned"] as const) {
+      const { layer, mock } = layerFor("property-manager", {
+        rows: [taskRow({ status, owner_id: status === "assigned" ? GARDENER : null })],
+      }, "pm@groundwork.test");
+      const result = await layer.tasks.assignTask(TASK_ID, LAWN);
+      expect(result).toMatchObject({
+        ok: true,
+        task: { status: "assigned", ownerId: LAWN },
+      });
+      expect(mock.eventInsert).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "assigned", actor_id: "pm@groundwork.test" }),
+      );
+      expect(mock.update).toHaveBeenCalledWith({
+        status: "assigned",
+        owner_id: LAWN,
+      });
+    }
+  });
+
+  it("refuses assignment by non-PM roles (gardener and lawn) before any call", async () => {
+    for (const role of ["gardening-team", "lawn-team"]) {
+      const { layer, mock } = layerFor(role, { rows: [taskRow()] });
+      const result = await layer.tasks.assignTask(TASK_ID, LAWN);
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "unauthorized",
+        message: "Only the property manager can assign tasks",
+      });
+      expect(mock.from).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses an assignee-less assignment and a done-task assignment before any write", async () => {
+    const { layer, mock } = layerFor("property-manager", {
+      rows: [taskRow({ status: "done", owner_id: GARDENER })],
+    }, "pm@groundwork.test");
+    await expect(layer.tasks.assignTask(TASK_ID, "   ")).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Choose a staff member to assign",
+    });
+    await expect(layer.tasks.assignTask(TASK_ID, LAWN)).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "A done task cannot be assigned",
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+  });
+
+  it("releases an owned task by the owner, and by the PM when not the owner", async () => {
+    const ownerLayer = layerFor("gardening-team", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    });
+    const ownerResult = await ownerLayer.layer.tasks.releaseTask(TASK_ID);
+    expect(ownerResult).toMatchObject({
+      ok: true,
+      task: { status: "new" },
+    });
+    if (!ownerResult.ok) throw new Error("releaseTask refused a valid release");
+    expect(ownerResult.task.ownerId).toBeUndefined();
+    expect(ownerLayer.mock.update).toHaveBeenCalledWith({
+      status: "new",
+      owner_id: null,
+    });
+    expect(ownerLayer.mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "released",
+        actor_id: GARDENER,
+        payload: { previousOwnerId: GARDENER },
+      }),
+    );
+    const pmLayer = layerFor("property-manager", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    }, "pm@groundwork.test");
+    await expect(pmLayer.layer.tasks.releaseTask(TASK_ID)).resolves.toMatchObject({
+      ok: true,
+      task: { status: "new" },
+    });
+  });
+
+  it("refuses release by other staff and on a task that is not owned", async () => {
+    const staffLayer = layerFor("lawn-team", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    }, LAWN);
+    await expect(staffLayer.layer.tasks.releaseTask(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the task's owner or the property manager can release it",
+    });
+    expect(staffLayer.mock.update).not.toHaveBeenCalled();
+    expect(staffLayer.mock.eventInsert).not.toHaveBeenCalled();
+    const unownedLayer = layerFor("property-manager", {
+      rows: [taskRow()],
+    }, "pm@groundwork.test");
+    await expect(unownedLayer.layer.tasks.releaseTask(TASK_ID)).resolves.toMatchObject(
+      { ok: false, reason: "invalid-input" },
+    );
+    expect(unownedLayer.mock.update).not.toHaveBeenCalled();
+  });
+
+  it("completes by the owner: photos upload, the completed event carries actor + note + refs (§7.5)", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    });
+    const result = await layer.tasks.completeTask(TASK_ID, {
+      note: "Hedge trimmed",
+      photos: [
+        { bytes: new Uint8Array([1, 2, 3]), filename: "after.jpg", mime: "image/jpeg" },
+      ],
+    });
+    expect(result).toMatchObject({ ok: true, task: { status: "done" } });
+    expect(mock.storageFrom).toHaveBeenCalledWith("task-photos");
+    expect(mock.upload.mock.calls[0]?.[0]).toBe(
+      `default/${TASK_ID}/done/1-after.jpg`,
+    );
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "completed",
+        actor_id: GARDENER,
+        payload: {
+          note: "Hedge trimmed",
+          photoRefs: [`default/${TASK_ID}/done/1-after.jpg`],
+        },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({ status: "done" });
+  });
+
+  it("completes photo-less by the PM when not the owner (photo encouraged, not blocking)", async () => {
+    const { layer, mock } = layerFor("property-manager", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    }, "pm@groundwork.test");
+    const result = await layer.tasks.completeTask(TASK_ID);
+    expect(result).toMatchObject({ ok: true, task: { status: "done" } });
+    expect(mock.upload).not.toHaveBeenCalled();
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "completed",
+        actor_id: "pm@groundwork.test",
+        payload: { photoRefs: [] },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({ status: "done" });
+  });
+
+  it("refuses completion by other staff, on a new task, and re-completion of a done task", async () => {
+    const staffLayer = layerFor("lawn-team", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    }, LAWN);
+    await expect(staffLayer.layer.tasks.completeTask(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the task's owner or the property manager can mark it done",
+    });
+    expect(staffLayer.mock.update).not.toHaveBeenCalled();
+    expect(staffLayer.mock.eventInsert).not.toHaveBeenCalled();
+    const newLayer = layerFor("gardening-team", { rows: [taskRow()] });
+    await expect(newLayer.layer.tasks.completeTask(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Claim or assign the task before completing it",
+    });
+    const doneLayer = layerFor("gardening-team", {
+      rows: [taskRow({ status: "done", owner_id: GARDENER })],
+    });
+    await expect(doneLayer.layer.tasks.completeTask(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "This task is already done",
+    });
+  });
+
+  it("applies the capture photo rules to completion photos before any upload or write", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+    });
+    await expect(
+      layer.tasks.completeTask(TASK_ID, {
+        photos: [{ bytes: new Uint8Array([1]), filename: "a.gif", mime: "image/gif" }],
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Photos must be JPEG, PNG, or WebP",
+    });
+    await expect(
+      layer.tasks.completeTask(TASK_ID, {
+        photos: [
+          { bytes: new Uint8Array([1]), filename: "a.jpg", mime: "image/jpeg" },
+          { bytes: new Uint8Array([2]), filename: "b.jpg", mime: "image/jpeg" },
+          { bytes: new Uint8Array([3]), filename: "c.jpg", mime: "image/jpeg" },
+        ],
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Attach at most 2 photos",
+    });
+    expect(mock.upload).not.toHaveBeenCalled();
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it("updates tags by the PM: replaces, clears, and records a tagged event with the full new state", async () => {
+    const setLayer = layerFor("property-manager", {
+      rows: [taskRow()],
+    }, "pm@groundwork.test");
+    const setResult = await setLayer.layer.tasks.updateTaskTags(TASK_ID, {
+      team: "gardening",
+      specialtyTags: ["irrigation"],
+    });
+    expect(setResult).toMatchObject({
+      ok: true,
+      task: { team: "gardening", specialtyTags: ["irrigation"] },
+    });
+    expect(setLayer.mock.update).toHaveBeenCalledWith({
+      team: "gardening",
+      specialty_tags: ["irrigation"],
+    });
+    expect(setLayer.mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "tagged",
+        payload: { team: "gardening", specialtyTags: ["irrigation"] },
+      }),
+    );
+    const clearLayer = layerFor("property-manager", {
+      rows: [taskRow({ team: "gardening", specialty_tags: ["irrigation"] })],
+    }, "pm@groundwork.test");
+    const clearResult = await clearLayer.layer.tasks.updateTaskTags(TASK_ID, {
+      team: null,
+      specialtyTags: [],
+    });
+    expect(clearResult).toMatchObject({ ok: true });
+    if (!clearResult.ok) throw new Error("updateTaskTags refused a valid correction");
+    expect(clearResult.task.team).toBeUndefined();
+    expect(clearResult.task.specialtyTags).toBeUndefined();
+    expect(clearLayer.mock.update).toHaveBeenCalledWith({
+      team: null,
+      specialty_tags: [],
+    });
+  });
+
+  it("refuses tag updates by non-PM roles and invalid tag input before any call", async () => {
+    const staffLayer = layerFor("gardening-team", { rows: [taskRow()] });
+    await expect(
+      staffLayer.layer.tasks.updateTaskTags(TASK_ID, { team: "lawn" }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can change task tags",
+    });
+    expect(staffLayer.mock.from).not.toHaveBeenCalled();
+    const pmLayer = layerFor("property-manager", { rows: [taskRow()] }, "pm@groundwork.test");
+    for (const badUpdate of [
+      {},
+      { team: "plumbing" as never },
+      { specialtyTags: ["   "] },
+    ]) {
+      await expect(pmLayer.layer.tasks.updateTaskTags(TASK_ID, badUpdate)).resolves.toMatchObject(
+        { ok: false, reason: "invalid-input" },
+      );
+    }
+    expect(pmLayer.mock.update).not.toHaveBeenCalled();
+    expect(pmLayer.mock.eventInsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses a mutation whose event insert fails before the status update (event-first, §7.4)", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow()],
+      eventInsertError: { message: "events rls denied" },
+    });
+    await expect(layer.tasks.claimTask(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the task event: events rls denied",
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it("maps a status-update failure to unavailable (the event already landed, §7.5)", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow()],
+      updateError: { message: "update rls denied" },
+    });
+    await expect(layer.tasks.claimTask(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not update the task: update rls denied",
+    });
+    expect(mock.eventInsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists queues village-scoped, oldest-first, with client-side team/specialty/done filtering (D4)", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [
+        taskRow({ id: TASK_ID, created_at: "2026-11-30T09:00:00.000Z" }),
+        taskRow({
+          id: "22222222-2222-2222-2222-222222222222",
+          status: "done",
+          owner_id: GARDENER,
+          created_at: "2026-11-30T09:01:00.000Z",
+        }),
+        taskRow({
+          id: "33333333-3333-3333-3333-333333333333",
+          team: "lawn",
+          created_at: "2026-11-30T09:02:00.000Z",
+        }),
+        taskRow({
+          id: "44444444-4444-4444-4444-444444444444",
+          team: "gardening",
+          specialty_tags: ["roses"],
+          created_at: "2026-11-30T09:03:00.000Z",
+        }),
+      ],
+    });
+    const queues = await layer.tasks.listQueues();
+    expect(queues).toMatchObject({
+      ok: true,
+      // Default view: oldest-unfinished-first, the done task excluded.
+      tasks: [
+        expect.objectContaining({ id: TASK_ID }),
+        expect.objectContaining({ id: "33333333-3333-3333-3333-333333333333" }),
+        expect.objectContaining({ id: "44444444-4444-4444-4444-444444444444" }),
+      ],
+    });
+    if (!queues.ok) throw new Error("listQueues refused a valid list");
+    expect(queues.tasks.map((task) => task.team)).toEqual([
+      undefined,
+      "lawn",
+      "gardening",
+    ]);
+    expect(mock.selectQuery.order).toHaveBeenCalledWith("created_at", {
+      ascending: true,
+    });
+    expect(mock.selectQuery.eq).toHaveBeenCalledWith("village_key", "default");
+    const untagged = await layer.tasks.listQueues({ team: "untagged" });
+    if (!untagged.ok) throw new Error("listQueues refused a valid list");
+    expect(untagged.tasks.map((task) => task.id)).toEqual([TASK_ID]);
+    const lawn = await layer.tasks.listQueues({ team: "lawn" });
+    if (!lawn.ok) throw new Error("listQueues refused a valid list");
+    expect(lawn.tasks.map((task) => task.id)).toEqual([
+      "33333333-3333-3333-3333-333333333333",
+    ]);
+    const roses = await layer.tasks.listQueues({ specialtyTag: "roses" });
+    if (!roses.ok) throw new Error("listQueues refused a valid list");
+    expect(roses.tasks.map((task) => task.id)).toEqual([
+      "44444444-4444-4444-4444-444444444444",
+    ]);
+    const withDone = await layer.tasks.listQueues({ includeDone: true });
+    if (!withDone.ok) throw new Error("listQueues refused a valid list");
+    expect(withDone.tasks).toHaveLength(4);
+  });
+
+  it("lists the full event history oldest → newest and maps rows to seam events", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow()],
+      eventsRows: [
+        eventRow(),
+        eventRow({
+          id: "aaaaaaaa-0000-0000-0000-000000000002",
+          type: "claimed",
+          at: "2026-11-30T09:05:00.000Z",
+          payload: { ownerId: GARDENER },
+        }),
+      ],
+    });
+    const listed = await layer.tasks.listTaskEvents(TASK_ID);
+    expect(listed).toMatchObject({ ok: true });
+    if (!listed.ok) return;
+    expect(listed.events.map((event) => event.type)).toEqual([
+      "created",
+      "claimed",
+    ]);
+    expect(listed.events[1]).toMatchObject({
+      taskId: TASK_ID,
+      actorId: GARDENER,
+      at: "2026-11-30T09:05:00.000Z",
+      payload: { ownerId: GARDENER },
+    });
+    expect(mock.eventsSelectQuery.eq).toHaveBeenCalledWith("task_id", TASK_ID);
+    expect(mock.eventsSelectQuery.eq).toHaveBeenCalledWith("village_key", "default");
+    expect(mock.eventsSelectQuery.order).toHaveBeenCalledWith("seq", {
+      ascending: true,
+    });
+  });
+
+  it("maps a history-read failure to unavailable", async () => {
+    const { layer } = layerFor("gardening-team", {
+      rows: [taskRow()],
+      eventsSelectError: { message: "events down" },
+    });
+    await expect(layer.tasks.listTaskEvents(TASK_ID)).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not load the task history: events down",
+    });
+  });
+
+  it("maps team/specialty/owner columns and lifecycle statuses onto the seam task", async () => {
+    const { layer } = layerFor("lawn-team", {
+      rows: [
+        taskRow({
+          status: "done",
+          team: "lawn",
+          specialty_tags: ["irrigation", "hedges"],
+          owner_id: LAWN,
+        }),
+      ],
+    });
+    const listed = await layer.tasks.listRecentTasks(1);
+    if (!listed.ok) throw new Error("listRecentTasks refused a valid list");
+    expect(listed.tasks[0]).toMatchObject({
+      status: "done",
+      team: "lawn",
+      specialtyTags: ["irrigation", "hedges"],
+      ownerId: LAWN,
     });
   });
 });

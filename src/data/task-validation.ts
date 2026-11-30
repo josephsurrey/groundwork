@@ -1,16 +1,21 @@
 import type {
+  GroundworkCompleteTaskInput,
   GroundworkNewTask,
   GroundworkNewTaskPhoto,
   GroundworkTaskLocation,
   GroundworkTaskLocationSource,
   GroundworkTaskResident,
+  GroundworkTaskTagUpdate,
+  GroundworkTaskTeam,
 } from "./types";
+import { GROUNDWORK_TASK_TEAMS } from "./types";
 
 /**
  * Seam-level task validation (F-007): both adapters refuse the same input
  * with the same messages, so capture-form feedback (F-008/F-009) never
  * depends on which provider is live. Photo compression (F-009) must respect
- * the same allowlist and count cap.
+ * the same allowlist and count cap. F-021 adds completion (§7.5) and tag
+ * (D3) validation plus the shared lifecycle refusal copy.
  */
 export const TASK_PHOTO_MIME_ALLOWLIST: readonly string[] = [
   "image/jpeg",
@@ -21,6 +26,50 @@ export const TASK_PHOTO_MAX_COUNT = 2;
 export const TASK_DESCRIPTION_MAX_LENGTH = 2000;
 export const TASK_LOCATION_NOTE_MAX_LENGTH = 500;
 export const TASK_RESIDENT_FIELD_MAX_LENGTH = 200;
+/** Seam sanity caps for specialty tags (§7.3); the spec sets no numbers, so
+ * these are the smallest limits that keep a correction useful without
+ * unbounded input (recorded in the F-021 build report). */
+export const TASK_SPECIALTY_TAG_MAX_COUNT = 10;
+export const TASK_SPECIALTY_TAG_MAX_LENGTH = 50;
+
+/**
+ * Transition and permission refusals (F-021), shared by both adapters so
+ * board feedback (F-022/F-023) never depends on which provider is live.
+ */
+export const TASK_LIFECYCLE_MESSAGES = {
+  taskNotFound: "No task found for this id",
+  assignPermission: "Only the property manager can assign tasks",
+  assignNeedsPerson: "Choose a staff member to assign",
+  tagsPermission: "Only the property manager can change task tags",
+  tagsNothingToUpdate: "Choose a team or specialty tags to update",
+} as const;
+
+/** One refusal per illegal transition, keyed by (method, from-status). */
+export function taskTransitionRefusal(
+  method: "claim" | "assign" | "release" | "complete",
+  status: "new" | "assigned" | "done",
+): string {
+  if (method === "claim") {
+    return status === "done"
+      ? "A done task cannot be claimed"
+      : "This task is already claimed or assigned";
+  }
+  if (method === "assign") {
+    return "A done task cannot be assigned";
+  }
+  if (method === "release") {
+    return "Only a claimed or assigned task can be released";
+  }
+  return status === "done"
+    ? "This task is already done"
+    : "Claim or assign the task before completing it";
+}
+
+/** Owner-or-PM permission refusals (D2/D3), shared by both adapters. */
+export const TASK_OWNER_PERMISSION_MESSAGES = {
+  release: "Only the task's owner or the property manager can release it",
+  complete: "Only the task's owner or the property manager can mark it done",
+} as const;
 
 export const TASK_LOCATION_SOURCES: readonly GroundworkTaskLocationSource[] = [
   "gps",
@@ -110,6 +159,41 @@ function normalizeResident(
 }
 
 /**
+ * Validates and normalizes photo input, shared by createTask (F-007) and
+ * completeTask (F-021, §7.5 — completion photos obey the same rules).
+ * Refusal messages are capture-form copy: short, plain, glove-friendly
+ * (design doc §11).
+ */
+export function validateTaskPhotos(
+  photos: unknown,
+): { ok: true; value: GroundworkNewTaskPhoto[] } | { ok: false; message: string } {
+  if (!Array.isArray(photos)) {
+    return { ok: false, message: "Photos must be a list of files" };
+  }
+  if (photos.length > TASK_PHOTO_MAX_COUNT) {
+    return { ok: false, message: `Attach at most ${TASK_PHOTO_MAX_COUNT} photos` };
+  }
+  const validated: GroundworkNewTaskPhoto[] = [];
+  for (const photo of photos) {
+    const candidate = (photo ?? {}) as Partial<GroundworkNewTaskPhoto>;
+    const bytes = candidate.bytes;
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+      return { ok: false, message: "A photo could not be read" };
+    }
+    const mime = candidate.mime;
+    if (typeof mime !== "string" || !TASK_PHOTO_MIME_ALLOWLIST.includes(mime)) {
+      return { ok: false, message: "Photos must be JPEG, PNG, or WebP" };
+    }
+    const filename = candidate.filename;
+    if (typeof filename !== "string" || filename.trim().length === 0) {
+      return { ok: false, message: "A photo is missing its filename" };
+    }
+    validated.push({ bytes, filename: filename.trim(), mime });
+  }
+  return { ok: true, value: validated };
+}
+
+/**
  * Validates and normalizes createTask input. Refusal messages are
  * capture-form copy: short, plain, glove-friendly (design doc §11).
  */
@@ -130,26 +214,9 @@ export function validateNewTask(
       message: `Describe the task in ${TASK_DESCRIPTION_MAX_LENGTH} characters or fewer`,
     };
   }
-  const photos = input.photos ?? [];
-  if (!Array.isArray(photos)) {
-    return { ok: false, message: "Photos must be a list of files" };
-  }
-  if (photos.length > TASK_PHOTO_MAX_COUNT) {
-    return { ok: false, message: `Attach at most ${TASK_PHOTO_MAX_COUNT} photos` };
-  }
-  for (const photo of photos) {
-    if (!(photo.bytes instanceof Uint8Array) || photo.bytes.length === 0) {
-      return { ok: false, message: "A photo could not be read" };
-    }
-    if (!TASK_PHOTO_MIME_ALLOWLIST.includes(photo.mime)) {
-      return { ok: false, message: "Photos must be JPEG, PNG, or WebP" };
-    }
-    if (
-      typeof photo.filename !== "string" ||
-      photo.filename.trim().length === 0
-    ) {
-      return { ok: false, message: "A photo is missing its filename" };
-    }
+  const photosResult = validateTaskPhotos(input.photos ?? []);
+  if (!photosResult.ok) {
+    return photosResult;
   }
   const locationRefusalMessage = locationRefusal(input.location);
   if (locationRefusalMessage !== null) {
@@ -178,13 +245,108 @@ export function validateNewTask(
     ok: true,
     value: {
       description,
-      photos: photos.map((photo) => ({
-        bytes: photo.bytes,
-        filename: photo.filename.trim(),
-        mime: photo.mime,
-      })),
+      photos: photosResult.value,
       location: normalizeLocation(input.location),
       resident: normalizeResident(resident),
+    },
+  };
+}
+
+/** The normalized completeTask input (F-021): note trimmed with empties
+ * dropped, photos validated exactly as at capture (§7.5). */
+export interface ValidatedCompleteTask {
+  note?: string;
+  photos: GroundworkNewTaskPhoto[];
+}
+
+export type ValidatedCompleteTaskResult =
+  | { ok: true; value: ValidatedCompleteTask }
+  | { ok: false; message: string };
+
+export function validateCompleteTask(
+  input: GroundworkCompleteTaskInput,
+): ValidatedCompleteTaskResult {
+  if (input === null || typeof input !== "object") {
+    return { ok: false, message: "Add a completion note or photo" };
+  }
+  const note = typeof input.note === "string" ? input.note.trim() : "";
+  if (note.length > TASK_DESCRIPTION_MAX_LENGTH) {
+    return {
+      ok: false,
+      message: `Keep the note within ${TASK_DESCRIPTION_MAX_LENGTH} characters`,
+    };
+  }
+  const photosResult = validateTaskPhotos(input.photos ?? []);
+  if (!photosResult.ok) {
+    return photosResult;
+  }
+  return {
+    ok: true,
+    value: {
+      note: note.length > 0 ? note : undefined,
+      photos: photosResult.value,
+    },
+  };
+}
+
+/** The normalized updateTaskTags input (F-021, D3): only provided fields, so
+ * the adapters append exactly one tagged event per correction. */
+export interface ValidatedTaskTags {
+  team?: GroundworkTaskTeam | null;
+  specialtyTags?: string[];
+}
+
+export type ValidatedTaskTagsResult =
+  | { ok: true; value: ValidatedTaskTags }
+  | { ok: false; message: string };
+
+export function validateTaskTags(
+  update: GroundworkTaskTagUpdate,
+): ValidatedTaskTagsResult {
+  if (update === null || typeof update !== "object") {
+    return { ok: false, message: TASK_LIFECYCLE_MESSAGES.tagsNothingToUpdate };
+  }
+  if (update.team !== undefined && update.team !== null) {
+    if (!GROUNDWORK_TASK_TEAMS.includes(update.team)) {
+      return { ok: false, message: "Choose a valid team" };
+    }
+  }
+  const teamProvided = update.team !== undefined;
+  let specialtyTags: string[] | undefined;
+  if (update.specialtyTags !== undefined) {
+    if (!Array.isArray(update.specialtyTags)) {
+      return { ok: false, message: "Specialty tags must be a list" };
+    }
+    if (update.specialtyTags.length > TASK_SPECIALTY_TAG_MAX_COUNT) {
+      return {
+        ok: false,
+        message: `Use at most ${TASK_SPECIALTY_TAG_MAX_COUNT} specialty tags`,
+      };
+    }
+    const trimmed: string[] = [];
+    for (const tag of update.specialtyTags) {
+      const value = typeof tag === "string" ? tag.trim() : "";
+      if (value.length === 0) {
+        return { ok: false, message: "Specialty tags cannot be empty" };
+      }
+      if (value.length > TASK_SPECIALTY_TAG_MAX_LENGTH) {
+        return {
+          ok: false,
+          message: `Keep specialty tags within ${TASK_SPECIALTY_TAG_MAX_LENGTH} characters`,
+        };
+      }
+      trimmed.push(value);
+    }
+    specialtyTags = trimmed;
+  }
+  if (!teamProvided && specialtyTags === undefined) {
+    return { ok: false, message: TASK_LIFECYCLE_MESSAGES.tagsNothingToUpdate };
+  }
+  return {
+    ok: true,
+    value: {
+      ...(teamProvided ? { team: update.team } : {}),
+      ...(specialtyTags !== undefined ? { specialtyTags } : {}),
     },
   };
 }
