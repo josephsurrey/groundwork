@@ -21,4 +21,15 @@ describe("ROLE_LABELS (F-014)", () => {
       expect(label).toBe(label.trim());
     }
   });
+
+  // F-014 tester follow-up: the totality check above would still pass if two
+  // labels were swapped, so pin the exact display strings (design doc §2 role
+  // names, title-cased) — a swap would silently misrender both consumers.
+  it("pins the exact display label per role (swap guard)", () => {
+    expect(ROLE_LABELS).toEqual({
+      "property-manager": "Property manager",
+      "gardening-team": "Gardening team",
+      "lawn-team": "Lawn team",
+    });
+  });
 });
