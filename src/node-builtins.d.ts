@@ -14,3 +14,17 @@ declare module "node:fs" {
     options: { withFileTypes: true },
   ): Dirent[];
 }
+
+declare module "node:child_process" {
+  export interface SpawnSyncResult {
+    /** Exit code; null when the process timed out or failed to spawn. */
+    status: number | null;
+    stdout: string;
+    stderr: string;
+  }
+  export function spawnSync(
+    command: string,
+    args: readonly string[],
+    options: { encoding: "utf8"; timeout?: number },
+  ): SpawnSyncResult;
+}
