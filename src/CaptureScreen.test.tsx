@@ -1,0 +1,325 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import CaptureScreen from "./CaptureScreen";
+import { createStubData, STUB_FIXTURE_PASSWORD } from "./data/stub";
+import type {
+  GroundworkCreateTaskResult,
+  GroundworkTasks,
+} from "./data/types";
+
+afterEach(() => {
+  cleanup();
+  if (typeof localStorage !== "undefined") localStorage.clear();
+});
+
+/** A full ok result, so the mock's resolve type stays honest. */
+function okResult(): GroundworkCreateTaskResult {
+  return {
+    ok: true,
+    task: {
+      id: "capture-test-1",
+      villageKey: "default",
+      description: "",
+      photoRefs: [],
+      location: { source: "none" },
+      status: "new",
+      createdBy: "gardener@groundwork.test",
+      createdAt: new Date().toISOString(),
+    },
+  };
+}
+
+/** Tasks double with call recording; returns the given result on create. */
+function mockTasks(result: GroundworkCreateTaskResult): GroundworkTasks {
+  return {
+    createTask: vi.fn<GroundworkTasks["createTask"]>(async () => result),
+    listRecentTasks: vi.fn(),
+  };
+}
+
+function fillDescription(value: string) {
+  fireEvent.change(screen.getByLabelText("Description", { exact: true }), {
+    target: { value },
+  });
+}
+
+describe("CaptureScreen (F-008)", () => {
+  it("keeps submit disabled while the description is empty, hint visible", () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} />);
+
+    const submit = screen.getByRole("button", { name: "Capture task" });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("capture-description-hint").textContent).toContain(
+      "Required",
+    );
+
+    fillDescription("   "); // whitespace only is still empty
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect(tasks.createTask).not.toHaveBeenCalled();
+  });
+
+  it("reveals and hides the resident fields behind the toggle", () => {
+    render(<CaptureScreen tasks={mockTasks(okResult())} />);
+
+    expect(screen.queryByLabelText("Unit number (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Lumin reference (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Requester name (optional)")).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("Resident request?"));
+    expect(screen.getByLabelText("Unit number (optional)")).toBeDefined();
+    expect(screen.getByLabelText("Lumin reference (optional)")).toBeDefined();
+    expect(screen.getByLabelText("Requester name (optional)")).toBeDefined();
+
+    fireEvent.click(screen.getByLabelText("Resident request?"));
+    expect(screen.queryByLabelText("Unit number (optional)")).toBeNull();
+  });
+
+  it("submits without a resident field when the toggle stays closed", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Trim the hedge along the clubhouse path");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Trim the hedge along the clubhouse path",
+    });
+  });
+
+  it("calls the seam with the entered resident fields and shows the placeholder confirmation", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Clear fallen leaves from unit 12 walkway");
+    fireEvent.click(screen.getByLabelText("Resident request?"));
+    fireEvent.change(screen.getByLabelText("Unit number (optional)"), {
+      target: { value: "12" },
+    });
+    fireEvent.change(screen.getByLabelText("Lumin reference (optional)"), {
+      target: { value: "LUM-0042" },
+    });
+    // Requester name left empty: optional per §7.7, dropped from the input.
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-confirmation");
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Clear fallen leaves from unit 12 walkway",
+      resident: { unit: "12", luminRef: "LUM-0042" },
+    });
+    expect(screen.getByTestId("capture-confirmation").textContent).toBe(
+      "Task captured.",
+    );
+    // The form resets so the next capture starts clean.
+    expect(
+      (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
+        .value,
+    ).toBe("");
+  });
+
+  it("renders the refusal message as visible error text", async () => {
+    const tasks = mockTasks({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the task. Try again.",
+    });
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Fix the loose paver by the pond");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-error");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not save the task. Try again.",
+    );
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+  });
+
+  it("captures against the real stub seam end to end", async () => {
+    const layer = createStubData();
+    const signedIn = await layer.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture staff sign-in failed");
+    render(<CaptureScreen tasks={layer.tasks} />);
+
+    fillDescription("Replace the cracked tub trug by the potting bench");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-confirmation");
+    const recent = await layer.tasks.listRecentTasks(10);
+    if (!recent.ok) throw new Error("stub list failed");
+    expect(recent.tasks).toHaveLength(1);
+    expect(recent.tasks[0]?.description).toBe(
+      "Replace the cracked tub trug by the potting bench",
+    );
+    expect(recent.tasks[0]?.createdBy).toBe("gardener@groundwork.test");
+  });
+
+  // ---- gv-tester additions (F-008 verification pass) ----
+
+  it("shows a generic visible error when the seam throws (never a bare console error)", async () => {
+    const tasks: GroundworkTasks = {
+      createTask: vi.fn<GroundworkTasks["createTask"]>(async () => {
+        throw new Error("network down");
+      }),
+      listRecentTasks: vi.fn(),
+    };
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Check the irrigation drip line");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-error");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Capture failed. Please try again.",
+    );
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+  });
+
+  it("ignores a second click while the first submit is still in flight", async () => {
+    const createTask = vi.fn<GroundworkTasks["createTask"]>(
+      async () => new Promise<GroundworkCreateTaskResult>(() => {}),
+    );
+    const tasks: GroundworkTasks = { createTask, listRecentTasks: vi.fn() };
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Sweep the potting bench");
+    const submit = screen.getByRole("button", { name: "Capture task" });
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect((submit as HTMLButtonElement).disabled).toBe(true),
+    );
+    fireEvent.click(submit); // disabled now — a double-tap must not queue a second call
+    expect(createTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits the resident object entirely when the toggle is open but every field is empty", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Top up the bird bath");
+    fireEvent.click(screen.getByLabelText("Resident request?"));
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Top up the bird bath",
+    });
+  });
+
+  it("trims the description before it reaches the seam", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("  Water the new hedging plants  ");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Water the new hedging plants",
+    });
+  });
+
+  it("preserves the description after a refusal (nothing gets lost) and a retry succeeds", async () => {
+    const tasks = mockTasks({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the task. Try again.",
+    });
+    const { rerender } = render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("Fix the loose paver by the pond");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-error");
+    expect(
+      (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
+        .value,
+    ).toBe("Fix the loose paver by the pond");
+
+    rerender(<CaptureScreen tasks={mockTasks(okResult())} />);
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-confirmation");
+    expect(screen.queryByTestId("capture-error")).toBeNull();
+  });
+
+  it("clears a stale success confirmation when a later submit is refused", async () => {
+    const tasks = mockTasks(okResult());
+    const { rerender } = render(<CaptureScreen tasks={tasks} />);
+
+    fillDescription("First capture goes through");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-confirmation");
+
+    rerender(
+      <CaptureScreen
+        tasks={mockTasks({
+          ok: false,
+          reason: "unavailable",
+          message: "Could not save the task. Try again.",
+        })}
+      />,
+    );
+    fillDescription("Second capture the seam refuses");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    await screen.findByTestId("capture-error");
+    // A refusal must never sit beside the previous capture's success text:
+    // the worker must not be able to read the screen as "both happened".
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+  });
+
+  it("refuses an over-long description through the real stub seam, keeping the text", async () => {
+    const layer = createStubData();
+    const signedIn = await layer.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture staff sign-in failed");
+    render(<CaptureScreen tasks={layer.tasks} />);
+
+    const longNote = "Mulch the beds along the north wall. ".repeat(60);
+    fillDescription(longNote);
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-error");
+    expect(screen.getByRole("alert").textContent).toContain(
+      "2000 characters or fewer",
+    );
+    expect(
+      (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
+        .value,
+    ).toBe(longNote);
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+  });
+
+  it("refuses an over-long resident field through the real stub seam", async () => {
+    const layer = createStubData();
+    const signedIn = await layer.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("fixture staff sign-in failed");
+    render(<CaptureScreen tasks={layer.tasks} />);
+
+    fillDescription("Resident asked about the shared rose bed");
+    fireEvent.click(screen.getByLabelText("Resident request?"));
+    fireEvent.change(screen.getByLabelText("Unit number (optional)"), {
+      target: { value: "U".repeat(201) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-error");
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Keep the resident unit within 200 characters",
+    );
+  });
+});

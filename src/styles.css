@@ -208,3 +208,72 @@ nav[aria-label="Primary"] a {
   background: #ffffff;
   color: #1a1a1a;
 }
+
+/* Capture screen (F-008): same utilitarian tokens; text-first quick capture.
+ * The resident-request toggle is a checkbox with its label beside it. */
+[data-testid="capture-screen"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="capture-screen"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="capture-screen"] label {
+  display: block;
+  margin: 0.75rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="capture-screen"] label[for="capture-resident-toggle"] {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
+}
+
+[data-testid="capture-screen"] input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
+
+[data-testid="capture-screen"] input[type="checkbox"] {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin: 1rem 0.5rem 0 0;
+  vertical-align: middle;
+  accent-color: #1a1a1a;
+}
+
+[data-testid="capture-screen"] [data-testid="capture-description-hint"] {
+  margin: 0.25rem 0 0;
+  font-size: 1rem;
+}
+
+[data-testid="capture-screen"] button {
+  margin-top: 1rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="capture-screen"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}
