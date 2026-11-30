@@ -1619,3 +1619,144 @@ describe("stub task lifecycle (F-021)", () => {
     }
   });
 });
+
+/**
+ * Adversarial checks (F-021, gv-tester 2026-12-01): behaviors the main
+ * lifecycle block left implicit — transition rules beating permissions for
+ * the PM, the done-branch of release, tag-clearing semantics, photos-only
+ * completion payloads, and the mixed-case assignee gap (pinned honestly, see
+ * that test's name).
+ */
+describe("stub task lifecycle adversarial checks (F-021, gv-tester)", () => {
+  let storage: ReturnType<typeof fakeStorage>;
+
+  beforeEach(() => {
+    storage = fakeStorage();
+  });
+
+  const GARDENER = "gardener@groundwork.test";
+  const PM = "pm@groundwork.test";
+
+  async function signedIn(email: string) {
+    const layer = createStubData({ storage });
+    const signedInResult = await layer.auth.signIn(email, STUB_FIXTURE_PASSWORD);
+    if (!signedInResult.ok) throw new Error(`fixture ${email} sign-in failed`);
+    return layer;
+  }
+
+  async function capturedTaskId(
+    layer: Awaited<ReturnType<typeof signedIn>>,
+  ) {
+    const created = await layer.tasks.createTask({ description: "Trim the hedge by villa 4" });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    return created.task.id;
+  }
+
+  it("refuses completion of a new task even for the PM (transition rules precede permissions)", async () => {
+    const layer = await signedIn(PM);
+    const id = await capturedTaskId(layer);
+    await expect(layer.tasks.completeTask(id)).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Claim or assign the task before completing it",
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events.map((event) => event.type)).toEqual(["created"]);
+  });
+
+  it("refuses releasing a done task (the done branch of the release refusal)", async () => {
+    const layer = await signedIn(GARDENER);
+    const id = await capturedTaskId(layer);
+    await layer.tasks.claimTask(id);
+    const done = await layer.tasks.completeTask(id, { note: "finished" });
+    if (!done.ok) throw new Error("completeTask refused a valid completion");
+    await expect(layer.tasks.releaseTask(id)).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Only a claimed or assigned task can be released",
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events.map((event) => event.type)).toEqual([
+      "created",
+      "claimed",
+      "completed",
+    ]);
+  });
+
+  it("clears the team with team: null alone and moves the task into the untagged queue (D3/D4)", async () => {
+    const layer = await signedIn(PM);
+    const id = await capturedTaskId(layer);
+    const tagged = await layer.tasks.updateTaskTags(id, {
+      team: "gardening",
+      specialtyTags: ["roses"],
+    });
+    if (!tagged.ok) throw new Error("updateTaskTags refused a valid update");
+    const cleared = await layer.tasks.updateTaskTags(id, { team: null });
+    expect(cleared).toMatchObject({ ok: true, task: { team: undefined } });
+    const untagged = await layer.tasks.listQueues({ team: "untagged" });
+    if (!untagged.ok) throw new Error("listQueues refused a valid read");
+    expect(untagged.tasks.map((task) => task.id)).toContain(id);
+    const gardening = await layer.tasks.listQueues({ team: "gardening" });
+    if (!gardening.ok) throw new Error("listQueues refused a valid read");
+    expect(gardening.tasks.map((task) => task.id)).not.toContain(id);
+    // The cleared task keeps its untouched specialty tags.
+    expect(cleared.ok && cleared.task.specialtyTags).toEqual(["roses"]);
+  });
+
+  it("records a photos-only completion: exactly photoRefs in the payload, capture photos untouched on the task", async () => {
+    const layer = await signedIn(GARDENER);
+    const id = await capturedTaskId(layer);
+    await layer.tasks.claimTask(id);
+    const done = await layer.tasks.completeTask(id, {
+      photos: [
+        { bytes: new Uint8Array([1, 2, 3]), filename: "after.jpg", mime: "image/jpeg" },
+      ],
+    });
+    expect(done).toMatchObject({ ok: true, task: { status: "done" } });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    const completed = listed.events.find((event) => event.type === "completed");
+    expect(completed).toBeDefined();
+    expect(Object.keys(completed?.payload ?? {})).toEqual(["photoRefs"]);
+    expect(completed?.payload.photoRefs).toHaveLength(1);
+    const queues = await layer.tasks.listQueues({ includeDone: true });
+    if (!queues.ok) throw new Error("listQueues refused a valid read");
+    const doneTask = queues.tasks.find((task) => task.id === id);
+    expect(doneTask?.photoRefs).toHaveLength(0);
+  });
+
+  it("stores a mixed-case assignee verbatim so the assignee's own owner checks fail (KNOWN GAP, gv-tester 2026-12-01: recommend lowercasing the assignee in both adapters; the PM fallback completes in the meantime)", async () => {
+    const layer = await signedIn(PM);
+    const id = await capturedTaskId(layer);
+    // Accounts are lowercased at creation (createAccount) and matched
+    // case-insensitively at sign-in (findAccount), but assignTask only
+    // trims — so this valid-shaped naming of a real staff member lands
+    // with a ownerId no session email can ever equal. (Stub tasks are
+    // per-instance, so the actors share one layer; sessions swap.)
+    const assigned = await layer.tasks.assignTask(id, "Gardener@Groundwork.Test");
+    expect(assigned).toMatchObject({
+      ok: true,
+      task: { status: "assigned", ownerId: "Gardener@Groundwork.Test" },
+    });
+    await layer.auth.signOut();
+    await layer.auth.signIn(GARDENER, STUB_FIXTURE_PASSWORD);
+    await expect(layer.tasks.completeTask(id)).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    await expect(layer.tasks.releaseTask(id)).resolves.toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    // The PM fallback still works, and the release path records the
+    // mixed-case owner — nothing is lost, per §7.17 correct-forward.
+    await layer.auth.signOut();
+    await layer.auth.signIn(PM, STUB_FIXTURE_PASSWORD);
+    await expect(layer.tasks.completeTask(id)).resolves.toMatchObject({
+      ok: true,
+      task: { status: "done" },
+    });
+  });
+});

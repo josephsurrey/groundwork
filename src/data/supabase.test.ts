@@ -1559,3 +1559,114 @@ describe("supabase task lifecycle (F-021, mocked client)", () => {
     });
   });
 });
+
+/**
+ * Adversarial checks (F-021, gv-tester 2026-12-01): failure mappings and
+ * refusal orderings the main lifecycle block left implicit, mirroring the
+ * stub's adversarial block so both adapters keep refusing identically.
+ */
+describe("supabase task lifecycle adversarial checks (F-021, gv-tester)", () => {
+  const TASK_ID = "22222222-2222-2222-2222-222222222222";
+  const GARDENER = "gardener@groundwork.test";
+
+  function layerFor(
+    role: string,
+    taskOptions: MockTaskOptions = {},
+    email = GARDENER,
+  ) {
+    const mock = mockClient({
+      getSession: {
+        data: {
+          session: {
+            user: {
+              email,
+              user_metadata: { display_name: "Staff", role },
+            },
+          },
+        },
+        error: null,
+      },
+      tasks: taskOptions,
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    return { layer, mock };
+  }
+
+  it("refuses PM completion of a new task before any write (transition rules precede permissions)", async () => {
+    const { layer, mock } = layerFor("property-manager", {
+      rows: [taskRow()],
+    }, "pm@groundwork.test");
+    const result = await layer.tasks.completeTask(TASK_ID);
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Claim or assign the task before completing it",
+    });
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses releasing a done task before any write (done branch)", async () => {
+    const { layer, mock } = layerFor("property-manager", {
+      rows: [taskRow({ status: "done", owner_id: GARDENER })],
+    }, "pm@groundwork.test");
+    const result = await layer.tasks.releaseTask(TASK_ID);
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Only a claimed or assigned task can be released",
+    });
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it("maps a completion-photo upload failure to unavailable before any event or status write", async () => {
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow({ status: "assigned", owner_id: GARDENER })],
+      upload: { data: null, error: { message: "bucket down" } },
+    });
+    const result = await layer.tasks.completeTask(TASK_ID, {
+      photos: [
+        { bytes: new Uint8Array([1, 2, 3]), filename: "after.jpg", mime: "image/jpeg" },
+      ],
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the photo: bucket down",
+    });
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it("clears the team with team: null alone: the tagged event records team null and the update writes null (D3)", async () => {
+    const { layer, mock } = layerFor("property-manager", {
+      rows: [taskRow({ id: TASK_ID, team: "gardening", specialty_tags: ["roses"] })],
+    }, "pm@groundwork.test");
+    const result = await layer.tasks.updateTaskTags(TASK_ID, { team: null });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.task.team).toBeUndefined();
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "tagged",
+        actor_id: "pm@groundwork.test",
+        payload: { team: null, specialtyTags: ["roses"] },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({
+      team: null,
+      specialty_tags: ["roses"],
+    });
+    expect(mock.updateQuery.eq).toHaveBeenCalledWith("village_key", "default");
+  });
+
+  it("returns an empty history for an M2-era task with no event rows", async () => {
+    const { layer } = layerFor("gardening-team", {
+      rows: [taskRow()],
+      eventsRows: [],
+    });
+    const listed = await layer.tasks.listTaskEvents(TASK_ID);
+    expect(listed).toEqual({ ok: true, events: [] });
+  });
+});
