@@ -976,6 +976,51 @@ describe("stub tasks — boundaries (gv-tester, F-007)", () => {
     });
   });
 
+  it("refuses out-of-range lat/lon bounds (F-010)", async () => {
+    const layer = await signedInLayer();
+    for (const location of [
+      { source: "gps" as const, lat: 90.000001, lon: 0 },
+      { source: "gps" as const, lat: -90.000001, lon: 0 },
+      { source: "gps" as const, lat: 0, lon: 180.000001 },
+      { source: "gps" as const, lat: 0, lon: -180.000001 },
+    ]) {
+      await expect(
+        layer.tasks.createTask({ description: "x", location }),
+      ).resolves.toMatchObject({
+        ok: false,
+        reason: "invalid-input",
+        message: "Enter a valid location",
+      });
+    }
+    // Nothing was persisted by the refused creates.
+    await expect(layer.tasks.listRecentTasks(10)).resolves.toEqual({
+      ok: true,
+      tasks: [],
+    });
+  });
+
+  it("accepts the exact lat/lon bounds and a GPS fix with a note together (F-010)", async () => {
+    const layer = await signedInLayer();
+    const created = await layer.tasks.createTask({
+      description: "x",
+      location: {
+        source: "gps",
+        lat: 90,
+        lon: 180,
+        accuracyM: 0,
+        note: "north pole, far side",
+      },
+    });
+    if (!created.ok) throw new Error("createTask refused exact-bound coords");
+    expect(created.task.location).toEqual({
+      source: "gps",
+      lat: 90,
+      lon: 180,
+      accuracyM: 0,
+      note: "north pole, far side",
+    });
+  });
+
   it("accepts resident fields of exactly 200 characters (boundary)", async () => {
     const layer = await signedInLayer();
     const created = await layer.tasks.createTask({

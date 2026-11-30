@@ -347,3 +347,11 @@ enforces).
   M2) and future flows keep working — the requirement lives at the UI, per
   the F-009 spec deliverable 2. Client-side compression always runs on-device
   at file-select time (§6 Volume row), before any seam call.
+- **2026-11-30** — (F-010) M2's "GPS/free-pin" (§8) is interpreted,
+  smallest-change, as **device GPS auto-capture plus a freeform manual
+  location note** on the capture screen: a "Use my location" control reads
+  one fix into a visible text readout (coordinates as DOM text, never a
+  map), any failure shows guidance without blocking submit, and a freeform
+  "Where is it?" note is always available. Map-tap pin-dropping,
+  zone/villa assignment, and GPS→zone auto-suggest remain M5 (§7.6, §8).
+  Recorded here rather than silently narrowing the §8 milestone deliverable.

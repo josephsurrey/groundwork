@@ -58,6 +58,16 @@ function locationRefusal(
       return "Enter a valid location";
     }
   }
+  // F-010: coordinate bounds, inclusive at the poles/antimeridian. The UI's
+  // GPS fixes and typed notes are the only writers in M2, but the seam holds
+  // the rule so both adapters refuse the same input with the same copy.
+  if (
+    (location.lat !== undefined && (location.lat < -90 || location.lat > 90)) ||
+    (location.lon !== undefined &&
+      (location.lon < -180 || location.lon > 180))
+  ) {
+    return "Enter a valid location";
+  }
   if (
     location.note !== undefined &&
     location.note.trim().length > TASK_LOCATION_NOTE_MAX_LENGTH

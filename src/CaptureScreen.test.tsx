@@ -13,6 +13,7 @@ import type {
   GroundworkCreateTaskResult,
   GroundworkTasks,
 } from "./data/types";
+import type { GeoReader } from "./geo";
 import type { PhotoCodec, PhotoSize } from "./photo";
 
 afterEach(() => {
@@ -632,5 +633,220 @@ describe("CaptureScreen photo edges (gv-tester, F-009)", () => {
     fireEvent.click(submitButton());
     await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(1));
     expect(input.disabled).toBe(true);
+  });
+});
+
+describe("CaptureScreen location (F-010)", () => {
+  /** Reader double whose fix is handed to the screen on demand. */
+  function geoDouble() {
+    const capture: {
+      success?: (position: GeolocationPosition) => void;
+      error?: (error: GeolocationPositionError) => void;
+    } = {};
+    const reader: GeoReader = {
+      getCurrentPosition: vi.fn((success, error) => {
+        capture.success = success;
+        capture.error = error;
+      }),
+    };
+    return {
+      reader,
+      succeed: (lat = 51.5074, lon = -0.1278, accuracy = 12) => {
+        capture.success?.({
+          coords: { latitude: lat, longitude: lon, accuracy },
+          timestamp: Date.now(),
+          toJSON: () => ({}),
+        } as unknown as GeolocationPosition);
+      },
+      fail: (code: number) => {
+        capture.error?.({
+          code,
+          message: `code ${code}`,
+          PERMISSION_DENIED: 1,
+          POSITION_UNAVAILABLE: 2,
+          TIMEOUT: 3,
+        } as unknown as GeolocationPositionError);
+      },
+    };
+  }
+
+  it("shows the GPS readout on success and submits with source gps + coords", async () => {
+    const tasks = mockTasks(okResult());
+    const double = geoDouble();
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        photoCodec={fakeCodec()}
+        geo={double.reader}
+      />,
+    );
+
+    fillDescription("Clear the drains by the greenhouse");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    double.succeed(); // resolves the captured fix
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("capture-geo-readout").textContent,
+      ).toBe("GPS: 51.5074, -0.1278 ±12 m"),
+    );
+
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(1));
+    expect(tasks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        location: {
+          source: "gps",
+          lat: 51.5074,
+          lon: -0.1278,
+          accuracyM: 12,
+        },
+      }),
+    );
+  });
+
+  it("keeps the note with a GPS fix: both reach the seam, source stays gps", async () => {
+    const tasks = mockTasks(okResult());
+    const double = geoDouble();
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        photoCodec={fakeCodec()}
+        geo={double.reader}
+      />,
+    );
+
+    fillDescription("Replace the broken gate latch");
+    await attachPhoto(photoFile());
+    fireEvent.change(screen.getByLabelText(/Where is it\?/), {
+      target: { value: "Villa 12 back gate" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    double.succeed(); // resolves the captured fix
+    await screen.findByTestId("capture-geo-readout");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(1));
+    expect(tasks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        location: {
+          source: "gps",
+          lat: 51.5074,
+          lon: -0.1278,
+          accuracyM: 12,
+          note: "Villa 12 back gate",
+        },
+      }),
+    );
+  });
+
+  it("submits with a manual note alone: source manual, no coords", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Clear the fallen leaves");
+    await attachPhoto(photoFile());
+    fireEvent.change(screen.getByLabelText(/Where is it\?/), {
+      target: { value: "  Behind the bowling green shed  " },
+    });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(1));
+    expect(tasks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        location: { source: "manual", note: "Behind the bowling green shed" },
+      }),
+    );
+  });
+
+  it("submits with source none when GPS fails and nothing is typed — the flow never blocks", async () => {
+    const tasks = mockTasks(okResult());
+    const double = geoDouble();
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        photoCodec={fakeCodec()}
+        geo={double.reader}
+      />,
+    );
+
+    fillDescription("Sweep the gravel path");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    double.fail(1); // permission denied
+    await screen.findByText(
+      "Location unavailable — you can type where this is",
+    );
+
+    // Non-blocking: submit is fully available after the failure.
+    expect(submitButton().disabled).toBe(false);
+    expect(screen.queryByTestId("capture-geo-readout")).toBeNull();
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(1));
+    const input = vi.mocked(tasks.createTask).mock.calls[0]?.[0];
+    expect(input.location).toBeUndefined(); // seam defaults it to source "none"
+    // The failure text and the success confirmation are never shown together.
+    await screen.findByTestId("capture-confirmation");
+    expect(screen.queryByTestId("capture-geo-error")).toBeNull();
+  });
+
+  it("clears the GPS readout with the rest of the form after a successful submit", async () => {
+    const tasks = mockTasks(okResult());
+    const double = geoDouble();
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        photoCodec={fakeCodec()}
+        geo={double.reader}
+      />,
+    );
+
+    fillDescription("Log the collapsed drain");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    double.succeed(); // resolves the captured fix
+    await screen.findByTestId("capture-geo-readout");
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+
+    expect(screen.queryByTestId("capture-geo-readout")).toBeNull();
+    expect(
+      (screen.getByLabelText(/Where is it\?/) as HTMLInputElement).value,
+    ).toBe("");
+    // And the next capture starts with no location at all.
+    fillDescription("Second task");
+    await attachPhoto(photoFile());
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalledTimes(2));
+    const second = vi.mocked(tasks.createTask).mock.calls[1]?.[0];
+    expect(second.location).toBeUndefined();
+  });
+
+  it("discards a fix still in flight when the form resets after submit", async () => {
+    const tasks = mockTasks(okResult());
+    // Holder object so TS doesn't narrow the callback-assigned field to never.
+    const pending: { success?: (position: GeolocationPosition) => void } = {};
+    const reader: GeoReader = {
+      getCurrentPosition: vi.fn((success) => {
+        pending.success = success;
+      }),
+    };
+    render(
+      <CaptureScreen tasks={tasks} photoCodec={fakeCodec()} geo={reader} />,
+    );
+
+    fillDescription("Log the blocked gully");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    fireEvent.click(submitButton()); // submits while the fix is pending
+    await screen.findByTestId("capture-confirmation");
+
+    pending.success?.({
+      coords: { latitude: 51.5, longitude: -0.1, accuracy: 5 },
+      timestamp: Date.now(),
+      toJSON: () => {},
+    } as unknown as GeolocationPosition);
+    await waitFor(() => expect(screen.queryByTestId("capture-geo-readout")).toBeNull());
+    // The stale fix never reaches the seam for THIS capture either.
+    const first = vi.mocked(tasks.createTask).mock.calls[0]?.[0];
+    expect(first.location).toBeUndefined();
   });
 });
