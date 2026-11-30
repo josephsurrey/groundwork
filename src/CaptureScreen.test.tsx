@@ -13,6 +13,7 @@ import type {
   GroundworkCreateTaskResult,
   GroundworkTasks,
 } from "./data/types";
+import type { PhotoCodec, PhotoSize } from "./photo";
 
 afterEach(() => {
   cleanup();
@@ -44,6 +45,39 @@ function mockTasks(result: GroundworkCreateTaskResult): GroundworkTasks {
   };
 }
 
+/**
+ * Deterministic codec double (F-009): decodes to a fixed size and re-encodes
+ * to a fixed-size JPEG payload — no pixels involved anywhere.
+ */
+function fakeCodec(
+  source: PhotoSize = { width: 800, height: 600 },
+  outputBytes = 64,
+): PhotoCodec {
+  return {
+    decodeSize: vi.fn(async () => source),
+    encodeJpeg: vi.fn(async () => new Uint8Array(outputBytes)),
+  };
+}
+
+/** A small fixture file; the codec never reads its bytes. */
+function photoFile(name = "garden-bed.png", mime = "image/png"): File {
+  return new File([new Uint8Array(512)], name, { type: mime });
+}
+
+function submitButton(): HTMLButtonElement {
+  return screen.getByRole("button", {
+    name: "Capture task",
+  }) as HTMLButtonElement;
+}
+
+/** Fires the photo input's change event and waits for compression to settle. */
+async function attachPhoto(...files: File[]) {
+  fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+    target: { files },
+  });
+  await waitFor(() => expect(submitButton().disabled).toBe(false));
+}
+
 function fillDescription(value: string) {
   fireEvent.change(screen.getByLabelText("Description", { exact: true }), {
     target: { value },
@@ -53,21 +87,20 @@ function fillDescription(value: string) {
 describe("CaptureScreen (F-008)", () => {
   it("keeps submit disabled while the description is empty, hint visible", () => {
     const tasks = mockTasks(okResult());
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
-    const submit = screen.getByRole("button", { name: "Capture task" });
-    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect(submitButton().disabled).toBe(true);
     expect(screen.getByTestId("capture-description-hint").textContent).toContain(
       "Required",
     );
 
     fillDescription("   "); // whitespace only is still empty
-    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect(submitButton().disabled).toBe(true);
     expect(tasks.createTask).not.toHaveBeenCalled();
   });
 
   it("reveals and hides the resident fields behind the toggle", () => {
-    render(<CaptureScreen tasks={mockTasks(okResult())} />);
+    render(<CaptureScreen tasks={mockTasks(okResult())} photoCodec={fakeCodec()} />);
 
     expect(screen.queryByLabelText("Unit number (optional)")).toBeNull();
     expect(screen.queryByLabelText("Lumin reference (optional)")).toBeNull();
@@ -84,20 +117,22 @@ describe("CaptureScreen (F-008)", () => {
 
   it("submits without a resident field when the toggle stays closed", async () => {
     const tasks = mockTasks(okResult());
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Trim the hedge along the clubhouse path");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
     expect(tasks.createTask).toHaveBeenCalledWith({
       description: "Trim the hedge along the clubhouse path",
+      photos: [expect.objectContaining({ mime: "image/jpeg" })],
     });
   });
 
   it("calls the seam with the entered resident fields and shows the placeholder confirmation", async () => {
     const tasks = mockTasks(okResult());
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Clear fallen leaves from unit 12 walkway");
     fireEvent.click(screen.getByLabelText("Resident request?"));
@@ -108,15 +143,17 @@ describe("CaptureScreen (F-008)", () => {
       target: { value: "LUM-0042" },
     });
     // Requester name left empty: optional per §7.7, dropped from the input.
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await screen.findByTestId("capture-confirmation");
     expect(tasks.createTask).toHaveBeenCalledWith({
       description: "Clear fallen leaves from unit 12 walkway",
+      photos: [expect.objectContaining({ mime: "image/jpeg" })],
       resident: { unit: "12", luminRef: "LUM-0042" },
     });
     expect(screen.getByTestId("capture-confirmation").textContent).toBe(
-      "Task captured.",
+      "Task captured. 1 photo attached.",
     );
     // The form resets so the next capture starts clean.
     expect(
@@ -131,9 +168,10 @@ describe("CaptureScreen (F-008)", () => {
       reason: "unavailable",
       message: "Could not save the task. Try again.",
     });
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Fix the loose paver by the pond");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await screen.findByTestId("capture-error");
@@ -150,9 +188,10 @@ describe("CaptureScreen (F-008)", () => {
       STUB_FIXTURE_PASSWORD,
     );
     if (!signedIn.ok) throw new Error("fixture staff sign-in failed");
-    render(<CaptureScreen tasks={layer.tasks} />);
+    render(<CaptureScreen tasks={layer.tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Replace the cracked tub trug by the potting bench");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await screen.findByTestId("capture-confirmation");
@@ -163,6 +202,11 @@ describe("CaptureScreen (F-008)", () => {
       "Replace the cracked tub trug by the potting bench",
     );
     expect(recent.tasks[0]?.createdBy).toBe("gardener@groundwork.test");
+    // The seam received the compressed bytes: the stub's data-URL ref carries
+    // the re-encoded mime (image/jpeg), not the picked file's image/png.
+    expect(recent.tasks[0]?.photoRefs[0]?.startsWith("data:image/jpeg;base64,")).toBe(
+      true,
+    );
   });
 
   // ---- gv-tester additions (F-008 verification pass) ----
@@ -174,9 +218,10 @@ describe("CaptureScreen (F-008)", () => {
       }),
       listRecentTasks: vi.fn(),
     };
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Check the irrigation drip line");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await screen.findByTestId("capture-error");
@@ -191,54 +236,60 @@ describe("CaptureScreen (F-008)", () => {
       async () => new Promise<GroundworkCreateTaskResult>(() => {}),
     );
     const tasks: GroundworkTasks = { createTask, listRecentTasks: vi.fn() };
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Sweep the potting bench");
-    const submit = screen.getByRole("button", { name: "Capture task" });
+    await attachPhoto(photoFile());
+    const submit = submitButton();
     fireEvent.click(submit);
-    await waitFor(() =>
-      expect((submit as HTMLButtonElement).disabled).toBe(true),
-    );
+    await waitFor(() => expect(submit.disabled).toBe(true));
     fireEvent.click(submit); // disabled now — a double-tap must not queue a second call
     expect(createTask).toHaveBeenCalledTimes(1);
   });
 
   it("omits the resident object entirely when the toggle is open but every field is empty", async () => {
     const tasks = mockTasks(okResult());
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Top up the bird bath");
     fireEvent.click(screen.getByLabelText("Resident request?"));
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
     expect(tasks.createTask).toHaveBeenCalledWith({
       description: "Top up the bird bath",
+      photos: [expect.objectContaining({ mime: "image/jpeg" })],
     });
   });
 
   it("trims the description before it reaches the seam", async () => {
     const tasks = mockTasks(okResult());
-    render(<CaptureScreen tasks={tasks} />);
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("  Water the new hedging plants  ");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
     expect(tasks.createTask).toHaveBeenCalledWith({
       description: "Water the new hedging plants",
+      photos: [expect.objectContaining({ mime: "image/jpeg" })],
     });
   });
 
-  it("preserves the description after a refusal (nothing gets lost) and a retry succeeds", async () => {
+  it("preserves the description and photo after a refusal (nothing gets lost) and a retry succeeds", async () => {
     const tasks = mockTasks({
       ok: false,
       reason: "unavailable",
       message: "Could not save the task. Try again.",
     });
-    const { rerender } = render(<CaptureScreen tasks={tasks} />);
+    const { rerender } = render(
+      <CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />,
+    );
 
     fillDescription("Fix the loose paver by the pond");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
     await screen.findByTestId("capture-error");
     expect(
@@ -246,7 +297,7 @@ describe("CaptureScreen (F-008)", () => {
         .value,
     ).toBe("Fix the loose paver by the pond");
 
-    rerender(<CaptureScreen tasks={mockTasks(okResult())} />);
+    rerender(<CaptureScreen tasks={mockTasks(okResult())} photoCodec={fakeCodec()} />);
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
     await screen.findByTestId("capture-confirmation");
     expect(screen.queryByTestId("capture-error")).toBeNull();
@@ -254,9 +305,12 @@ describe("CaptureScreen (F-008)", () => {
 
   it("clears a stale success confirmation when a later submit is refused", async () => {
     const tasks = mockTasks(okResult());
-    const { rerender } = render(<CaptureScreen tasks={tasks} />);
+    const { rerender } = render(
+      <CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />,
+    );
 
     fillDescription("First capture goes through");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
     await screen.findByTestId("capture-confirmation");
 
@@ -267,9 +321,13 @@ describe("CaptureScreen (F-008)", () => {
           reason: "unavailable",
           message: "Could not save the task. Try again.",
         })}
+        photoCodec={fakeCodec()}
       />,
     );
+    // A successful capture resets the form (F-009: photo included), so the
+    // second attempt attaches a fresh photo before it can submit.
     fillDescription("Second capture the seam refuses");
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
     await screen.findByTestId("capture-error");
     // A refusal must never sit beside the previous capture's success text:
@@ -284,10 +342,11 @@ describe("CaptureScreen (F-008)", () => {
       STUB_FIXTURE_PASSWORD,
     );
     if (!signedIn.ok) throw new Error("fixture staff sign-in failed");
-    render(<CaptureScreen tasks={layer.tasks} />);
+    render(<CaptureScreen tasks={layer.tasks} photoCodec={fakeCodec()} />);
 
     const longNote = "Mulch the beds along the north wall. ".repeat(60);
     fillDescription(longNote);
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await screen.findByTestId("capture-error");
@@ -308,18 +367,142 @@ describe("CaptureScreen (F-008)", () => {
       STUB_FIXTURE_PASSWORD,
     );
     if (!signedIn.ok) throw new Error("fixture staff sign-in failed");
-    render(<CaptureScreen tasks={layer.tasks} />);
+    render(<CaptureScreen tasks={layer.tasks} photoCodec={fakeCodec()} />);
 
     fillDescription("Resident asked about the shared rose bed");
     fireEvent.click(screen.getByLabelText("Resident request?"));
     fireEvent.change(screen.getByLabelText("Unit number (optional)"), {
       target: { value: "U".repeat(201) },
     });
+    await attachPhoto(photoFile());
     fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
 
     await screen.findByTestId("capture-error");
     expect(screen.getByRole("alert").textContent).toContain(
       "Keep the resident unit within 200 characters",
+    );
+  });
+});
+
+// ---- gv-builder additions (F-009: photo attach + on-device compression) ----
+
+describe("CaptureScreen photos (F-009)", () => {
+  it("keeps submit disabled until a photo is attached, with the visible hint", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Sweep the gravel path by the sunroom");
+    expect(submitButton().disabled).toBe(true);
+    const hint = screen.getByTestId("capture-photo-hint");
+    expect(hint.textContent).toBe("Add a photo to submit.");
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+    expect(tasks.createTask).not.toHaveBeenCalled();
+
+    await attachPhoto(photoFile());
+    expect(submitButton().disabled).toBe(false);
+    expect(hint.textContent).toBe("Attached 1 of 2.");
+  });
+
+  it("lists attached photos by filename, size, and dimensions", async () => {
+    render(<CaptureScreen tasks={mockTasks(okResult())} photoCodec={fakeCodec()} />);
+
+    fillDescription("Prune the wisteria over the pergola");
+    await attachPhoto(photoFile("garden-bed.png"));
+
+    const item = screen.getByTestId("capture-photo-item");
+    expect(item.textContent).toContain("garden-bed.png");
+    // The listed size is the compressed payload (64 B from the fake codec),
+    // not the picked file's original 512 B.
+    expect(item.textContent).toContain("64 B");
+    expect(item.textContent).toContain("800×600");
+  });
+
+  it("refuses a non-image file by the allowlist path before any seam call", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Scan the noticeboard rota");
+    // A refused file never enables submit, so no waitFor-on-enabled here.
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: { files: [photoFile("notes.pdf", "application/pdf")] },
+    });
+    await screen.findByText("Photos must be JPEG, PNG, or WebP");
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Photos must be JPEG, PNG, or WebP",
+    );
+    expect(screen.queryByTestId("capture-photo-list")).toBeNull();
+    expect(submitButton().disabled).toBe(true);
+    expect(tasks.createTask).not.toHaveBeenCalled();
+  });
+
+  it("refuses a third photo with a visible message, keeping the first two", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Photograph the broken fence line");
+    await attachPhoto(photoFile("first.png"), photoFile("second.png"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("capture-photo-item")).toHaveLength(2),
+    );
+
+    fireEvent.change(screen.getByLabelText("Photo", { exact: true }), {
+      target: { files: [photoFile("third.png")] },
+    });
+    await screen.findByText("Attach at most 2 photos");
+    expect(screen.getAllByTestId("capture-photo-item")).toHaveLength(2);
+    expect(screen.queryByText("third.png")).toBeNull();
+    expect(tasks.createTask).not.toHaveBeenCalled();
+  });
+
+  it("shows the photo count in the confirmation for two photos", async () => {
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={fakeCodec()} />);
+
+    fillDescription("Photograph the flooded border");
+    await attachPhoto(photoFile("one.png"), photoFile("two.png"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("capture-photo-item")).toHaveLength(2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await screen.findByTestId("capture-confirmation");
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Photograph the flooded border",
+      photos: [expect.anything(), expect.anything()],
+    });
+    expect(screen.getByTestId("capture-confirmation").textContent).toBe(
+      "Task captured. 2 photos attached.",
+    );
+    // The form resets, photo list included.
+    expect(screen.queryByTestId("capture-photo-list")).toBeNull();
+  });
+
+  it("hands the seam compressed JPEG bytes, never the picked file's bytes", async () => {
+    const codec = fakeCodec({ width: 3200, height: 2400 }, 64);
+    const tasks = mockTasks(okResult());
+    render(<CaptureScreen tasks={tasks} photoCodec={codec} />);
+
+    fillDescription("Log the damaged gate hinge");
+    await attachPhoto(photoFile());
+    fireEvent.click(screen.getByRole("button", { name: "Capture task" }));
+
+    await waitFor(() => expect(tasks.createTask).toHaveBeenCalled());
+    expect(tasks.createTask).toHaveBeenCalledWith({
+      description: "Log the damaged gate hinge",
+      photos: [
+        {
+          bytes: new Uint8Array(64),
+          filename: "garden-bed.png",
+          mime: "image/jpeg",
+        },
+      ],
+    });
+    // The codec downscaled the oversized fixture before the seam call.
+    expect(codec.encodeJpeg).toHaveBeenCalledWith(
+      expect.anything(),
+      "image/png",
+      { width: 1600, height: 1200 },
     );
   });
 });
