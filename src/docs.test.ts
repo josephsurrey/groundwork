@@ -114,6 +114,25 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(state).toMatch(/offline\s+outbox\s+\(M4\)/);
   });
 
+  it("AGENTS.md Current state BEGINS with the dated stamp line (F-016 AC2)", () => {
+    const agents = read("AGENTS.md");
+    const state = agents.slice(agents.indexOf("## Current state"));
+    // AC2 says the section begins with the dated stamp — the previous pin
+    // only proved the stamp appears somewhere in the section. The first
+    // non-blank line after the heading must be the stamp itself.
+    const firstLine = (state
+      .split("\n")
+      .slice(1)
+      .find((line) => line.trim().length > 0) ?? "").trim();
+    expect(firstLine).toMatch(/^State as of 2026-12-01/);
+    // The stamp paragraph (everything before the "Done so far" record) names
+    // the M2-complete + M2-passed record and its F-012 source.
+    const stamp = state.split("Done so far")[0] ?? "";
+    expect(stamp).toMatch(/M2\s+\(Quick\s+capture\)\s+complete/);
+    expect(stamp).toMatch(/M2\s+stage\s+review\s+PASSED/);
+    expect(stamp).toMatch(/F-012\s+pm-verdict\s+`nextStageOk:\s*true`/);
+  });
+
   it("m1 guide step-4 row-count nit is fixed and the live-adapter-path note is present (F-006 AC3)", () => {
     const guide = read("docs/testing/m1.md");
     // The misleading unconditional row count is gone: the old step 4 claimed
