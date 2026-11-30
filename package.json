@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "secret-scan": "node scripts/gate-secret-scan.mjs",
-    "smoke": "node scripts/gate-smoke.mjs"
+    "smoke": "node scripts/gate-smoke.mjs",
+    "gates": "node scripts/gate-all.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
