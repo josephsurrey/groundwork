@@ -293,7 +293,9 @@ export default function CaptureScreen({
           {locating ? "Finding your location…" : "Use my location"}
         </button>
         {geoFix === null ? null : (
-          <p data-testid="capture-geo-readout">{formatGeoFix(geoFix)}</p>
+          <p role="status" data-testid="capture-geo-readout">
+            {formatGeoFix(geoFix)}
+          </p>
         )}
         {geoError === null ? null : (
           <p role="status" data-testid="capture-geo-error">
