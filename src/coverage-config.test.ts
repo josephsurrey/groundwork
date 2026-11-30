@@ -1,0 +1,136 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+// F-015 verification guards: the coverage tooling's cross-checkable claims,
+// pinned as permanent checks (the same pattern as the F-005 doc guards and
+// the F-013 gates contract). The baseline doc and the vite.config.ts
+// coverage block must agree — spec acceptance criterion 2 is explicitly
+// cross-checkable ("doc number == config number") — the coverage script and
+// devDependency must exist, the config must keep its measured-floor shape,
+// vitest must stay version-matched with @vitest/coverage-v8, and the
+// baseline doc must carry the dated note and the honest-interpretation
+// notes the spec requires. If any of these drift, the suite fails instead
+// of the baseline silently rotting.
+//
+// All assertions are on file text (config, docs, lockfile) — no image or
+// PDF file is read by these tests (text-only working agreement). The
+// threshold BEHAVIOUR (coverage exits non-zero below the floor) is verified
+// by hand in the F-015 build and test reports — it deliberately does NOT
+// run `pnpm coverage` here, because coverage stays out of the five-gate
+// set (spec AC4) and a coverage run inside `pnpm test` would re-run the
+// whole suite on every test gate.
+
+const repoRoot = new URL("../", import.meta.url);
+
+const read = (relativePath: string): string =>
+  readFileSync(new URL(relativePath, repoRoot), "utf8");
+
+/** The threshold value from vite.config.ts (e.g. "95" for 95% lines). */
+function configThresholdLines(): number {
+  const config = read("vite.config.ts");
+  const match = config.match(/thresholds:\s*\{[\s\S]*?lines:\s*(\d+)/);
+  if (!match) throw new Error("vite.config.ts no longer declares thresholds.lines");
+  return Number(match[1]);
+}
+
+/** The threshold value the baseline doc records as the chosen floor. */
+function docThresholdLines(): number {
+  const doc = read("docs/coverage-baseline.md");
+  const match = doc.match(/set to \*\*(\d+)\*\*/);
+  if (!match) throw new Error("coverage-baseline.md no longer records the chosen threshold");
+  return Number(match[1]);
+}
+
+/** The measured overall lines % the baseline doc records (e.g. "95.79"). */
+function docMeasuredLines(): number {
+  const doc = read("docs/coverage-baseline.md");
+  const match = doc.match(/\*\*Overall: (\d+(?:\.\d+)?)% lines\*\*/);
+  if (!match) throw new Error("coverage-baseline.md no longer records the measured overall lines");
+  return Number(match[1]);
+}
+
+describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
+  it("package.json has the coverage script and the @vitest/coverage-v8 devDependency", () => {
+    const raw = read("package.json");
+    const pkg = JSON.parse(raw) as {
+      scripts: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    expect(pkg.scripts.coverage).toBe("vitest run --coverage");
+    expect(pkg.devDependencies["@vitest/coverage-v8"]).toBeDefined();
+  });
+
+  it("the lockfile resolves vitest and @vitest/coverage-v8 to the SAME version (matched, no mixed-versions warning)", () => {
+    const lock = read("pnpm-lock.yaml");
+    const vitest = lock.match(/^  vitest@(\d+\.\d+\.\d+):/m);
+    const coverageV8 = lock.match(/^  '@vitest\/coverage-v8@(\d+\.\d+\.\d+)':/m);
+    expect(vitest, "lockfile vitest package entry").not.toBeNull();
+    expect(coverageV8, "lockfile @vitest/coverage-v8 package entry").not.toBeNull();
+    expect(coverageV8![1]).toBe(vitest![1]);
+  });
+});
+
+describe("coverage config shape (F-015 deliverable 2)", () => {
+  it("vite.config.ts uses the v8 provider with text + html reporters", () => {
+    const config = read("vite.config.ts");
+    expect(config).toMatch(/provider:\s*"v8"/);
+    expect(config).toMatch(/reporter:\s*\[\s*"text",\s*"html"\s*\]/);
+  });
+
+  it("include is scoped to src/** and excludes test files and declaration-only files", () => {
+    const config = read("vite.config.ts");
+    expect(config).toMatch(/include:\s*\[\s*"src\/\*\*"\s*\]/);
+    expect(config).toMatch(/"src\/\*\*\/\*\.test\.\*"/);
+    expect(config).toMatch(/"src\/vite-env\.d\.ts"/);
+    expect(config).toMatch(/"src\/node-builtins\.d\.ts"/);
+  });
+
+  it("reports to a gitignored directory so the v8 HTML reporter's PNG assets never enter the repo tree", () => {
+    const config = read("vite.config.ts");
+    // The v8 HTML reporter always emits favicon.png / sort-arrow-sprite.png
+    // next to the report; reportsDirectory must live under node_modules/
+    // (gitignored, and skipped by the F-005 text-only repo guard's walk) so
+    // the generated assets never land in the scanned repo tree or in git.
+    expect(config).toMatch(/reportsDirectory:\s*"node_modules\/\.coverage"/);
+  });
+});
+
+describe("coverage baseline doc and threshold (F-015 deliverables 3–5, AC2)", () => {
+  it("the baseline doc exists, dated, with the measured run recorded", () => {
+    const doc = read("docs/coverage-baseline.md");
+    expect(doc).toContain("# Coverage baseline (F-015, 2026-11-30)");
+    expect(doc).toMatch(/\*\*Overall: \d+(?:\.\d+)?% lines\*\*/);
+    expect(doc).toMatch(/### Per-file table/);
+    // The per-file table names the weakest file (evidence for the later,
+    // evidence-driven deletion-pass decision; spec out-of-scope item).
+    expect(doc).toMatch(/src\/photo\.ts/);
+  });
+
+  it("doc number == config number: the doc's recorded floor equals thresholds.lines (AC2)", () => {
+    expect(docThresholdLines()).toBe(configThresholdLines());
+  });
+
+  it("the floor never exceeds the measured number (measured, never aspirational)", () => {
+    expect(docThresholdLines()).toBeLessThanOrEqual(docMeasuredLines());
+  });
+
+  it("the doc states coverage stays OUT of the five gates and E2E (AC4)", () => {
+    const doc = read("docs/coverage-baseline.md");
+    expect(doc).toMatch(/NOT part of the five dev-team gates/);
+    expect(doc).toMatch(/not part of E2E/);
+  });
+
+  it("the doc carries the skipped live-path interpretation note (F-006 amendment (c)) so the number is read honestly (deliverable 5)", () => {
+    const doc = read("docs/coverage-baseline.md");
+    expect(doc).toMatch(/Skipped live-path tests/);
+    expect(doc).toMatch(/F-006/);
+    // supabase/functions/ is out of scope for coverage targets (spec
+    // out-of-scope list) and the doc says so.
+    expect(doc).toMatch(/supabase\/functions\/.*out of scope|out of scope[\s\S]*supabase\/functions\//);
+  });
+
+  it("the doc records the HTML report path", () => {
+    const doc = read("docs/coverage-baseline.md");
+    expect(doc).toMatch(/node_modules\/\.coverage\//);
+  });
+});
