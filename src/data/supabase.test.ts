@@ -404,6 +404,11 @@ describe("supabase auth adapter (F-002, mocked client)", () => {
 const LIVE_URL = import.meta.env.VITE_SUPABASE_URL;
 const LIVE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
+// Skipped without runtime Supabase credentials (VITE_SUPABASE_URL +
+// VITE_SUPABASE_ANON_KEY absent): the live path needs real project access,
+// which is human-gated per F-006 amendment (c) — agents never supply
+// credentials, so gates and CI always run with this block skipped.
+// Gate: runs only when both env values are set.
 describe.skipIf(!LIVE_URL || !LIVE_KEY)("live Supabase path", () => {
   it("resolves getSession against the configured project", async () => {
     const layer = createSupabaseData({

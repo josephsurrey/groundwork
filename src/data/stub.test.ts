@@ -287,6 +287,9 @@ describe("stub auth (F-002)", () => {
     expect(second).toEqual(first);
   });
 
+  // Skipped when jsdom does not expose localStorage (HAS_LOCAL_STORAGE is
+  // false): the test asserts the real browser storage layer, which cannot run
+  // without it. Gate: runs only when localStorage exists.
   it.skipIf(!HAS_LOCAL_STORAGE)(
     "uses the real localStorage when no storage is injected",
     async () => {
@@ -549,6 +552,9 @@ describe("stub accounts (F-003)", () => {
     })).resolves.toMatchObject({ ok: false, reason: "unavailable" });
   });
 
+  // Skipped when jsdom does not expose localStorage (HAS_LOCAL_STORAGE is
+  // false): the test asserts persistence into real browser storage, which
+  // cannot run without it. Gate: runs only when localStorage exists.
   it.skipIf(!HAS_LOCAL_STORAGE)(
     "persists created accounts in real localStorage under the namespaced key",
     async () => {
