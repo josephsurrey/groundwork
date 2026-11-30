@@ -6,14 +6,21 @@ agreement every agent reads first.
 
 ## Current state
 
-M1 (Accounts & setup) is complete — **M1 stage review PASSED** (2026-11-30;
-`nextStageOk: true` in `devteam/workspace/features/pm-verdict.json`, on the
-strength of the F-005 verification pass). The M1 manual testing guide lives
-at `docs/testing/m1.md`; follow it for the milestone manual test pass. The
-five dev-team gates (`lint`, `typecheck`, `test`, `secret-scan`, `smoke`)
-pass. Next milestone: **M2 (Quick capture)**, queued as F-007..F-012.
-Still absent: task capture (M2, next), offline support (M4), deploy
-enablement (hosting credentials are a human step).
+State as of 2026-12-01 — **M2 (Quick capture) complete; M2 stage review
+PASSED** (F-012 verification pass; F-012 pm-verdict `nextStageOk: true`).
+Done so far: M1 (Accounts & setup; stage review passed 2026-11-30); M2
+(Quick capture, F-007..F-012 — phone capture flow: task + photo +
+GPS/free-pin + text, resident-request fields optional at capture, capture
+confirmation + recent-captures list; manual guide `docs/testing/m2.md`);
+infra F-013..F-015 (aggregate `pnpm gates` script; skip inventory/annotation
++ direct tests for previously untested modules; Vitest coverage tooling with
+a measured 95%-lines baseline threshold). The M1 manual testing guide lives
+at `docs/testing/m1.md`; follow the guides for the milestone manual test
+passes. The five dev-team gates (`lint`, `typecheck`, `test`, `secret-scan`,
+`smoke`) pass. Next milestone: **M3 (Task board)**, queued as F-017 and
+F-021..F-024, with interleaved infra F-018..F-020. Still absent: offline
+outbox (M4), map & zones (M5), scheduling (M6), notifications push/email
+(M7), reporting (M8); deploy enablement remains a human-credentialed step.
 
 ## Working agreement
 

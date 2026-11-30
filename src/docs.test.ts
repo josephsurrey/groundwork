@@ -4,7 +4,9 @@
 // amendment entry, guide step, or text-only guarantee is removed, the suite
 // fails instead of the evidence pack silently rotting. F-006 (M1 stage
 // checkpoint) updated the AGENTS.md-state and amendment-record pins when the
-// documents deliberately moved on (stage review passed, F-006 entry added).
+// documents deliberately moved on (stage review passed, F-006 entry added);
+// F-016 (M2 stage checkpoint) did the same for M2 — new dated-stamp state,
+// the 2026-12-01 amendment entries, and the m1/m2 guide fixes it discharged.
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -18,7 +20,7 @@ const read = (relativePath: string): string =>
   readFileSync(new URL(relativePath, repoRoot), "utf8");
 
 describe("M1 evidence-pack doc guards (F-005)", () => {
-  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework; F-006 stage checkpoint)", () => {
+  it("design doc Amendment record carries the dated 2026-11-30 entries (F-001 data-layer decision; F-003 rework; F-006 stage checkpoint) and the 2026-12-01 entries (F-016 M2 stage checkpoint)", () => {
     const doc = read("docs/superpowers/specs/2026-11-29-groundwork-design.md");
     const sectionStart = doc.indexOf("## Amendment record");
     expect(sectionStart).toBeGreaterThan(-1);
@@ -36,6 +38,29 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(amendments).toMatch(/F-006,\s+M1\s+stage\s+checkpoint/);
     expect(amendments).toMatch(/PROP-5-supabase-live-path-coverage/);
     expect(amendments).toMatch(/PROP-2-selective-gates-in-dev-loop/);
+    // The 2026-12-01 entries (F-016): the five M2 PM dispositions (a)–(e),
+    // sourced from F-012's pm-verdict.json, plus the PROP-5 convention.
+    const decEntries = amendments.match(/^- \*\*2026-12-01\*\*/gm) ?? [];
+    expect(decEntries.length).toBeGreaterThanOrEqual(2);
+    expect(amendments).toMatch(/F-016,\s+M2\s+stage\s+checkpoint/);
+    expect(amendments).toMatch(/F-012\/pm-verdict\.json/);
+    // (a) draft preservation kept as-is, deferred as a product decision.
+    expect(amendments).toMatch(/Draft\s+preservation/);
+    expect(amendments).toMatch(/deferred\s+as\s+a\s+future\s+product\s+decision/);
+    // (b) the geo-readout a11y fix re-targeted to F-017.
+    expect(amendments).toMatch(/role="status"/);
+    expect(amendments).toMatch(/M3\s+entry\s+feature\s+F-017/);
+    // (c) the m1/m2 doc fixes discharged here, by amendment letter.
+    expect(amendments).toMatch(/F-011\s+amendment\s+A/);
+    expect(amendments).toMatch(/F-011\s+amendment\s+B/);
+    // (d) slow-GPS E2E coverage gap accepted; (e) Joseph's async field pass.
+    expect(amendments).toMatch(/coverage\s+gap/);
+    expect(amendments).toMatch(/human-must-check/);
+    // The PROP-5 convention entry: dated stamp + update-before-verdict rule.
+    expect(amendments).toMatch(/accepted\s+from\s+proposal\s+PROP-5/);
+    expect(amendments).toMatch(
+      /updated\s+before\s+the\s+milestone\s+stage-review\s+verdict/,
+    );
   });
 
   it("m1 manual guide covers steps 1–10, each with an expected result (F-004 AC4)", () => {
@@ -63,18 +88,49 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).toContain("## Phone check");
   });
 
-  it("AGENTS.md current state records the M1 stage-review pass and the M2 queue (F-004 AC5, updated by F-006)", () => {
+  it("AGENTS.md current state carries the dated stamp, the M2-complete record, and the M3 queue (F-004 AC5, updated by F-006 and F-016)", () => {
     const agents = read("AGENTS.md");
-    // Dated M1-stage-review-passed record (2026-11-30, pm-verdict.json).
-    // Whitespace-tolerant: the doc hard-wraps prose mid-phrase.
-    expect(agents).toMatch(/M1\s+stage\s+review\s+PASSED/);
-    expect(agents).toMatch(/2026-11-30/);
-    expect(agents).toMatch(/pm-verdict\.json/);
-    // M2 (Quick capture) is named the next milestone and queued F-007..F-012.
-    expect(agents).toMatch(/M2\s+\(Quick\s+capture\)/);
-    expect(agents).toContain("F-007..F-012");
-    // The testing guide pointer stays (F-004 AC5).
-    expect(agents).toContain("docs/testing/m1.md");
+    const state = agents.slice(agents.indexOf("## Current state"));
+    // PROP-5 convention (F-016): the section opens with a dated stamp that
+    // records the M2 stage-review pass. Whitespace-tolerant: the doc
+    // hard-wraps prose mid-phrase.
+    expect(state).toMatch(/State\s+as\s+of\s+2026-12-01/);
+    expect(state).toMatch(/M2\s+\(Quick\s+capture\)\s+complete/);
+    expect(state).toMatch(/M2\s+stage\s+review\s+PASSED/);
+    expect(state).toMatch(/F-012\s+pm-verdict\s+`nextStageOk:\s*true`/);
+    // The M1 dated record survives (F-004 AC5), as do the guide pointers.
+    expect(state).toMatch(/2026-11-30/);
+    expect(state).toContain("docs/testing/m1.md");
+    expect(state).toContain("docs/testing/m2.md");
+    // The M2 feature range stays recorded as done; infra F-013..F-015 noted.
+    expect(state).toContain("F-007..F-012");
+    expect(state).toContain("F-013..F-015");
+    // M3 (Task board) is named the next milestone: queued F-017 and
+    // F-021..F-024, with interleaved infra F-018..F-020 (workspace queue).
+    expect(state).toMatch(/M3\s+\(Task\s+board\)/);
+    expect(state).toContain("F-021..F-024");
+    expect(state).toContain("F-018..F-020");
+    // Absent-milestone list keeps its forward honesty (no silent promises).
+    expect(state).toMatch(/offline\s+outbox\s+\(M4\)/);
+  });
+
+  it("AGENTS.md Current state BEGINS with the dated stamp line (F-016 AC2)", () => {
+    const agents = read("AGENTS.md");
+    const state = agents.slice(agents.indexOf("## Current state"));
+    // AC2 says the section begins with the dated stamp — the previous pin
+    // only proved the stamp appears somewhere in the section. The first
+    // non-blank line after the heading must be the stamp itself.
+    const firstLine = (state
+      .split("\n")
+      .slice(1)
+      .find((line) => line.trim().length > 0) ?? "").trim();
+    expect(firstLine).toMatch(/^State as of 2026-12-01/);
+    // The stamp paragraph (everything before the "Done so far" record) names
+    // the M2-complete + M2-passed record and its F-012 source.
+    const stamp = state.split("Done so far")[0] ?? "";
+    expect(stamp).toMatch(/M2\s+\(Quick\s+capture\)\s+complete/);
+    expect(stamp).toMatch(/M2\s+stage\s+review\s+PASSED/);
+    expect(stamp).toMatch(/F-012\s+pm-verdict\s+`nextStageOk:\s*true`/);
   });
 
   it("m1 guide step-4 row-count nit is fixed and the live-adapter-path note is present (F-006 AC3)", () => {
@@ -102,6 +158,42 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).toMatch(/live\s+adapter\s+path/i);
     expect(guide).toMatch(/never\s+by\s+the\s+automated\s+checks/);
     expect(guide).toMatch(/never\s+written\s+into\s+the\s+project/);
+  });
+
+  it("m1 guide step 3 reflects the shipped home; the stale pre-M2 notice is gone (F-011 amendment A, discharged by F-016)", () => {
+    const guide = read("docs/testing/m1.md");
+    // Capture shipped in F-007..F-012, so the pre-M2 "no tasks to show yet
+    // (task capture arrives in the next milestone)" notice must not return.
+    expect(guide).not.toMatch(/no\s+tasks\s+to\s+show\s+yet/i);
+    expect(guide).not.toMatch(
+      /task\s+capture\s+arrives\s+in\s+the\s+next\s+milestone/i,
+    );
+    // Step 3 (split index 3: index 0 is the preamble) now pins the shipped
+    // home: Recent captures heading + the list's exact empty-state message,
+    // and the staff-wide Capture link alongside Home.
+    const step3 = guide.split(/\*\*Step \d+ [—–-]/g)[3];
+    expect(step3).toContain("Recent captures");
+    // Whitespace-tolerant: the guide hard-wraps the message mid-phrase.
+    expect(step3).toMatch(
+      /No\s+tasks\s+captured\s+yet\.\s+Use\s+the\s+Capture\s+tab\s+to\s+add\s+the\s+first\s+one\./,
+    );
+    expect(step3).toMatch(/Home\*\*\s+and\s+\*\*Capture/);
+    // Step 7 inherits step 3's shape; its nav tail no longer claims
+    // Home-only (amended with F-016's design-doc amendment (c)).
+    const step7 = guide.split(/\*\*Step \d+ [—–-]/g)[7];
+    expect(step7).toMatch(/only\s+Home\s+and\s+Capture/);
+  });
+
+  it("m1 and m2 guides carry the review checklist with the PROP-5 line (F-016)", () => {
+    for (const guidePath of ["docs/testing/m1.md", "docs/testing/m2.md"]) {
+      const guide = read(guidePath);
+      expect(guide).toContain("## Review checklist");
+      expect(guide).toMatch(/AGENTS\.md/);
+      expect(guide).toMatch(
+        /before\s+writing\s+the\s+stage-review\s+verdict/i,
+      );
+      expect(guide).toMatch(/PROP-5/);
+    }
   });
 });
 
@@ -156,6 +248,11 @@ describe("M2 manual testing guide doc guard (F-011)", () => {
     expect(guide).toMatch(/plain\s+HTTP/i);
     expect(guide).toMatch(/HTTPS/);
     expect(guide).toMatch(/M4/);
+    // F-011 amendment B (discharged by F-016): stub tasks live only for the
+    // current browser session and do not survive a reload, so the human's
+    // field pass never misreads the honest empty state as data loss.
+    expect(guide).toMatch(/current\s+browser\s+session/i);
+    expect(guide).toMatch(/do\s+not\s+survive\s+a\s+page\s+reload/i);
   });
 });
 

@@ -355,3 +355,29 @@ enforces).
   "Where is it?" note is always available. Map-tap pin-dropping,
   zone/villa assignment, and GPS→zone auto-suggest remain M5 (§7.6, §8).
   Recorded here rather than silently narrowing the §8 milestone deliverable.
+- **2026-12-01** — (F-016, M2 stage checkpoint) The five M2 PM dispositions
+  (source of record: `devteam/workspace/features/F-012/pm-verdict.json`,
+  2026-12-01) are recorded here so nothing moves silently: (a) Draft
+  preservation on a mid-capture route change: the recorded M2 behavior is
+  kept (an unsent description/photo resets when the route changes); full
+  draft preservation is deferred as a future product decision, guarded by
+  the F-012 unit test — §2's "nothing gets lost" concerns the capture→task
+  record, and the refused submit provably preserves text and photo. (b) The
+  capture geo success readout a11y fix (`role="status"` on the
+  `capture-geo-readout`, to match the error readout) is re-targeted to the
+  M3 entry feature F-017, bundled with its 360px overflow check. (c) The
+  m1.md step-3 refresh (F-011 amendment A), the m2.md stub-reload sentence
+  (F-011 amendment B), and the `src/docs.test.ts` guard updates are
+  discharged by F-016 — plus one further m1.md fix flagged here as an
+  amendment: step 7's "only Home" nav tail is updated to "Home and
+  Capture" because capture is staff-wide since F-008 (§7.5), which would
+  otherwise contradict the refreshed step 3. (d) The slow-GPS real-timeout
+  E2E is accepted as a noted M2 coverage gap (the path is unit-mocked
+  only). (e) Real-phone camera/GPS over HTTPS and 360px field ergonomics
+  remain Joseph's async field pass per `docs/testing/m2.md`'s
+  human-must-check (§7.13) — routine, not a blocker.
+- **2026-12-01** — (F-016, accepted from proposal PROP-5, folded into this
+  feature) Working-agreement convention: AGENTS.md "Current state" carries
+  a dated stamp and is updated before the milestone stage-review verdict
+  is written — closing the stale-state divergence found at this checkpoint
+  (the section still named M2 as next after F-013..F-015 had merged).
