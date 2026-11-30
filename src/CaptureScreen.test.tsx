@@ -1053,4 +1053,57 @@ describe("CaptureScreen location (F-010)", () => {
       }),
     );
   });
+
+  // F-017 (discharging F-012 disposition (2)): the success readout lacked
+  // role="status", so screen-reader users got a silent success while the
+  // error readout announced. Both readouts must be live regions (a11y/DOM
+  // asserts only — no screenshots, no pixels).
+  describe("geo readout semantics (F-017)", () => {
+    it("exposes the GPS success readout as a live region (role=status)", async () => {
+      const tasks = mockTasks(okResult());
+      const double = geoDouble();
+      render(
+        <CaptureScreen
+          tasks={tasks}
+          photoCodec={fakeCodec()}
+          geo={double.reader}
+        />,
+      );
+
+      fillDescription("Log the cracked manhole cover");
+      await attachPhoto(photoFile());
+      fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+      double.succeed(); // resolves the captured fix
+      await screen.findByTestId("capture-geo-readout");
+
+      // role="status" is an implicitly polite live region — the error
+      // readout's exact pattern, mirrored onto the success readout.
+      const readout = screen.getByTestId("capture-geo-readout");
+      expect(readout.getAttribute("role")).toBe("status");
+      // And it resolves through the accessibility tree as the status role.
+      expect(screen.getByRole("status")).toBe(readout);
+    });
+
+    it("keeps the GPS error readout as a live region (regression guard)", async () => {
+      const tasks = mockTasks(okResult());
+      const double = geoDouble();
+      render(
+        <CaptureScreen
+          tasks={tasks}
+          photoCodec={fakeCodec()}
+          geo={double.reader}
+        />,
+      );
+
+      fillDescription("Log the collapsed drain");
+      await attachPhoto(photoFile());
+      fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+      double.fail(1); // permission denied
+      await screen.findByTestId("capture-geo-error");
+
+      const readout = screen.getByTestId("capture-geo-error");
+      expect(readout.getAttribute("role")).toBe("status");
+      expect(screen.getByRole("status")).toBe(readout);
+    });
+  });
 });
