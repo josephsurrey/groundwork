@@ -165,6 +165,39 @@ it("gates #/capture behind sign-in like every other route (F-008)", async () => 
   expect(screen.queryByTestId("signed-in-home")).toBeNull();
 });
 
+it("shows the Board nav link to every signed-in role (F-022)", async () => {
+  await signInAs("gardener@groundwork.test");
+  expect(screen.getByTestId("nav-board")).toBeDefined();
+
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  expect(screen.getByTestId("nav-board")).toBeDefined();
+
+  resetBetween();
+  await signInAs("pm@groundwork.test");
+  expect(screen.getByTestId("nav-board")).toBeDefined();
+});
+
+it("routes #/board to the board screen for any signed-in staff member (F-022)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByTestId("nav-board"));
+  await screen.findByRole("heading", { level: 1, name: "Task board" });
+  expect(screen.getByTestId("board-screen")).toBeDefined();
+  // Staff-wide: a direct deep link works the same as the nav link.
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  window.location.hash = "#/board";
+  await screen.findByRole("heading", { level: 1, name: "Task board" });
+});
+
+it("gates #/board behind sign-in like every other route (F-022)", async () => {
+  window.location.hash = "#/board";
+  render(<App />);
+  await screen.findByTestId("login-screen");
+  expect(screen.queryByTestId("board-screen")).toBeNull();
+  expect(screen.queryByTestId("signed-in-home")).toBeNull();
+});
+
 it("normalizes an unknown hash to #/ in the address bar (F-008 redirect)", async () => {
   await signInAs("gardener@groundwork.test");
   window.location.hash = "#/nope";

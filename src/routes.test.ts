@@ -8,6 +8,7 @@ describe("route table (F-008)", () => {
     expect(resolveRoute("")).toBe("home"); // first load, no fragment
     expect(resolveRoute("#/capture")).toBe("capture");
     expect(resolveRoute("#/accounts")).toBe("accounts");
+    expect(resolveRoute("#/board")).toBe("board");
   });
 
   it("refuses prefix and near-miss matches (exact matching; F-004 PM verdict)", () => {
@@ -27,6 +28,14 @@ describe("route table (F-008)", () => {
     }
   });
 
+  it("refuses board near-misses (F-022; exact matching)", () => {
+    expect(resolveRoute("#/boards")).toBe("home");
+    expect(resolveRoute("#/board/")).toBe("home");
+    expect(resolveRoute("#/board?x=1")).toBe("home");
+    expect(isUnknownHash("#/boards")).toBe(true);
+    expect(isUnknownHash("#/board")).toBe(false);
+  });
+
   it("flags only non-empty unknown hashes as unknown (no redirect for #/)", () => {
     expect(isUnknownHash("")).toBe(false);
     expect(isUnknownHash("#/")).toBe(false);
@@ -39,6 +48,7 @@ describe("route table (F-008)", () => {
       ["home", "home"],
       ["capture", "capture"],
       ["accounts", "accounts"],
+      ["board", "board"],
     ];
     for (const [routeName, expectedRoute] of declared) {
       expect(resolveRoute(ROUTE_HASHES[routeName])).toBe(expectedRoute);

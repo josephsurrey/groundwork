@@ -3,6 +3,7 @@ import { data } from "./data";
 import LoginScreen from "./LoginScreen";
 import AccountsScreen from "./AccountsScreen";
 import CaptureScreen from "./CaptureScreen";
+import BoardScreen from "./BoardScreen";
 import RecentTasks from "./RecentTasks";
 import { ROLE_LABELS } from "./roles";
 import { isUnknownHash, resolveRoute, ROUTE_HASHES } from "./routes";
@@ -100,6 +101,12 @@ export default function App() {
         <>
           <nav aria-label="Primary">
             <a href={ROUTE_HASHES.home}>Home</a>
+            {/* F-022: the board is the §7.10(a) check-in surface — my tasks
+                plus team queues — so every signed-in role gets the link,
+                staff-wide like capture. */}
+            <a href={ROUTE_HASHES.board} data-testid="nav-board">
+              Board
+            </a>
             {/* F-008: capture is staff-wide (§7.5) — every signed-in role
                 gets the link; only the route gate below is role-aware. */}
             <a href={ROUTE_HASHES.capture} data-testid="nav-capture">
@@ -115,6 +122,8 @@ export default function App() {
           </nav>
           {route === "capture" ? (
             <CaptureScreen />
+          ) : route === "board" ? (
+            <BoardScreen session={session} />
           ) : route === "accounts" ? (
             <AccountsScreen session={session} />
           ) : (
