@@ -222,3 +222,25 @@ it("lists captured tasks on the home, newest first, with their fields (F-011)", 
   // Staff-wide: any signed-in member sees the list, still no Accounts link.
   expect(screen.queryByTestId("nav-accounts")).toBeNull();
 });
+
+it("route change mid-capture resets the unsent form (F-012 probe: recorded behavior)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByTestId("nav-capture"));
+  await screen.findByTestId("capture-screen");
+  fireEvent.change(screen.getByLabelText("Description", { exact: true }), {
+    target: { value: "Half-typed note before tapping Home" },
+  });
+  // Leave mid-form the way a field user would: tap Home, come back.
+  fireEvent.click(screen.getByRole("link", { name: "Home" }));
+  await screen.findByTestId("signed-in-home");
+  fireEvent.click(screen.getByTestId("nav-capture"));
+  await screen.findByTestId("capture-screen");
+  // Recorded M2 behavior (F-012 probe): App conditionally renders
+  // CaptureScreen per route, so it unmounts on route change and the unsent
+  // description resets rather than being preserved. Pinned here so a future
+  // draft-preservation decision (PM disposition) is a deliberate change.
+  expect(
+    (screen.getByLabelText("Description", { exact: true }) as HTMLInputElement)
+      .value,
+  ).toBe("");
+});
