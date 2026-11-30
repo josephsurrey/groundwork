@@ -1,6 +1,17 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { formatLocationSummary, formatTaskDate, formatTaskShortDate } from "./task-summary";
+import {
+  formatCoordinates,
+  formatLocationSummary,
+  formatTaskDate,
+  formatTaskShortDate,
+  taskEventSummaries,
+} from "./task-summary";
+import type {
+  GroundworkTaskEvent,
+  GroundworkTaskEventPayload,
+  GroundworkTaskEventType,
+} from "./data/types";
 
 describe("formatLocationSummary (F-011)", () => {
   it("shows the note when there is one, trimmed", () => {
@@ -87,5 +98,97 @@ describe("formatTaskShortDate (F-022)", () => {
 
   it("returns the raw string when the timestamp is unparseable", () => {
     expect(formatTaskShortDate("not-a-date")).toBe("not-a-date");
+  });
+});
+
+describe("formatCoordinates (F-023)", () => {
+  it("formats a fix as text, following the F-010 readout pattern", () => {
+    expect(
+      formatCoordinates({
+        source: "gps",
+        lat: 51.5074,
+        lon: -0.1278,
+        accuracyM: 12.4,
+      }),
+    ).toBe("51.5074, -0.1278 ±12 m");
+  });
+
+  it("drops the accuracy segment when unknown, and is null without a fix", () => {
+    expect(formatCoordinates({ source: "gps", lat: 51.5, lon: -0.1 })).toBe(
+      "51.5000, -0.1000",
+    );
+    expect(formatCoordinates({ source: "manual", note: "By the gate" })).toBe(
+      null,
+    );
+    expect(formatCoordinates({ source: "none" })).toBe(null);
+  });
+});
+
+describe("taskEventSummaries (F-023)", () => {
+  const resolveName = (id: string) => (id === "a@x" ? "Ann" : id);
+  const event = (
+    id: string,
+    type: GroundworkTaskEventType,
+    payload: GroundworkTaskEventPayload,
+  ): GroundworkTaskEvent => ({
+    id,
+    taskId: "task-0001",
+    type,
+    actorId: "a@x",
+    at: "2026-11-30T14:05:00.000Z",
+    payload,
+  });
+
+  it("summarizes each documented payload key", () => {
+    const summaries = taskEventSummaries(
+      [
+        event("e1", "created", { description: "Rake the path" }),
+        event("e2", "claimed", { ownerId: "a@x" }),
+        event("e3", "assigned", { ownerId: "b@x" }),
+        event("e4", "released", { previousOwnerId: "b@x" }),
+        event("e5", "completed", {
+          note: "Done",
+          photoRefs: ["ref-1", "ref-2"],
+        }),
+      ],
+      resolveName,
+    );
+    expect(summaries).toEqual([
+      "Rake the path",
+      "Owner: Ann",
+      "Assigned to b@x",
+      "Previous owner: b@x",
+      "Note: Done — 2 completion photos",
+    ]);
+  });
+
+  it("walks tag events chronologically so each shows old → new", () => {
+    const summaries = taskEventSummaries(
+      [
+        event("e1", "created", {}),
+        event("e2", "tagged", { team: "gardening", specialtyTags: [] }),
+        event("e3", "tagged", { team: "lawn", specialtyTags: ["irrigation"] }),
+        event("e4", "tagged", { team: null, specialtyTags: [] }),
+      ],
+      resolveName,
+    );
+    expect(summaries).toEqual([
+      null,
+      "Team: untagged → gardening",
+      "Team: gardening → lawn; Specialty: none → irrigation",
+      "Team: lawn → untagged; Specialty: irrigation → none",
+    ]);
+  });
+
+  it("summarizes as null when a payload adds nothing visible", () => {
+    const summaries = taskEventSummaries(
+      [
+        event("e1", "created", {}),
+        event("e2", "claimed", {}),
+        event("e3", "completed", {}),
+      ],
+      resolveName,
+    );
+    expect(summaries).toEqual([null, null, null]);
   });
 });

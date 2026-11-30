@@ -7,16 +7,46 @@
  * an unknown deep link lands — and stays — on the home view.
  */
 
-/** The app's routes (M2: home, capture, accounts; M3 adds the board). */
-export type GroundworkRoute = "home" | "capture" | "accounts" | "board";
+/** The app's routes (M2: home, capture, accounts; M3 adds the board and the
+ * task detail view). "task" is parameterized (see TASK_HASH_PREFIX below), so
+ * it has no entry in ROUTE_HASHES. */
+export type GroundworkRoute = "home" | "capture" | "accounts" | "board" | "task";
 
-/** The canonical hash for each route. Matching is against these exact strings. */
-export const ROUTE_HASHES: Readonly<Record<GroundworkRoute, string>> = {
+/** The canonical hash for each static route. Matching is against these exact
+ * strings; the parameterized task route is matched by prefix instead. */
+export const ROUTE_HASHES: Readonly<
+  Record<Exclude<GroundworkRoute, "task">, string>
+> = {
   home: "#/",
   capture: "#/capture",
   accounts: "#/accounts",
   board: "#/board",
 };
+
+/**
+ * Task detail (F-023): the one parameterized route, `#/task/<id>`. The id is
+ * the seam's task id (e.g. `task-0001`); the board rows deep-link into it.
+ */
+export const TASK_HASH_PREFIX = "#/task/";
+
+/** Builds the canonical detail hash for a task id (the single source of the
+ * `#/task/:id` shape; routes.test.ts round-trips it). */
+export function taskDetailHash(id: string): string {
+  return `${TASK_HASH_PREFIX}${id}`;
+}
+
+/**
+ * Extracts the task id from a detail hash, or null when the hash is not a
+ * detail deep link. F-008's exact-match discipline carries over: an empty id,
+ * a query suffix, or a further path segment is a near-miss — home, never a
+ * partial match.
+ */
+export function resolveTaskId(hash: string): string | null {
+  if (!hash.startsWith(TASK_HASH_PREFIX)) return null;
+  const id = hash.slice(TASK_HASH_PREFIX.length);
+  if (id.length === 0 || id.includes("/") || id.includes("?")) return null;
+  return id;
+}
 
 const KNOWN_HASHES: ReadonlySet<string> = new Set(
   Object.values(ROUTE_HASHES),
@@ -31,13 +61,16 @@ export function resolveRoute(hash: string): GroundworkRoute {
   if (hash === ROUTE_HASHES.capture) return "capture";
   if (hash === ROUTE_HASHES.accounts) return "accounts";
   if (hash === ROUTE_HASHES.board) return "board";
+  if (resolveTaskId(hash) !== null) return "task";
   return "home";
 }
 
 /**
  * True when a non-empty hash matches no known route. App uses this to
- * redirect the address bar to #/; known routes (including #/) keep their hash.
+ * redirect the address bar to #/; known routes (including #/ and a
+ * well-formed task deep link) keep their hash.
  */
 export function isUnknownHash(hash: string): boolean {
-  return hash !== "" && !KNOWN_HASHES.has(hash);
+  if (hash === "" || KNOWN_HASHES.has(hash)) return false;
+  return resolveTaskId(hash) === null;
 }

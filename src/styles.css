@@ -424,3 +424,103 @@ nav[aria-label="Primary"] a {
   background: #ffffff;
   color: #1a1a1a;
 }
+
+/* Task detail (F-023): the full record plus the history/evidence list.
+ * Same utilitarian tokens as every other surface — 1px borders, square
+ * corners, 44px controls, no shadows or rounded cards. Photos scale down to
+ * the container width: a data-URL photo must never overflow a 360px screen. */
+[data-testid="task-detail-screen"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="task-detail-screen"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="task-detail-screen"] h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+[data-testid="task-detail-screen"] p {
+  margin: 0 0 0.5rem;
+}
+
+[data-testid="task-detail-screen"] [data-testid="task-detail-description"] {
+  font-weight: 600;
+}
+
+[data-testid="task-detail-screen"] label {
+  display: block;
+  margin: 0.5rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="task-detail-screen"] input,
+[data-testid="task-detail-screen"] select,
+[data-testid="task-detail-screen"] textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+  font-family: inherit;
+}
+
+[data-testid="task-detail-screen"] ul,
+[data-testid="task-detail-screen"] ol {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+[data-testid="task-detail-screen"] [data-testid="task-detail-actions"] form,
+[data-testid="task-detail-screen"]
+  [data-testid="task-detail-complete-form"] {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="task-detail-screen"] button {
+  margin-top: 0.5rem;
+  margin-right: 0.5rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="task-detail-screen"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}
+
+[data-testid="task-detail-screen"] [data-testid="task-event"] {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="task-detail-screen"] [data-testid="task-event"] p {
+  margin: 0;
+}
+
+[data-testid="task-detail-screen"] img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-top: 0.25rem;
+  border: 1px solid #1a1a1a;
+}

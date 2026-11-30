@@ -256,6 +256,90 @@ describe("M2 manual testing guide doc guard (F-011)", () => {
   });
 });
 
+describe("M3 manual testing guide doc guard (F-023)", () => {
+  it("m3 guide exists with the m1/m2-mirroring structure and the required sections", () => {
+    const guide = read("docs/testing/m3.md");
+    expect(guide).toContain("## Before you start");
+    expect(guide).toContain("## Start the app");
+    expect(guide).toContain("## Board walkthrough");
+    expect(guide).toContain("## The 30-second check");
+    expect(guide).toContain("## Gates and E2E");
+    expect(guide).toContain("## Signed-out and role gating");
+    expect(guide).toContain("## Human must-check");
+    expect(guide).toContain("## Review checklist");
+  });
+
+  it("m3 guide steps 1–10 each state an expected result", () => {
+    const guide = read("docs/testing/m3.md");
+    const stepBodies = guide.split(/\*\*Step \d+ [—–-]/g).slice(1);
+    expect(stepBodies.length).toBe(10);
+    for (const [index, body] of stepBodies.entries()) {
+      expect(body, `guide step ${index + 1} states an expected result`).toContain(
+        "Expected:",
+      );
+    }
+  });
+
+  it("m3 guide covers the M3 scope: board, claim/assign/complete, history/evidence, tags", () => {
+    const guide = read("docs/testing/m3.md");
+    // Milestone scope in the tester's words, each pinned.
+    expect(guide).toMatch(/task\s+board/i);
+    expect(guide).toContain("Claim");
+    expect(guide).toContain("Assign");
+    expect(guide).toContain("Complete");
+    expect(guide).toMatch(/history/i);
+    expect(guide).toMatch(/evidence/i);
+    expect(guide).toMatch(/tag/i);
+    // §7.17 correct-forward: no deletion anywhere, prior history stays.
+    expect(guide).toMatch(/no\s+delete\s+button/i);
+    expect(guide).toMatch(/oldest\s+first/i);
+    // §7.5/D2: completion photo encouraged but not blocking; the completion
+    // record (who marked it done) is mandatory and displayed.
+    expect(guide).toMatch(/encouraged,\s+never\s+required/i);
+    expect(guide).toMatch(/who\s+marked\s+it\s+done/i);
+    // Resident fields (§7.7): unit + Lumin reference; name only when set.
+    expect(guide).toContain("Lumin reference");
+    expect(guide).toMatch(/only\s+when\s+it\s+was\s+typed/i);
+  });
+
+  it("m3 guide carries fixtures, gates, E2E instructions, the PROP-5 checklist line, and the human-must-check list", () => {
+    const guide = read("docs/testing/m3.md");
+    // Fixture sign-ins and start command a non-technical human can follow.
+    expect(guide).toContain("pm@groundwork.test");
+    expect(guide).toContain("gardener@groundwork.test");
+    expect(guide).toContain("lawn@groundwork.test");
+    expect(guide).toContain("groundwork-dev");
+    expect(guide).toContain("cmd /c pnpm dev");
+    expect(guide).toContain("http://localhost:5173");
+    // All five gates, named, plus the E2E harness invocation shape.
+    for (const gate of ["lint", "typecheck", "test", "secret-scan", "smoke"]) {
+      expect(guide).toContain(`cmd /c pnpm ${gate}`);
+    }
+    expect(guide).toContain("devteam");
+    expect(guide).toMatch(/E2E\s+PASSED/);
+    // Live-adapter note (F-006 amendment (c)), same wording family as m1/m2.
+    expect(guide).toMatch(/live\s+adapter\s+path/i);
+    expect(guide).toMatch(/never\s+by\s+the\s+automated\s+checks/);
+    expect(guide).toMatch(/never\s+written\s+into\s+the\s+project/);
+    // Stub data lifetime (the m2 honesty note, carried forward).
+    expect(guide).toMatch(/current\s+browser\s+session/i);
+    expect(guide).toMatch(/do\s+not\s+survive\s+a\s+page\s+reload/i);
+    // The PROP-5 checklist line (AGENTS.md working agreement).
+    expect(guide).toMatch(/AGENTS\.md/);
+    expect(guide).toMatch(
+      /update\s+AGENTS\.md\s+"Current\s+state"\s+before\s+writing\s+the\s+stage-review\s+verdict/i,
+    );
+    expect(guide).toMatch(/PROP-5/);
+    // Human must-check: real-phone field pass — camera/GPS/completion photo
+    // over HTTPS, and 360px ergonomics.
+    expect(guide).toMatch(/HTTPS/);
+    expect(guide).toMatch(/plain\s+HTTP/i);
+    expect(guide).toMatch(/GPS/i);
+    expect(guide).toMatch(/completion\s+photo/i);
+    expect(guide).toMatch(/360/);
+  });
+});
+
 describe("text-only repo guard (F-005 checklist item 9, static aspect)", () => {
   // Image and PDF extensions — the file types the text-only working
   // agreement forbids agents to add or read. An SVG is an image file.

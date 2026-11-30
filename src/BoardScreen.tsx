@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { data } from "./data";
 import { formatTaskShortDate } from "./task-summary";
+import { taskDetailHash } from "./routes";
 import type {
   GroundworkAccounts,
   GroundworkSession,
@@ -368,7 +369,16 @@ function BoardTaskRow({
 
   return (
     <li data-testid="board-task">
-      <p data-testid="board-task-description">{task.description}</p>
+      <p data-testid="board-task-description">
+        {/* F-023: every board row deep-links into the task's detail view
+            (#/task/:id), where the full record and history live. */}
+        <a
+          href={taskDetailHash(task.id)}
+          data-testid="board-task-link"
+        >
+          {task.description}
+        </a>
+      </p>
       <p>
         <span data-testid="board-task-status">{task.status}</span>
         {" — "}
