@@ -381,3 +381,15 @@ enforces).
   a dated stamp and is updated before the milestone stage-review verdict
   is written — closing the stale-state divergence found at this checkpoint
   (the section still named M2 as next after F-013..F-015 had merged).
+- **2026-12-01** — (F-018 rework) Spec correction: the F-018 spec's
+  "Preferred" deliverable names `--no-warnings=ExperimentalWarning` as the
+  filtered suppression form, but no filtered form of `--no-warnings` exists
+  (Node docs: `--no-warnings` "Silence[s] all process warnings (including
+  deprecations)"; a `=TYPE` value is silently ignored, blanket-silencing the
+  whole process-warning channel). The documented filtered form is
+  `--disable-warning=code-or-type` (Node CLI docs, added in v21.3.0 — the
+  same version the spec cites). The spec's intent ("scoped to this warning
+  class only", "Do NOT blanket-silence all warnings") is unchanged and
+  remains the acceptance bar; F-018 is implemented with
+  `--disable-warning=ExperimentalWarning`. Recorded here so the spec's
+  literal flag name is not silently rewritten in repo history.
