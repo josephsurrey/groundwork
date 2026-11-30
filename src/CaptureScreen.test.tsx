@@ -907,6 +907,33 @@ describe("CaptureScreen location (F-010)", () => {
     expect(geoButton().disabled).toBe(false);
   });
 
+  // gv-tester (F-010): the F-009 photo-required gate must survive the new
+  // location inputs — a GPS fix and a note can never substitute for a photo.
+  it("keeps submit disabled with a GPS fix and a note but no photo", async () => {
+    const tasks = mockTasks(okResult());
+    const double = geoDouble();
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        photoCodec={fakeCodec()}
+        geo={double.reader}
+      />,
+    );
+
+    fillDescription("Clear the ivy from the noticeboard");
+    fireEvent.change(screen.getByLabelText(/Where is it\?/), {
+      target: { value: "Villa 12 back gate" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    double.succeed();
+    await screen.findByTestId("capture-geo-readout");
+
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(submitButton()); // a forced click must not reach the seam
+    expect(tasks.createTask).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("capture-confirmation")).toBeNull();
+  });
+
   // gv-tester (F-010): the note cap (500 chars) is a new visible refusal a
   // user can trigger from this form — the seam's message must be shown, the
   // form kept, and recovery possible without retyping everything.
