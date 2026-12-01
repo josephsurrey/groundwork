@@ -179,6 +179,11 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
    * Loads the durable read model once (when present) and continues the
    * per-instance id sequences past the loaded records, so a second instance
    * over the same store never mints a colliding `task-NNNN`/`event-NNNN`.
+   * The continuation also passes the loaded STORE seqs (F-033 tester probe:
+   * with the in-memory store's shared seq counter, photo-captures interleave
+   * event/outbox puts, so a loaded task's store seq can exceed the id
+   * counter) — new tasks then push at a seq above every loaded record and
+   * the same-createdAt tie-break (`b.seq - a.seq`) stays newest-first.
    */
   let modelLoaded: Promise<void> | null = null;
   function ensureModelLoaded(): Promise<void> {
@@ -190,6 +195,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         ]);
         for (const record of storedTasks) {
           tasks.push({ seq: record.seq, task: record.task });
+          taskSequence = Math.max(taskSequence, record.seq);
           const seeded = /^task-(\d+)$/.exec(record.task.id);
           if (seeded !== null) {
             taskSequence = Math.max(taskSequence, Number(seeded[1]));
@@ -197,6 +203,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         }
         for (const record of storedEvents) {
           taskEvents.push(record.event);
+          eventSequence = Math.max(eventSequence, record.seq);
           const seeded = /^event-(\d+)$/.exec(record.event.id);
           if (seeded !== null) {
             eventSequence = Math.max(eventSequence, Number(seeded[1]));

@@ -255,16 +255,19 @@ export interface IndexedDbOfflineStoreOptions {
 export function createIndexedDbOfflineStore(
   options: IndexedDbOfflineStoreOptions = {},
 ): OfflineStore {
-  const factory = options.idbFactory;
+  // The production default: in a browser the global `indexedDB` exists, so a
+  // store created without options (createDefaultOfflineStore's browser path)
+  // uses it. Plain node has neither an injected factory nor the global — the
+  // store then fails loudly instead of silently losing durability.
+  const factory =
+    options.idbFactory ??
+    (typeof indexedDB !== "undefined" ? indexedDB : undefined);
   const databaseName = options.databaseName ?? OFFLINE_DB_NAME;
   let dbPromise: Promise<IDBDatabase> | null = null;
 
   function openDb(): Promise<IDBDatabase> {
     if (dbPromise === null) {
       dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-        // The factory is absent in plain node; createDefaultOfflineStore
-        // never routes here without one, and a direct construction without
-        // one fails loudly instead of silently losing durability.
         if (factory === undefined) {
           reject(new Error("IndexedDB is not available in this environment"));
           return;

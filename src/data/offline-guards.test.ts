@@ -331,7 +331,9 @@ describe("stub reload ordering (F-033 tester probe pin)", () => {
    * Documents the mixed seq spaces after a stub reload: loaded tasks carry
    * the STORE's seq, newly captured tasks carry the id-continuation
    * counter. With DISTINCT createdAt values ordering is correct; the tie
-   * corner is covered in the F-033 test report (minor finding).
+   * corner is covered in the F-033 test report (minor finding) and fixed +
+   * regression-pinned below (builder rework, 2026-12-02: new tasks continue
+   * from max(store seq, id seq)).
    */
   it("recent list after reload keeps newest-first ordering by createdAt", async () => {
     const shared = createInMemoryOfflineState();
@@ -361,6 +363,62 @@ describe("stub reload ordering (F-033 tester probe pin)", () => {
     expect(recent.tasks.map((task) => task.id)).toEqual([
       second.task.id,
       created.task.id,
+    ]);
+  });
+
+  /**
+   * The tester's tie corner, now fixed and REGRESSION-pinned (builder
+   * rework, 2026-12-02). Two photo-captures before the reload interleave
+   * event/outbox/blob puts through the in-memory store's SHARED seq
+   * counter, so the loaded tasks' store seqs (1 and 3) outrun the id
+   * counter (2). With a constant now (the seam supports tied createdAt for
+   * deterministic tests) the pre-fix stub pushed the third capture at seq
+   * 3 — colliding with task-0002's store seq 3, and the newest capture was
+   * not first. The fix continues new tasks from max(store seq, id seq), so
+   * the third capture pushes ABOVE every loaded record.
+   */
+  it("recent list after reload keeps newest-first ordering on TIED createdAt (probe corner)", async () => {
+    const shared = createInMemoryOfflineState();
+    const now = () => "2026-12-02T09:00:00.000Z";
+    const first = createStubData({
+      offlineStore: createInMemoryOfflineStore(shared),
+      now,
+    });
+    const signedIn = await first.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("stub sign-in refused a fixture user");
+    for (const description of ["First", "Second"]) {
+      const created = await first.tasks.createTask({
+        description,
+        photos: [
+          {
+            bytes: new Uint8Array([1]),
+            filename: "a.jpg",
+            mime: "image/jpeg",
+          },
+        ],
+      });
+      if (!created.ok) throw new Error("createTask refused a valid capture");
+    }
+    const reloaded = createStubData({
+      offlineStore: createInMemoryOfflineStore(shared),
+      now,
+    });
+    const reloadedIn = await reloaded.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!reloadedIn.ok) throw new Error("stub sign-in refused a fixture user");
+    const third = await reloaded.tasks.createTask({ description: "Third" });
+    if (!third.ok) throw new Error("createTask refused a valid capture");
+    const recent = await reloaded.tasks.listRecentTasks(10);
+    if (!recent.ok) throw new Error("listRecentTasks refused");
+    expect(recent.tasks.map((task) => task.description)).toEqual([
+      "Third",
+      "Second",
+      "First",
     ]);
   });
 });

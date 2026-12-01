@@ -228,21 +228,17 @@ describe("IndexedDB offline store (F-033 deliverable 1 — production path)", ()
 
 describe("default offline store selection (F-033)", () => {
   /**
-   * BLOCKER (gv-tester, 2026-12-02): in a browser `indexedDB` is defined, so
-   * `createDefaultOfflineStore()` selects the IndexedDB implementation — but
-   * `createIndexedDbOfflineStore()` takes its factory ONLY from
-   * `options.idbFactory` and never falls back to the global `indexedDB`.
-   * The factory is therefore `undefined` and EVERY store operation rejects
-   * ("IndexedDB is not available in this environment"). The supabase adapter
-   * uses `createDefaultOfflineStore()` as its default, so in any browser
-   * running the supabase path the first task method call throws. Node never
-   * caught it: node has no global `indexedDB`, so the selection falls to the
-   * in-memory implementation, and the supabase suites inject their stores.
-   * Encoded as an EXPECTED failure (vitest `test.failing`) so the suite
-   * stays green while the bug is open AND self-reverts to red the moment
-   * the fix lands — the fixer must then flip this to a normal `it`.
+   * BLOCKER fixed (gv-tester found 2026-12-02, builder rework): in a browser
+   * `indexedDB` is defined, so `createDefaultOfflineStore()` selects the
+   * IndexedDB implementation — but `createIndexedDbOfflineStore()` used to
+   * take its factory ONLY from `options.idbFactory` and never fell back to
+   * the global, so EVERY store operation rejected. The fix defaults the
+   * factory to the global `indexedDB` when no option is injected. This test
+   * arrived as an EXPECTED failure (vitest `test.failing`) documenting the
+   * broken state and flipped to a normal `it` with the fix, per the
+   * tester's instruction; it now pins the reload semantics end to end.
    */
-  it.fails(
+  it(
     "uses IndexedDB when the global exists — two default stores share the database (reload semantics)",
     async () => {
       const globalWithIdb = globalThis as unknown as {
