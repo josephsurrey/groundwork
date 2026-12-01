@@ -6,21 +6,27 @@ agreement every agent reads first.
 
 ## Current state
 
-State as of 2026-12-01 — **M2 (Quick capture) complete; M2 stage review
-PASSED** (F-012 verification pass; F-012 pm-verdict `nextStageOk: true`).
+State as of 2026-12-01 — **M3 (Task board) complete; M3 stage review
+PASSED** (F-024 verification pass; F-024 pm-verdict `nextStageOk: true`).
 Done so far: M1 (Accounts & setup; stage review passed 2026-11-30); M2
 (Quick capture, F-007..F-012 — phone capture flow: task + photo +
 GPS/free-pin + text, resident-request fields optional at capture, capture
-confirmation + recent-captures list; manual guide `docs/testing/m2.md`);
-infra F-013..F-015 (aggregate `pnpm gates` script; skip inventory/annotation
-+ direct tests for previously untested modules; Vitest coverage tooling with
-a measured 95%-lines baseline threshold). The M1 manual testing guide lives
-at `docs/testing/m1.md`; follow the guides for the milestone manual test
-passes. The five dev-team gates (`lint`, `typecheck`, `test`, `secret-scan`,
-`smoke`) pass. Next milestone: **M3 (Task board)**, queued as F-017 and
-F-021..F-024, with interleaved infra F-018..F-020. Still absent: offline
-outbox (M4), map & zones (M5), scheduling (M6), notifications push/email
-(M7), reporting (M8); deploy enablement remains a human-credentialed step.
+confirmation + recent-captures list; stage review passed 2026-12-01; manual
+guide `docs/testing/m2.md`); M3 (Task board, F-017 + F-021..F-024 plus the
+F-025 rider — queues by team/specialty incl. Untagged, claim/assign/complete
+with role gating, my-tasks filter, task-detail history/evidence + optional
+completion photo, lifecycle + append-only events on the data seam, assignee
+normalization rider F-025; manual guide `docs/testing/m3.md`); infra
+F-013..F-015 (aggregate `pnpm gates` script; skip inventory/annotation +
+direct tests for previously untested modules; Vitest coverage tooling with
+a measured 95%-lines baseline threshold) and F-018..F-020 done. The M1
+manual testing guide lives at `docs/testing/m1.md`; follow the guides for
+the milestone manual test passes. The five dev-team gates (`lint`,
+`typecheck`, `test`, `secret-scan`, `smoke`) pass. Next milestone: **M4
+(Offline sync)**, queued F-033..F-038, with interleaved infra F-027..F-032
+(proposal dispositions PROP-3/4/5/6/11/13). Still absent: map & zones (M5),
+scheduling (M6), notifications push/email (M7), reporting (M8); deploy
+enablement remains a human-credentialed step.
 
 ## Working agreement
 
