@@ -179,6 +179,44 @@ try {
     return p === null && s2.builderSession === sid && !existsSync(join(sandbox, "workspace", "features", "F-901", "input-breaker-summary.md"));
   })());
 
+  // ---- tester additions (F-032 verification pass): adversarial boundaries,
+  // degenerate token payloads, the summary-write-failure fallback, and a
+  // real-config drift guard. All stubbed (no LLM turns).
+  check("reading: tester over-threshold detected (3.1M vs tester 3.0M)", breakerReading("tester", sid, ctx(over))?.input === 3_100_000);
+  check("boundary pm: exactly-at pm threshold (1.0M) does NOT trip", inputBreakerContinuation("pm", "pm", { id: "F-900" }, { pmSession: sid }, "pmSession", sid, ctx({ input: 1_000_000, output: 1, reasoning: 0 })) === null);
+  check("boundary tester: exactly-at tester threshold (3.0M) does NOT trip", inputBreakerContinuation("tester", "test", { id: "F-900" }, { testerSession: sid }, "testerSession", sid, ctx({ input: 3_000_000, output: 1, reasoning: 0 })) === null);
+  check("degenerate reading: token payload without input coalesces to 0 and never trips", inputBreakerContinuation("builder", "build", { id: "F-900" }, { builderSession: sid }, "builderSession", sid, ctx({})) === null);
+  check("tokSeen fallback: zero-input entry yields no reading (never trips)", breakerReading("builder", sid, ctx(null, { loadState: () => ({ tokSeen: { [sid]: { input: 0 } } }) })) === null);
+
+  // Summary-write-failure fallback: when the summary file cannot be written
+  // (here: a DIRECTORY occupies the summary path), the catch path must still
+  // retire the session and return a usable continuation prompt WITHOUT a
+  // summary pointer, and the incident note must flag the failed write.
+  const f902Dir = join(sandbox, "workspace", "features", "F-902");
+  mkdirSync(join(f902Dir, "input-breaker-summary.md"), { recursive: true }); // directory where the summary FILE goes
+  const failureNotes = [];
+  const failureCtx = ctx(over, { writeReviewNote: (kind, title, body) => failureNotes.push({ kind, title, body }) });
+  const failureSessions = { builderSession: sid };
+  const failurePrompt = inputBreakerContinuation("builder", "build", { id: "F-902" }, failureSessions, "builderSession", sid, failureCtx);
+  check(
+    "failure: summary write failure still retires the session and returns a continuation prompt",
+    typeof failurePrompt === "string" && failurePrompt.length > 0 && !failureSessions.builderSession,
+    JSON.stringify({ prompt: failurePrompt?.slice(0, 80), sessions: failureSessions }),
+  );
+  check("failure: prompt carries NO summary pointer when the summary write failed", !!failurePrompt && !failurePrompt.includes("input-breaker-summary.md"), failurePrompt?.slice(-160));
+  check("failure: incident note flags the failed summary write", failureNotes.length === 1 && failureNotes[0].kind === "input-breaker" && `${failureNotes[0].body}`.includes("summary write failed"), JSON.stringify(failureNotes));
+
+  // Real-config drift guard (AC 2): the committed devteam/config.json must
+  // carry the spec thresholds. DEVTEAM is derived from the module path, not
+  // from GV_DEVTEAM_CONFIG, so this reads the REAL config even in sandbox mode.
+  const realCfg = readJsonIfExists(join(DEVTEAM, "config.json")) ?? {};
+  check(
+    "config guard: real config.json sessionInputBreaker = builder/tester 3.0M, pm 1.0M",
+    JSON.stringify(realCfg.sessionInputBreaker) === JSON.stringify({ builder: 3000000, tester: 3000000, pm: 1000000 }),
+    JSON.stringify(realCfg.sessionInputBreaker),
+  );
+  check("config guard: real config.json keeps tokenHeavyTurnInput wired (2.5M)", realCfg.tokenHeavyTurnInput === 2500000, JSON.stringify(realCfg.tokenHeavyTurnInput));
+
   // --stub-only: stop after the decision-layer checks. No LLM turns, so no
   // fresh-session continuation is spawned — safe while a real pipeline turn is
   // live (the full run's continuation IS a real builder agent and would race it).
