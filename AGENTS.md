@@ -44,3 +44,20 @@ enablement remains a human-credentialed step.
   assert on DOM text and a11y only — never screenshots or pixels.
 - **Gates before proposals.** `lint`, `typecheck`, `test`, `secret-scan`, and
   `smoke` must pass (via `cmd /c pnpm <gate>`) before any commit is proposed.
+
+## Amendment record
+
+- **2026-12-02 — F-029 (PROP-5) scope widened by tester verification guard.**
+  F-029's AC 3 pinned the diff to "the vitest config and in-file environment
+  pragmas". The delivered builder change (`b860867`) stays within that scope
+  (one jsdom pragma removed from `src/task-summary.test.ts`); the tester then
+  added a test-only guard suite (`src/environment-config.test.ts`, commit
+  `80df66c`, 5 tests) pinning the resulting classification invariant (node
+  default in `vite.config.ts`, no `environmentMatchGlobs`, the 8-suite jsdom
+  pragma set, every `.test.tsx` opts in, `task-summary` pure). This exceeds
+  the literal AC 3 diff scope but touches no app code, changes no existing
+  assertion, and was mutation-checked (re-adding the pragma fails 2/5 guard
+  tests). Accepted by PM review as a deliberate scope widening; final test
+  totals are 429 passed | 4 skipped (433) vs the pre-F-029 baseline 424 | 4
+  (428) — the delta is exactly the 5 guard tests, with the scoping change
+  itself A/B-verified count-neutral. Approved by gv-pm (PM verdict, F-029).
