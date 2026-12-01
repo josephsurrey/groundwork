@@ -1773,3 +1773,56 @@ describe("stub task lifecycle adversarial checks (F-021, gv-tester)", () => {
     });
   });
 });
+
+/**
+ * F-025 gv-tester adversarial additions: boundary shapes of the assignee
+ * input around the new normalizeIdentity seam (trim + lowercase composed),
+ * on top of the F-021 block's coverage of the blank-assignee refusal.
+ */
+describe("stub identity normalization adversarial checks (F-025, gv-tester)", () => {
+  let storage: ReturnType<typeof fakeStorage>;
+
+  beforeEach(() => {
+    storage = fakeStorage();
+  });
+
+  const GARDENER = "gardener@groundwork.test";
+  const PM = "pm@groundwork.test";
+
+  async function signedIn(email: string) {
+    const layer = createStubData({ storage });
+    const signedInResult = await layer.auth.signIn(email, STUB_FIXTURE_PASSWORD);
+    if (!signedInResult.ok) throw new Error(`fixture ${email} sign-in failed`);
+    return layer;
+  }
+
+  async function capturedTaskId(
+    layer: Awaited<ReturnType<typeof signedIn>>,
+  ) {
+    const created = await layer.tasks.createTask({ description: "Trim the hedge by villa 4" });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    return created.task.id;
+  }
+
+  it("stores a whitespace-and-mixed-case assignee as the canonical identity (F-025 boundary)", async () => {
+    // trim and lowercase must compose: the pre-F-025 code trimmed only, so
+    // this exact input used to land with the mixed-case owner verbatim.
+    const layer = await signedIn(PM);
+    const id = await capturedTaskId(layer);
+    const assigned = await layer.tasks.assignTask(
+      id,
+      "  Gardener@Groundwork.Test  ",
+    );
+    expect(assigned).toMatchObject({
+      ok: true,
+      task: { status: "assigned", ownerId: GARDENER },
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    const assignedEvent = listed.events.find((event) => event.type === "assigned");
+    expect(assignedEvent).toMatchObject({
+      actorId: PM,
+      payload: { ownerId: GARDENER },
+    });
+  });
+});

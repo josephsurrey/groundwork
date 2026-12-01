@@ -1736,3 +1736,100 @@ describe("supabase task lifecycle adversarial checks (F-021, gv-tester)", () => 
     });
   });
 });
+
+/**
+ * F-025 gv-tester adversarial additions: the regression probe for the
+ * comparison side of the seam, plus the trim+lowercase boundary on the
+ * assignee input (the blank-assignee refusal is covered in the F-021 block).
+ */
+describe("supabase identity normalization adversarial checks (F-025, gv-tester)", () => {
+  const TASK_ID = "33333333-3333-3333-3333-333333333333";
+  const GARDENER = "gardener@groundwork.test";
+
+  function layerFor(
+    role: string,
+    taskOptions: MockTaskOptions = {},
+    email = GARDENER,
+  ) {
+    const mock = mockClient({
+      getSession: {
+        data: {
+          session: {
+            user: {
+              email,
+              user_metadata: { display_name: "Staff", role },
+            },
+          },
+        },
+        error: null,
+      },
+      tasks: taskOptions,
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    return { layer, mock };
+  }
+
+  it("authorizes a mixed-case session for its own canonically-stored task and records the actor canonically (F-025 regression probe)", async () => {
+    // F-025 stores claim/assign owners canonical, while mapSession passes the
+    // auth email verbatim — so the owner checks must compare canonical forms
+    // on both sides, or the very session that claimed the task is refused on
+    // complete/release (the harm class the F-024 pin documented — "own owner
+    // checks fail" — resurrected through the comparison side). On
+    // devteam/main this caller could complete its own claim; F-025 must not
+    // regress that. The completed/released events must also record the actor
+    // canonically, per deliverable 1 (every write path storing identities).
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow({ id: TASK_ID, status: "assigned", owner_id: GARDENER })],
+    }, "Gardener@Groundwork.Test");
+    const completed = await layer.tasks.completeTask(TASK_ID);
+    expect(completed).toMatchObject({ ok: true, task: { status: "done" } });
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "completed",
+        actor_id: GARDENER,
+      }),
+    );
+    const release = layerFor("gardening-team", {
+      rows: [taskRow({ id: TASK_ID, status: "assigned", owner_id: GARDENER })],
+    }, "Gardener@Groundwork.Test");
+    await expect(
+      release.layer.tasks.releaseTask(TASK_ID),
+    ).resolves.toMatchObject({ ok: true, task: { status: "new" } });
+    expect(release.mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "released",
+        actor_id: GARDENER,
+      }),
+    );
+  });
+
+  it("stores a whitespace-and-mixed-case assignee as the canonical identity (F-025 boundary)", async () => {
+    // trim and lowercase must compose: the pre-F-025 code trimmed only, so
+    // this exact input used to land with the mixed-case owner_id verbatim.
+    const { layer, mock } = layerFor("property-manager", {
+      rows: [taskRow({ id: TASK_ID, status: "new", owner_id: null })],
+    }, "pm@groundwork.test");
+    const assigned = await layer.tasks.assignTask(
+      TASK_ID,
+      "  Gardener@Groundwork.Test  ",
+    );
+    expect(assigned).toMatchObject({
+      ok: true,
+      task: { status: "assigned", ownerId: GARDENER },
+    });
+    expect(mock.update).toHaveBeenCalledWith({
+      status: "assigned",
+      owner_id: GARDENER,
+    });
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "assigned",
+        actor_id: "pm@groundwork.test",
+        payload: { ownerId: GARDENER },
+      }),
+    );
+  });
+});
