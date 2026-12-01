@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import TaskDetailScreen from "./TaskDetailScreen";
 import { createStubData, STUB_FIXTURE_PASSWORD } from "./data/stub";
+import { TASK_PHOTO_MAX_COUNT } from "./data/task-validation";
 import type { PhotoCodec, PhotoSize } from "./photo";
 import type { GroundworkSession } from "./data/types";
 
@@ -458,5 +459,106 @@ describe("task detail screen (F-023)", () => {
     // The refusal appended no event: the view's history is unchanged (the
     // append-only record only moves forward on real transitions).
     expect(screen.getAllByTestId("task-event")).toHaveLength(2);
+  });
+
+  // --- gv-tester adversarial block (F-023) -------------------------------
+
+  it("release from the detail returns the task to new and the released event names the previous owner (gv-tester)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "gardener@groundwork.test");
+    const taskId = await seedClaimedTask(stub, "Replant the herb spiral");
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    await openDetail(stub, session, taskId);
+
+    // Deliverable 4: every action's result is visible in the history
+    // immediately — release was the one action without a behavior test.
+    fireEvent.click(screen.getByTestId("task-detail-release"));
+    await waitFor(() =>
+      expect(screen.getByTestId("task-detail-status").textContent).toBe("new"),
+    );
+    const events = screen.getAllByTestId("task-event");
+    expect(
+      events.map(
+        (node) =>
+          node.querySelector('[data-testid="task-event-type"]')?.textContent,
+      ),
+    ).toEqual(["created", "claimed", "released"]);
+    const released = events[2]!;
+    expect(
+      released.querySelector('[data-testid="task-event-actor"]')?.textContent,
+    ).toBe("Gina Gardener");
+    expect(
+      released.querySelector('[data-testid="task-event-summary"]')
+        ?.textContent,
+    ).toBe("Previous owner: Gina Gardener");
+    // Back to new: ownerless, so the Complete/Release controls and the
+    // owner line all disappear; the PM assign picker would remain for a PM.
+    expect(screen.queryByTestId("task-detail-complete")).toBeNull();
+    expect(screen.queryByTestId("task-detail-release")).toBeNull();
+    expect(screen.queryByTestId("task-detail-owner")).toBeNull();
+  });
+
+  it("the completion form caps photos at the F-009 limit and refuses extras without submitting (gv-tester)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "gardener@groundwork.test");
+    const taskId = await seedClaimedTask(stub, "Prune the espalier pears");
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    await openDetail(stub, session, taskId);
+
+    fireEvent.click(screen.getByTestId("task-detail-complete"));
+    await screen.findByTestId("task-detail-complete-form");
+    fireEvent.change(screen.getByTestId("task-detail-complete-photo-input"), {
+      target: {
+        files: [photoFile("a.png"), photoFile("b.png"), photoFile("c.png")],
+      },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("task-detail-action-error").textContent,
+      ).toBe(`Attach at most ${TASK_PHOTO_MAX_COUNT} photos`),
+    );
+    // Only the allowed number was attached; the extras were refused, not
+    // silently dropped into the payload.
+    expect(
+      screen.getAllByTestId("task-detail-complete-photo-item"),
+    ).toHaveLength(TASK_PHOTO_MAX_COUNT);
+    expect(
+      screen.getByTestId("task-detail-complete-photo-hint").textContent,
+    ).toBe(`Attached ${TASK_PHOTO_MAX_COUNT} of ${TASK_PHOTO_MAX_COUNT}.`);
+  });
+
+  it("a seam failure on the history read renders the alert instead of the record (gv-tester)", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    const created = await stub.tasks.createTask({
+      description: "Deadhead the dahlias",
+    });
+    if (!created.ok) throw new Error("stub task creation failed");
+    // A non-not-found failure (backend unavailable): a plain error, no
+    // crash, no record — the screen must not pretend to know the task.
+    const failingTasks: typeof stub.tasks = {
+      ...stub.tasks,
+      listTaskEvents: async () => ({
+        ok: false as const,
+        reason: "unavailable" as const,
+        message: "Backend unreachable",
+      }),
+    };
+    render(
+      <TaskDetailScreen
+        session={session}
+        taskId={created.task.id}
+        tasks={failingTasks}
+        accounts={stub.accounts}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    await screen.findByTestId("task-detail-error");
+    expect(screen.getByTestId("task-detail-error").textContent).toBe(
+      "Backend unreachable",
+    );
+    expect(screen.queryByTestId("task-detail-not-found")).toBeNull();
+    expect(screen.queryByTestId("task-detail-history")).toBeNull();
+    expect(screen.queryByTestId("task-detail-description")).toBeNull();
   });
 });
