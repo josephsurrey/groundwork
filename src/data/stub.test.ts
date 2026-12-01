@@ -1727,36 +1727,102 @@ describe("stub task lifecycle adversarial checks (F-021, gv-tester)", () => {
     expect(doneTask?.photoRefs).toHaveLength(0);
   });
 
-  it("stores a mixed-case assignee verbatim so the assignee's own owner checks fail (KNOWN GAP, gv-tester 2026-12-01: recommend lowercasing the assignee in both adapters; the PM fallback completes in the meantime)", async () => {
+  it("stores a mixed-case assignee as the canonical lowercase identity (F-025 mixed-assignee normalization)", async () => {
     const layer = await signedIn(PM);
     const id = await capturedTaskId(layer);
-    // Accounts are lowercased at creation (createAccount) and matched
-    // case-insensitively at sign-in (findAccount), but assignTask only
-    // trims — so this valid-shaped naming of a real staff member lands
-    // with a ownerId no session email can ever equal. (Stub tasks are
-    // per-instance, so the actors share one layer; sessions swap.)
+    // A mixed-case naming of a real staff member is stored as the canonical
+    // lowercase account email (createAccount lowercases; seeds are lowercase),
+    // so the assignee's own owner checks now pass.
     const assigned = await layer.tasks.assignTask(id, "Gardener@Groundwork.Test");
     expect(assigned).toMatchObject({
       ok: true,
-      task: { status: "assigned", ownerId: "Gardener@Groundwork.Test" },
+      task: { status: "assigned", ownerId: "gardener@groundwork.test" },
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    const assignedEvent = listed.events.find((event) => event.type === "assigned");
+    expect(assignedEvent).toMatchObject({
+      actorId: "pm@groundwork.test",
+      payload: { ownerId: "gardener@groundwork.test" },
     });
     await layer.auth.signOut();
     await layer.auth.signIn(GARDENER, STUB_FIXTURE_PASSWORD);
     await expect(layer.tasks.completeTask(id)).resolves.toMatchObject({
-      ok: false,
-      reason: "unauthorized",
-    });
-    await expect(layer.tasks.releaseTask(id)).resolves.toMatchObject({
-      ok: false,
-      reason: "unauthorized",
-    });
-    // The PM fallback still works, and the release path records the
-    // mixed-case owner — nothing is lost, per §7.17 correct-forward.
-    await layer.auth.signOut();
-    await layer.auth.signIn(PM, STUB_FIXTURE_PASSWORD);
-    await expect(layer.tasks.completeTask(id)).resolves.toMatchObject({
       ok: true,
       task: { status: "done" },
+    });
+  });
+
+  it("records a claim issued from a mixed-case sign-in with the canonical identity (F-025)", async () => {
+    // Sign-in matches case-insensitively and the session carries the
+    // canonical stored account email; the claim write path stores that
+    // canonical identity in the task owner and the event payload.
+    const layer = await signedIn("Gardener@Groundwork.Test");
+    const id = await capturedTaskId(layer);
+    const claimed = await layer.tasks.claimTask(id);
+    expect(claimed).toMatchObject({
+      ok: true,
+      task: { status: "assigned", ownerId: "gardener@groundwork.test" },
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    const claimedEvent = listed.events.find((event) => event.type === "claimed");
+    expect(claimedEvent).toMatchObject({
+      actorId: "gardener@groundwork.test",
+      payload: { ownerId: "gardener@groundwork.test" },
+    });
+  });
+});
+
+/**
+ * F-025 gv-tester adversarial additions: boundary shapes of the assignee
+ * input around the new normalizeIdentity seam (trim + lowercase composed),
+ * on top of the F-021 block's coverage of the blank-assignee refusal.
+ */
+describe("stub identity normalization adversarial checks (F-025, gv-tester)", () => {
+  let storage: ReturnType<typeof fakeStorage>;
+
+  beforeEach(() => {
+    storage = fakeStorage();
+  });
+
+  const GARDENER = "gardener@groundwork.test";
+  const PM = "pm@groundwork.test";
+
+  async function signedIn(email: string) {
+    const layer = createStubData({ storage });
+    const signedInResult = await layer.auth.signIn(email, STUB_FIXTURE_PASSWORD);
+    if (!signedInResult.ok) throw new Error(`fixture ${email} sign-in failed`);
+    return layer;
+  }
+
+  async function capturedTaskId(
+    layer: Awaited<ReturnType<typeof signedIn>>,
+  ) {
+    const created = await layer.tasks.createTask({ description: "Trim the hedge by villa 4" });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    return created.task.id;
+  }
+
+  it("stores a whitespace-and-mixed-case assignee as the canonical identity (F-025 boundary)", async () => {
+    // trim and lowercase must compose: the pre-F-025 code trimmed only, so
+    // this exact input used to land with the mixed-case owner verbatim.
+    const layer = await signedIn(PM);
+    const id = await capturedTaskId(layer);
+    const assigned = await layer.tasks.assignTask(
+      id,
+      "  Gardener@Groundwork.Test  ",
+    );
+    expect(assigned).toMatchObject({
+      ok: true,
+      task: { status: "assigned", ownerId: GARDENER },
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    const assignedEvent = listed.events.find((event) => event.type === "assigned");
+    expect(assignedEvent).toMatchObject({
+      actorId: PM,
+      payload: { ownerId: GARDENER },
     });
   });
 });

@@ -36,6 +36,7 @@ import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_LOCATION_SOURCES,
   TASK_OWNER_PERMISSION_MESSAGES,
+  normalizeIdentity,
   taskTransitionRefusal,
   validateCompleteTask,
   validateNewTask,
@@ -675,7 +676,7 @@ export function createSupabaseData(
         resident_unit: value.resident?.unit ?? null,
         resident_lumin_ref: value.resident?.luminRef ?? null,
         resident_requester_name: value.resident?.requesterName ?? null,
-        created_by: user.email,
+        created_by: normalizeIdentity(user.email),
         created_at: createdAt,
       });
       if (error !== null) {
@@ -693,7 +694,7 @@ export function createSupabaseData(
       const appended = await appendTaskEvent({
         taskId: id,
         type: "created",
-        actorId: user.email,
+        actorId: normalizeIdentity(user.email),
         payload: { description: value.description },
       });
       if (!appended.ok) {
@@ -709,7 +710,7 @@ export function createSupabaseData(
           location: value.location,
           status: "new",
           resident: value.resident,
-          createdBy: user.email,
+          createdBy: normalizeIdentity(user.email),
           createdAt,
         },
       };
@@ -794,21 +795,24 @@ export function createSupabaseData(
           message: taskTransitionRefusal("claim", rowStatus(task.row)),
         };
       }
+      // F-025: the session identity is stored canonical (trim + lowercase),
+      // matching the account email on the data seam.
+      const ownerId = normalizeIdentity(user.email);
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "claimed",
-        actorId: user.email,
-        payload: { ownerId: user.email },
+        actorId: ownerId,
+        payload: { ownerId },
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);
       const updated = await updateTaskRow(task.row.id, {
         status: "assigned",
-        owner_id: user.email,
+        owner_id: ownerId,
       });
       if (!updated.ok) return unavailableTaskEvent(updated.message);
       return {
         ok: true,
-        task: rowToTask({ ...task.row, status: "assigned", owner_id: user.email }),
+        task: rowToTask({ ...task.row, status: "assigned", owner_id: ownerId }),
       };
     },
 
@@ -826,7 +830,9 @@ export function createSupabaseData(
           message: TASK_LIFECYCLE_MESSAGES.assignPermission,
         };
       }
-      const assignee = typeof userId === "string" ? userId.trim() : "";
+      // F-025: the assignee input is stored canonical (trim + lowercase) —
+      // a mixed-case naming converges to the account email.
+      const assignee = typeof userId === "string" ? normalizeIdentity(userId) : "";
       if (assignee.length === 0) {
         return {
           ok: false,
@@ -846,7 +852,7 @@ export function createSupabaseData(
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "assigned",
-        actorId: user.email,
+        actorId: normalizeIdentity(user.email),
         payload: { ownerId: assignee },
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);
@@ -875,7 +881,11 @@ export function createSupabaseData(
           message: taskTransitionRefusal("release", status),
         };
       }
-      const isOwner = task.row.owner_id !== null && task.row.owner_id === user.email;
+      // F-025: the stored owner is canonical, so the comparison is too — a
+      // verbatim mixed-case session would be locked out of its own task.
+      const isOwner =
+        task.row.owner_id !== null &&
+        task.row.owner_id === normalizeIdentity(user.email);
       if (!isOwner && user.role !== "property-manager") {
         return {
           ok: false,
@@ -887,7 +897,7 @@ export function createSupabaseData(
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "released",
-        actorId: user.email,
+        actorId: normalizeIdentity(user.email),
         payload: { previousOwnerId },
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);
@@ -919,7 +929,11 @@ export function createSupabaseData(
           message: taskTransitionRefusal("complete", status),
         };
       }
-      const isOwner = task.row.owner_id !== null && task.row.owner_id === user.email;
+      // F-025: the stored owner is canonical, so the comparison is too — a
+      // verbatim mixed-case session would be locked out of its own task.
+      const isOwner =
+        task.row.owner_id !== null &&
+        task.row.owner_id === normalizeIdentity(user.email);
       if (!isOwner && user.role !== "property-manager") {
         return {
           ok: false,
@@ -959,7 +973,7 @@ export function createSupabaseData(
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "completed",
-        actorId: user.email,
+        actorId: normalizeIdentity(user.email),
         payload,
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);
@@ -1005,7 +1019,7 @@ export function createSupabaseData(
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "tagged",
-        actorId: user.email,
+        actorId: normalizeIdentity(user.email),
         payload: { team, specialtyTags },
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);

@@ -139,6 +139,16 @@ function normalizeLocation(
   return normalized;
 }
 
+/**
+ * F-025 (F-024 PM mandate): the canonical stored form of an identity input
+ * (email) on the data seam — trim, then lowercase. Null/empty passes through
+ * unchanged per the current validation policy (callers keep their emptiness
+ * rules); every stored identity converges to the canonical account email.
+ */
+export function normalizeIdentity(value: string): string {
+  return value.trim().toLowerCase();
+}
+
 function trimOrUndefined(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
