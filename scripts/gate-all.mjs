@@ -1,33 +1,56 @@
 // Aggregate gate runner: runs lint → typecheck → test → secret-scan → smoke
 // in sequence, via the existing package.json scripts (no gate logic duplicated
 // here). On PASS: exactly one `PASS <gate> <time>` line per gate plus the
-// vitest totals line and the SMOKE:{...} JSON line, exit 0. On FAIL: prints
-// the failing gate's last ~30 lines and exits non-zero; later gates do not
-// run. Gate definitions themselves live in package.json and stay untouched.
-import { spawn } from "node:child_process";
+// vitest totals line and the SMOKE:{...} JSON line, exit 0 — and the result is
+// cached to <workspace>/gates-last.json (PROP-3) so a later stage facing the
+// exact same clean tree may cite it instead of re-running. On FAIL: prints the
+// failing gate's last ~30 lines and exits non-zero; later gates do not run and
+// the cache file is left untouched (a stale file fails the treeHead match).
+// Gate definitions themselves live in package.json and stay untouched.
+import { spawn, spawnSync } from "node:child_process";
 import process from "node:process";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const GATES = ["lint", "typecheck", "test", "secret-scan", "smoke"];
 const FAIL_TAIL_LINES = 30;
+const TREE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+// The cache lives in the dev-team workspace (the worktree's parent directory
+// in the standard layout). The shared config.json is the single source of
+// paths for every devteam script (lib/config.mjs convention, including the
+// GV_DEVTEAM_CONFIG escape hatch), so it overrides the sibling default.
+const configPath = process.env.GV_DEVTEAM_CONFIG ?? join(TREE_ROOT, "..", "config.json");
+let workspace = join(TREE_ROOT, "..", "workspace");
+try {
+  const configured = JSON.parse(readFileSync(configPath, "utf8")).workspace;
+  if (configured) workspace = configured;
+} catch {
+  /* no readable config file — keep the sibling-layout default */
+}
 
 function runGate(name) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn("cmd", ["/c", "pnpm", name], { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
+    let bytes = 0;
     child.stdout.on("data", (chunk) => {
       output += chunk;
+      bytes += chunk.length;
     });
     child.stderr.on("data", (chunk) => {
       output += chunk;
+      bytes += chunk.length;
     });
     child.on("exit", (code) => {
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
-      resolve({ code: code ?? 1, seconds, output });
+      resolve({ code: code ?? 1, seconds, output, bytes });
     });
     child.on("error", (err) => {
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
-      resolve({ code: 1, seconds, output: `could not spawn pnpm ${name}: ${err.message}` });
+      resolve({ code: 1, seconds, output: `could not spawn pnpm ${name}: ${err.message}`, bytes });
     });
   });
 }
@@ -44,9 +67,52 @@ function vitestTotals(output) {
     .filter((line) => /^\s*Tests\s+\d+\s+(passed|failed)\b/.test(line));
 }
 
+function gitOut(args) {
+  const result = spawnSync("git", args, { cwd: TREE_ROOT, encoding: "utf8", windowsHide: true });
+  return result.status === 0 ? (result.stdout ?? "") : null;
+}
+
+// PROP-3 cache, written only after a fully passing run: which exact tree the
+// result belongs to (HEAD + clean/dirty at write time), per-gate exit code,
+// duration and output size, and the ISO write time. A later stage may cite
+// this file instead of re-running the five gates only when HEAD is unchanged
+// and the tree is still clean — anything else must re-run (prompt templates).
+function writeGateCache(results) {
+  const treeHead = gitOut(["rev-parse", "HEAD"])?.trim();
+  if (!treeHead) {
+    console.error("gates-last.json not written: git rev-parse HEAD failed");
+    return;
+  }
+  const dirty = (gitOut(["status", "--porcelain"]) ?? "").trim().length > 0;
+  const cache = {
+    treeHead,
+    dirty,
+    gates: Object.fromEntries(
+      results.map((r) => [r.name, { exit: r.code, dur_s: Number(r.seconds), out_bytes: r.bytes }]),
+    ),
+    at: new Date().toISOString(),
+  };
+  const file = join(workspace, "gates-last.json");
+  // Temp + rename, so a power cut never leaves a half-file that could pass the
+  // treeHead match (same pattern as lib/config.mjs writeJsonAtomic). The cache
+  // is best-effort: the gates have already passed, so a write failure must not
+  // fail the run.
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(cache, null, 2), "utf8");
+    renameSync(tmp, file);
+    console.error(`gates-last.json written (treeHead ${treeHead.slice(0, 12)}, dirty: ${dirty})`);
+  } catch (err) {
+    console.error(`gates-last.json not written: ${err.message}`);
+  }
+}
+
+const results = [];
 for (const gate of GATES) {
-  const { code, seconds, output } = await runGate(gate);
+  const { code, seconds, output, bytes } = await runGate(gate);
   if (code !== 0) {
+    // Failure: print the tail and exit — write NOTHING, so a cache left over
+    // from an older passing tree stays stale and fails the treeHead match.
     console.error(`FAIL ${gate} ${seconds}s`);
     const lines = output.split(/\r?\n/);
     console.error(`--- last ${FAIL_TAIL_LINES} line(s) of ${gate} output ---`);
@@ -61,4 +127,6 @@ for (const gate of GATES) {
     const smokeLine = output.split(/\r?\n/).find((line) => line.startsWith("SMOKE:"));
     if (smokeLine) console.log(smokeLine);
   }
+  results.push({ name: gate, code, seconds, bytes });
 }
+writeGateCache(results);
