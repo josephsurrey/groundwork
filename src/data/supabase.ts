@@ -10,10 +10,15 @@ import type {
   GroundworkListQueuesResult,
   GroundworkListRecentTasksResult,
   GroundworkListTaskEventsResult,
+  GroundworkNewTaskPhoto,
+  GroundworkOutboxBlobRef,
+  GroundworkOutboxPayload,
   GroundworkRole,
   GroundworkSession,
   GroundworkSetAccountEnabledResult,
   GroundworkSignInResult,
+  GroundworkStoredTask,
+  GroundworkStoredTaskEvent,
   GroundworkTask,
   GroundworkTaskEvent,
   GroundworkTaskEventPayload,
@@ -21,9 +26,12 @@ import type {
   GroundworkTaskLocation,
   GroundworkTaskQueueFilter,
   GroundworkTaskResident,
+  GroundworkTaskTagUpdate,
   GroundworkTaskTransitionResult,
   GroundworkTasks,
+  GroundworkConnectivity,
   GroundworkUser,
+  OfflineStore,
 } from "./types";
 import {
   DEFAULT_VILLAGE_KEY,
@@ -32,6 +40,12 @@ import {
   GROUNDWORK_TASK_STATUSES,
   GROUNDWORK_TASK_TEAMS,
 } from "./types";
+import {
+  createDefaultConnectivity,
+  createDefaultOfflineStore,
+  createOutboxQueue,
+  mintClientId,
+} from "./offline";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_LOCATION_SOURCES,
@@ -390,6 +404,14 @@ export interface SupabaseAdapterDeps {
   createClient?: (supabaseUrl: string, anonKey: string) => SupabaseDataClient;
   /** Injectable for tests; defaults to global fetch (F-003 edge calls). */
   fetchFn?: typeof fetch;
+  /**
+   * M4 (F-033): the durable offline store behind the outbox and the local
+   * read model; defaults to IndexedDB (the in-memory implementation where
+   * IndexedDB is absent, e.g. node tests — same seam abstraction).
+   */
+  offlineStore?: OfflineStore;
+  /** M4 (F-033): injectable connectivity; defaults to navigator-based. */
+  connectivity?: GroundworkConnectivity;
 }
 
 /**
@@ -430,6 +452,361 @@ export function createSupabaseData(
   // Captured so narrowing survives into the closures below.
   const supabaseUrl = config.supabaseUrl;
   const supabaseAnonKey = config.supabaseAnonKey;
+
+  /**
+   * M4 offline machinery (F-033, §7.9): the durable outbox + local read
+   * model. Writes apply locally and enqueue with client-minted ids; the
+   * network is attempted only when connectivity is up (the existing call
+   * sequences are untouched); offline reads serve the local model.
+   */
+  const offlineStore = deps.offlineStore ?? createDefaultOfflineStore();
+  const connectivity = deps.connectivity ?? createDefaultConnectivity();
+  const outbox = createOutboxQueue(offlineStore);
+
+  /** The local read model: tasks + events hydrated from successful online
+   * reads and updated by every optimistic apply (durable via the store). */
+  const localTasks: GroundworkStoredTask[] = [];
+  const localEvents: GroundworkStoredTaskEvent[] = [];
+  let modelLoaded: Promise<void> | null = null;
+  async function ensureModelLoaded(): Promise<void> {
+    if (modelLoaded === null) {
+      modelLoaded = (async () => {
+        const [tasks, events] = await Promise.all([
+          offlineStore.listTasks(),
+          offlineStore.listTaskEvents(),
+        ]);
+        localTasks.push(...tasks);
+        localEvents.push(...events);
+      })();
+    }
+    return modelLoaded;
+  }
+
+  /** Applies one task to the local read model and the durable store. */
+  async function applyTaskLocally(task: GroundworkTask): Promise<void> {
+    const stored = await offlineStore.putTask(task);
+    const index = localTasks.findIndex((record) => record.task.id === task.id);
+    if (index === -1) localTasks.push(stored);
+    else localTasks[index] = stored;
+  }
+
+  /** Appends one event to the local read model and the durable store. */
+  async function applyEventLocally(event: GroundworkTaskEvent): Promise<void> {
+    if (localEvents.some((record) => record.event.id === event.id)) return;
+    const stored = await offlineStore.putTaskEvent(event);
+    localEvents.push(stored);
+  }
+
+  /** Optimistic apply: task + event land in the local read model together. */
+  async function applyLocally(
+    task: GroundworkTask,
+    event: GroundworkTaskEvent,
+  ): Promise<void> {
+    await Promise.all([applyTaskLocally(task), applyEventLocally(event)]);
+  }
+
+  /** Queues photo bytes in the durable blob store; returns the local refs
+   * (the payload's photoRefs while offline — replay, F-035, uploads the
+   * bytes and substitutes the real storage paths) and the record's blobRefs
+   * (size/mime metadata only — the text-only working agreement). */
+  async function storePhotoBlobs(
+    photos: GroundworkNewTaskPhoto[],
+  ): Promise<{ refs: string[]; blobRefs: GroundworkOutboxBlobRef[] }> {
+    const refs: string[] = [];
+    const blobRefs: GroundworkOutboxBlobRef[] = [];
+    for (const photo of photos) {
+      const ref = mintClientId("photo");
+      const stored = await offlineStore.putBlob(ref, photo.bytes, {
+        filename: photo.filename,
+        mime: photo.mime,
+      });
+      refs.push(stored.ref);
+      blobRefs.push(stored);
+    }
+    return { refs, blobRefs };
+  }
+
+  /** Queues a failed network write (F-033): the record carries everything
+   * replay (F-035) needs, marked failed with the error; the write is NOT
+   * applied locally — the caller was told unavailable, and F-035's flush
+   * applies it when the replay succeeds. */
+  async function queueFailedRecord(
+    input: {
+      kind: "create-task" | "lifecycle-event";
+      payload: GroundworkOutboxPayload;
+    },
+    message: string,
+    blobRefs: GroundworkOutboxBlobRef[] = [],
+  ): Promise<{ ok: false; reason: "unavailable"; message: string }> {
+    const record = await outbox.enqueue({
+      kind: input.kind,
+      payload: input.payload,
+      ...(blobRefs.length > 0 ? { blobRefs } : {}),
+    });
+    await outbox.markFailed(record.id, message);
+    return { ok: false, reason: "unavailable", message };
+  }
+
+  /** Offline reads serve the local read model with the same ordering and
+   * filter semantics as the stub's in-memory reads (§7.15 phase 1). */
+  function copyLocalTask(task: GroundworkTask): GroundworkTask {
+    return {
+      ...task,
+      photoRefs: [...task.photoRefs],
+      location: { ...task.location },
+      resident: task.resident === undefined ? undefined : { ...task.resident },
+      specialtyTags:
+        task.specialtyTags === undefined ? undefined : [...task.specialtyTags],
+    };
+  }
+
+  function localRecentTasks(bounded: number): GroundworkTask[] {
+    return [...localTasks]
+      .sort((a, b) =>
+        a.task.createdAt === b.task.createdAt
+          ? b.seq - a.seq
+          : b.task.createdAt.localeCompare(a.task.createdAt),
+      )
+      .slice(0, bounded)
+      .map((record) => copyLocalTask(record.task));
+  }
+
+  function localQueues(filter: GroundworkTaskQueueFilter): GroundworkTask[] {
+    const includeDone = filter.includeDone === true;
+    return [...localTasks]
+      .filter((record) => includeDone || record.task.status !== "done")
+      .filter((record) => {
+        if (filter.team === undefined) return true;
+        if (filter.team === "untagged") return record.task.team === undefined;
+        return record.task.team === filter.team;
+      })
+      .filter((record) =>
+        filter.specialtyTag === undefined
+          ? true
+          : (record.task.specialtyTags ?? []).includes(filter.specialtyTag),
+      )
+      .sort((a, b) =>
+        a.task.createdAt === b.task.createdAt
+          ? a.seq - b.seq
+          : a.task.createdAt.localeCompare(b.task.createdAt),
+      )
+      .map((record) => copyLocalTask(record.task));
+  }
+
+  function localEventsFor(taskId: string): GroundworkTaskEvent[] {
+    return localEvents
+      .filter((record) => record.event.taskId === taskId)
+      .sort((a, b) => a.seq - b.seq)
+      .map((record) => ({
+        ...record.event,
+        payload: {
+          ...record.event.payload,
+          ...(record.event.payload.photoRefs === undefined
+            ? {}
+            : { photoRefs: [...record.event.payload.photoRefs] }),
+          ...(record.event.payload.specialtyTags === undefined
+            ? {}
+            : { specialtyTags: [...record.event.payload.specialtyTags] }),
+        },
+      }));
+  }
+
+  /** The village-scoped task from the local read model (offline reads and
+   * offline transitions; the online path reads the row over the network). */
+  function findLocalTask(id: string): GroundworkTask | undefined {
+    const normalized = id.trim();
+    return localTasks.find((record) => record.task.id === normalized)?.task;
+  }
+
+  /** Hydrates the local read model from a successful online read; tasks
+   * referenced by pending/failed outbox records keep their local-first
+   * version — hydration never overwrites unsynced work (F-033). */
+  async function hydrateTasks(rows: SupabaseTaskRow[]): Promise<void> {
+    const localFirst = await outbox.referencedTaskIds();
+    for (const row of rows) {
+      if (localFirst.has(row.id)) continue;
+      await applyTaskLocally(rowToTask(row));
+    }
+  }
+
+  async function hydrateEvents(rows: SupabaseTaskEventRow[]): Promise<void> {
+    for (const row of rows) {
+      await applyEventLocally(rowToEvent(row));
+    }
+  }
+
+  const invalidInput = (message: string) =>
+    ({ ok: false, reason: "invalid-input", message }) as const;
+
+  /**
+   * §7.9 (F-033): offline transitions apply to the local read model and
+   * queue; the network is never attempted. The rules mirror the online
+   * path's checks exactly (status legality, permissions, validation) so an
+   * offline decision matches what the server would decide; a task the local
+   * model has never seen refuses with not-found — the model only knows what
+   * it has read (hydration, F-033) or applied (optimistic capture).
+   */
+  async function applyOfflineTransition(
+    id: string,
+    kind: "claim" | "assign" | "release" | "complete" | "tags",
+    argument: string | GroundworkCompleteTaskInput | GroundworkTaskTagUpdate | undefined,
+    actor: GroundworkUser,
+  ): Promise<GroundworkTaskTransitionResult> {
+    const task = findLocalTask(id);
+    if (task === undefined) {
+      return {
+        ok: false,
+        reason: "not-found",
+        message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+      };
+    }
+    switch (kind) {
+      case "claim": {
+        if (task.status !== "new") {
+          return invalidInput(taskTransitionRefusal("claim", task.status));
+        }
+        // F-025: the session identity is stored canonical (trim + lowercase).
+        const ownerId = normalizeIdentity(actor.email);
+        task.status = "assigned";
+        task.ownerId = ownerId;
+        return commitOfflineTransition(
+          task,
+          buildLifecycleEvent({
+            taskId: task.id,
+            type: "claimed",
+            actorId: ownerId,
+            payload: { ownerId },
+          }),
+        );
+      }
+      case "assign": {
+        const assignee =
+          typeof argument === "string" ? normalizeIdentity(argument) : "";
+        if (assignee.length === 0) {
+          return invalidInput(TASK_LIFECYCLE_MESSAGES.assignNeedsPerson);
+        }
+        if (task.status === "done") {
+          return invalidInput(taskTransitionRefusal("assign", "done"));
+        }
+        task.status = "assigned";
+        task.ownerId = assignee;
+        return commitOfflineTransition(
+          task,
+          buildLifecycleEvent({
+            taskId: task.id,
+            type: "assigned",
+            actorId: normalizeIdentity(actor.email),
+            payload: { ownerId: assignee },
+          }),
+        );
+      }
+      case "release": {
+        if (task.status !== "assigned") {
+          return invalidInput(taskTransitionRefusal("release", task.status));
+        }
+        const isOwner = task.ownerId === normalizeIdentity(actor.email);
+        if (!isOwner && actor.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_OWNER_PERMISSION_MESSAGES.release,
+          };
+        }
+        const previousOwnerId = task.ownerId ?? "";
+        task.status = "new";
+        task.ownerId = undefined;
+        return commitOfflineTransition(
+          task,
+          buildLifecycleEvent({
+            taskId: task.id,
+            type: "released",
+            actorId: normalizeIdentity(actor.email),
+            payload: { previousOwnerId },
+          }),
+        );
+      }
+      case "complete": {
+        if (task.status !== "assigned") {
+          return invalidInput(taskTransitionRefusal("complete", task.status));
+        }
+        const isOwner = task.ownerId === normalizeIdentity(actor.email);
+        if (!isOwner && actor.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_OWNER_PERMISSION_MESSAGES.complete,
+          };
+        }
+        const validated = validateCompleteTask(
+          (argument ?? {}) as GroundworkCompleteTaskInput,
+        );
+        if (!validated.ok) return invalidInput(validated.message);
+        const { refs, blobRefs } = await storePhotoBlobs(validated.value.photos);
+        const payload: GroundworkTaskEventPayload = { photoRefs: refs };
+        if (validated.value.note !== undefined) {
+          payload.note = validated.value.note;
+        }
+        task.status = "done";
+        return commitOfflineTransition(
+          task,
+          buildLifecycleEvent({
+            taskId: task.id,
+            type: "completed",
+            actorId: normalizeIdentity(actor.email),
+            payload,
+          }),
+          blobRefs,
+        );
+      }
+      case "tags": {
+        const validated = validateTaskTags(
+          (argument ?? {}) as GroundworkTaskTagUpdate,
+        );
+        if (!validated.ok) return invalidInput(validated.message);
+        if (validated.value.team !== undefined) {
+          task.team =
+            validated.value.team === null ? undefined : validated.value.team;
+        }
+        if (validated.value.specialtyTags !== undefined) {
+          task.specialtyTags =
+            validated.value.specialtyTags.length > 0
+              ? validated.value.specialtyTags
+              : undefined;
+        }
+        return commitOfflineTransition(
+          task,
+          buildLifecycleEvent({
+            taskId: task.id,
+            type: "tagged",
+            actorId: normalizeIdentity(actor.email),
+            payload: {
+              team: task.team ?? null,
+              specialtyTags: task.specialtyTags ?? [],
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  /**
+   * Optimistic local apply + the pending outbox record for one offline
+   * transition (§7.9, F-033). The dispatcher mutates the local model's task
+   * object before committing; copies go into the record and the result.
+   */
+  async function commitOfflineTransition(
+    task: GroundworkTask,
+    event: GroundworkTaskEvent,
+    blobRefs: GroundworkOutboxBlobRef[] = [],
+  ): Promise<GroundworkTaskTransitionResult> {
+    await applyLocally(task, event);
+    await outbox.enqueue({
+      kind: "lifecycle-event",
+      payload: { event, taskAfter: copyLocalTask(task) },
+      ...(blobRefs.length > 0 ? { blobRefs } : {}),
+    });
+    return { ok: true, task: copyLocalTask(task) };
+  }
 
   function roleFromMetadata(value: unknown): GroundworkRole {
     return GROUNDWORK_ROLES.find((role) => role === value) ?? "gardening-team";
@@ -578,25 +955,43 @@ export function createSupabaseData(
   }
 
   /**
-   * Appends one lifecycle event row (§7.4). Event-first ordering in the
+   * Builds one lifecycle event with a client-minted id (F-033: minted once
+   * at transition time so every outbox record is self-contained and a
+   * failed attempt's replay reuses the same id — §7.9).
+   */
+  function buildLifecycleEvent(input: {
+    taskId: string;
+    type: GroundworkTaskEventType;
+    actorId: string;
+    payload: GroundworkTaskEventPayload;
+  }): GroundworkTaskEvent {
+    return {
+      id: newEventId(),
+      taskId: input.taskId,
+      type: input.type,
+      actorId: input.actorId,
+      at: new Date().toISOString(),
+      payload: input.payload,
+    };
+  }
+
+  /**
+   * Inserts one lifecycle event row (§7.4). Event-first ordering in the
    * mutations: §7.5's who-marked-done record (and every transition record)
    * must never be lost, so the event lands before the status change; a
    * failed status update then leaves an event without a transition, which
    * queue views ignore because they read the tasks table.
    */
-  async function appendTaskEvent(event: {
-    taskId: string;
-    type: GroundworkTaskEventType;
-    actorId: string;
-    payload: GroundworkTaskEventPayload;
-  }): Promise<{ ok: true } | { ok: false; message: string }> {
+  async function insertTaskEvent(
+    event: GroundworkTaskEvent,
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
     const { error } = await client.from("task_events").insert({
-      id: newEventId(),
+      id: event.id,
       task_id: event.taskId,
       village_key: DEFAULT_VILLAGE_KEY,
       type: event.type,
       actor_id: event.actorId,
-      at: new Date().toISOString(),
+      at: event.at,
       payload: event.payload,
     });
     return error === null
@@ -619,11 +1014,9 @@ export function createSupabaseData(
       : { ok: false, message: `Could not update the task: ${error.message}` };
   }
 
-  const unavailableTaskEvent = (message: string) =>
-    ({ ok: false, reason: "unavailable", message }) as const;
-
   const tasks: GroundworkTasks = {
     async createTask(input): Promise<GroundworkCreateTaskResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) {
         return signedOut("Sign in to capture tasks");
@@ -639,6 +1032,50 @@ export function createSupabaseData(
       const value = validated.value;
       const id = newTaskId();
       const createdAt = new Date().toISOString();
+      const actorId = normalizeIdentity(user.email);
+      /**
+       * The ids are minted once, up front (F-033 deliverable 2): every path
+       * — the local read model, the outbox record, and a queued retry after
+       * a failed network attempt — reuses them, so replay (F-035) inserts
+       * the same ids the original attempt used (idempotent; the additive
+       * unique keys are F-035's migration concern).
+       */
+      const createdEvent: GroundworkTaskEvent = {
+        id: newEventId(),
+        taskId: id,
+        type: "created",
+        actorId,
+        at: new Date().toISOString(),
+        payload: { description: value.description },
+      };
+      const buildTask = (photoRefs: string[]): GroundworkTask => ({
+        id,
+        villageKey: DEFAULT_VILLAGE_KEY,
+        description: value.description,
+        photoRefs,
+        location: value.location,
+        status: "new",
+        resident: value.resident,
+        createdBy: actorId,
+        createdAt,
+      });
+
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline capture applies locally and queues; the
+        // network is never attempted. Photo bytes land in the durable blob
+        // store and the payload's photoRefs point at the blob refs until
+        // replay (F-035) substitutes the uploaded storage paths.
+        const { refs, blobRefs } = await storePhotoBlobs(value.photos);
+        const task = buildTask(refs);
+        await applyLocally(task, createdEvent);
+        await outbox.enqueue({
+          kind: "create-task",
+          payload: { task, createdEvent },
+          ...(blobRefs.length > 0 ? { blobRefs } : {}),
+        });
+        return { ok: true, task };
+      }
+
       // Photos upload before the row insert: a task row never points at a
       // missing object. A rejected insert may orphan uploaded objects —
       // acceptable, storage objects without a task row are inert.
@@ -649,11 +1086,9 @@ export function createSupabaseData(
           .from(TASK_PHOTO_BUCKET)
           .upload(path, photo.bytes, { contentType: photo.mime });
         if (error !== null) {
-          return {
-            ok: false,
-            reason: "unavailable",
-            message: `Could not save the photo: ${error.message}`,
-          };
+          return await queueFailedCreateTask(
+            `Could not save the photo: ${error.message}`,
+          );
         }
         photoRefs.push(path);
       }
@@ -676,47 +1111,61 @@ export function createSupabaseData(
         resident_unit: value.resident?.unit ?? null,
         resident_lumin_ref: value.resident?.luminRef ?? null,
         resident_requester_name: value.resident?.requesterName ?? null,
-        created_by: normalizeIdentity(user.email),
+        created_by: actorId,
         created_at: createdAt,
       });
       if (error !== null) {
-        return {
-          ok: false,
-          reason: "unavailable",
-          message: `Could not save the task: ${error.message}`,
-        };
+        return await queueFailedCreateTask(
+          `Could not save the task: ${error.message}`,
+        );
       }
       // §7.4: creation is recorded like every later transition (F-021).
       // The row is already saved, so a failed event insert is reported as
-      // unavailable rather than silently dropped (a retry re-captures, and
-      // the duplicate is correctable per §7.17; M4's outbox makes the pair
-      // atomic, §7.9).
-      const appended = await appendTaskEvent({
-        taskId: id,
-        type: "created",
-        actorId: normalizeIdentity(user.email),
-        payload: { description: value.description },
+      // unavailable rather than silently dropped — the created event is
+      // queued failed (below) so the flush (F-035) completes the pair.
+      const { error: eventError } = await client.from("task_events").insert({
+        id: createdEvent.id,
+        task_id: createdEvent.taskId,
+        village_key: DEFAULT_VILLAGE_KEY,
+        type: createdEvent.type,
+        actor_id: createdEvent.actorId,
+        at: createdEvent.at,
+        payload: createdEvent.payload,
       });
-      if (!appended.ok) {
-        return unavailableTaskEvent(appended.message);
+      if (eventError !== null) {
+        return await queueFailedCreateTask(
+          `Could not save the task event: ${eventError.message}`,
+        );
       }
-      return {
-        ok: true,
-        task: {
-          id,
-          villageKey: DEFAULT_VILLAGE_KEY,
-          description: value.description,
-          photoRefs,
-          location: value.location,
-          status: "new",
-          resident: value.resident,
-          createdBy: normalizeIdentity(user.email),
-          createdAt,
-        },
-      };
+      // §7.9 (F-033): optimistic local apply, then the synced outbox record
+      // (the network write already succeeded).
+      const task = buildTask(photoRefs);
+      await applyLocally(task, createdEvent);
+      const record = await outbox.enqueue({
+        kind: "create-task",
+        payload: { task, createdEvent },
+      });
+      await outbox.markSynced(record.id);
+      return { ok: true, task };
+
+      /** Queues a failed network write and reports it unavailable (the
+       * pre-M4 contract): photo bytes land in the blob store and the record
+       * carries blob refs as the payload's photoRefs, ready for replay. */
+      async function queueFailedCreateTask(
+        message: string,
+      ): Promise<GroundworkCreateTaskResult> {
+        const { refs, blobRefs } = await storePhotoBlobs(value.photos);
+        const failure = await queueFailedRecord(
+          { kind: "create-task", payload: { task: buildTask(refs), createdEvent } },
+          message,
+          blobRefs,
+        );
+        return failure;
+      }
     },
 
     async listRecentTasks(limit): Promise<GroundworkListRecentTasksResult> {
+      await ensureModelLoaded();
       const { data } = await client.auth.getSession();
       if (data.session === null) {
         return signedOut("Sign in to see recent tasks");
@@ -724,6 +1173,10 @@ export function createSupabaseData(
       const bounded = Number.isFinite(limit)
         ? Math.max(0, Math.floor(limit))
         : 0;
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline reads serve the local read model.
+        return { ok: true, tasks: localRecentTasks(bounded) };
+      }
       const { data: rows, error } = await client
         .from("tasks")
         .select()
@@ -737,6 +1190,9 @@ export function createSupabaseData(
           message: `Could not load tasks: ${error.message}`,
         };
       }
+      // F-033: hydrate the local read model from the successful read so a
+      // later offline read sees the same tasks.
+      await hydrateTasks(rows ?? []);
       return { ok: true, tasks: (rows ?? []).map(rowToTask) };
     },
 
@@ -749,9 +1205,15 @@ export function createSupabaseData(
     async listQueues(
       filter = {} as GroundworkTaskQueueFilter,
     ): Promise<GroundworkListQueuesResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) {
         return signedOut("Sign in to see the queues");
+      }
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline reads serve the local read model (same
+        // ordering and filter semantics as the online query, D4).
+        return { ok: true, tasks: localQueues(filter) };
       }
       const { data: rows, error } = await client
         .from("tasks")
@@ -779,13 +1241,21 @@ export function createSupabaseData(
             ? true
             : (task.specialtyTags ?? []).includes(filter.specialtyTag),
         );
+      // F-033: hydrate the local read model from the successful read so a
+      // later offline read sees the same tasks.
+      await hydrateTasks(rows ?? []);
       return { ok: true, tasks: queues };
     },
 
     /** §7.3 claim: any signed-in staff, only from "new" (F-021). */
     async claimTask(id): Promise<GroundworkTaskTransitionResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to claim tasks");
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline transitions apply locally and queue.
+        return applyOfflineTransition(id, "claim", undefined, user);
+      }
       const task = await readTaskRow(id);
       if (!task.ok) return task;
       if (task.row.status !== "new") {
@@ -798,22 +1268,42 @@ export function createSupabaseData(
       // F-025: the session identity is stored canonical (trim + lowercase),
       // matching the account email on the data seam.
       const ownerId = normalizeIdentity(user.email);
-      const appended = await appendTaskEvent({
+      const taskAfter = rowToTask({
+        ...task.row,
+        status: "assigned",
+        owner_id: ownerId,
+      });
+      const event = buildLifecycleEvent({
         taskId: task.row.id,
         type: "claimed",
         actorId: ownerId,
         payload: { ownerId },
       });
-      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const inserted = await insertTaskEvent(event);
+      if (!inserted.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          inserted.message,
+        );
+      }
       const updated = await updateTaskRow(task.row.id, {
         status: "assigned",
         owner_id: ownerId,
       });
-      if (!updated.ok) return unavailableTaskEvent(updated.message);
-      return {
-        ok: true,
-        task: rowToTask({ ...task.row, status: "assigned", owner_id: ownerId }),
-      };
+      if (!updated.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          updated.message,
+        );
+      }
+      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
+      await applyLocally(taskAfter, event);
+      const record = await outbox.enqueue({
+        kind: "lifecycle-event",
+        payload: { event, taskAfter },
+      });
+      await outbox.markSynced(record.id);
+      return { ok: true, task: taskAfter };
     },
 
     /** §7.3 assign: PM-only, from "new" or a re-assign (F-021). The target
@@ -821,6 +1311,7 @@ export function createSupabaseData(
      * the seam validates the id shape only — existence is not verifiable
      * client-side against auth.users. */
     async assignTask(id, userId): Promise<GroundworkTaskTransitionResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to assign tasks");
       if (user.role !== "property-manager") {
@@ -840,6 +1331,10 @@ export function createSupabaseData(
           message: TASK_LIFECYCLE_MESSAGES.assignNeedsPerson,
         };
       }
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline transitions apply locally and queue.
+        return applyOfflineTransition(id, "assign", assignee, user);
+      }
       const task = await readTaskRow(id);
       if (!task.ok) return task;
       if (rowStatus(task.row) === "done") {
@@ -849,28 +1344,53 @@ export function createSupabaseData(
           message: taskTransitionRefusal("assign", "done"),
         };
       }
-      const appended = await appendTaskEvent({
+      const taskAfter = rowToTask({
+        ...task.row,
+        status: "assigned",
+        owner_id: assignee,
+      });
+      const event = buildLifecycleEvent({
         taskId: task.row.id,
         type: "assigned",
         actorId: normalizeIdentity(user.email),
         payload: { ownerId: assignee },
       });
-      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const inserted = await insertTaskEvent(event);
+      if (!inserted.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          inserted.message,
+        );
+      }
       const updated = await updateTaskRow(task.row.id, {
         status: "assigned",
         owner_id: assignee,
       });
-      if (!updated.ok) return unavailableTaskEvent(updated.message);
-      return {
-        ok: true,
-        task: rowToTask({ ...task.row, status: "assigned", owner_id: assignee }),
-      };
+      if (!updated.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          updated.message,
+        );
+      }
+      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
+      await applyLocally(taskAfter, event);
+      const record = await outbox.enqueue({
+        kind: "lifecycle-event",
+        payload: { event, taskAfter },
+      });
+      await outbox.markSynced(record.id);
+      return { ok: true, task: taskAfter };
     },
 
     /** D3 release: current owner or PM returns the task to "new". */
     async releaseTask(id): Promise<GroundworkTaskTransitionResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to release tasks");
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline transitions apply locally and queue.
+        return applyOfflineTransition(id, "release", undefined, user);
+      }
       const task = await readTaskRow(id);
       if (!task.ok) return task;
       const status = rowStatus(task.row);
@@ -894,22 +1414,38 @@ export function createSupabaseData(
         };
       }
       const previousOwnerId = task.row.owner_id ?? "";
-      const appended = await appendTaskEvent({
+      const taskAfter = rowToTask({ ...task.row, status: "new", owner_id: null });
+      const event = buildLifecycleEvent({
         taskId: task.row.id,
         type: "released",
         actorId: normalizeIdentity(user.email),
         payload: { previousOwnerId },
       });
-      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const inserted = await insertTaskEvent(event);
+      if (!inserted.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          inserted.message,
+        );
+      }
       const updated = await updateTaskRow(task.row.id, {
         status: "new",
         owner_id: null,
       });
-      if (!updated.ok) return unavailableTaskEvent(updated.message);
-      return {
-        ok: true,
-        task: rowToTask({ ...task.row, status: "new", owner_id: null }),
-      };
+      if (!updated.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          updated.message,
+        );
+      }
+      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
+      await applyLocally(taskAfter, event);
+      const record = await outbox.enqueue({
+        kind: "lifecycle-event",
+        payload: { event, taskAfter },
+      });
+      await outbox.markSynced(record.id);
+      return { ok: true, task: taskAfter };
     },
 
     /** §7.5/D2 completion: owner or PM, only from "assigned" (F-021). */
@@ -917,8 +1453,13 @@ export function createSupabaseData(
       id,
       input = {} as GroundworkCompleteTaskInput,
     ): Promise<GroundworkTaskTransitionResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to complete tasks");
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline transitions apply locally and queue.
+        return applyOfflineTransition(id, "complete", input, user);
+      }
       const task = await readTaskRow(id);
       if (!task.ok) return task;
       const status = rowStatus(task.row);
@@ -949,6 +1490,16 @@ export function createSupabaseData(
           message: validated.message,
         };
       }
+      /** The completed event's payload: refs plus the optional note (§7.5). */
+      const completedPayload = (
+        photoRefs: string[],
+      ): GroundworkTaskEventPayload => {
+        const payload: GroundworkTaskEventPayload = { photoRefs };
+        if (validated.value.note !== undefined) {
+          payload.note = validated.value.note;
+        }
+        return payload;
+      };
       // Completion photos upload before the event: an event never points at
       // a missing object (same rule as capture photos, F-007).
       const photoRefs: string[] = [];
@@ -958,28 +1509,61 @@ export function createSupabaseData(
           .from(TASK_PHOTO_BUCKET)
           .upload(path, photo.bytes, { contentType: photo.mime });
         if (error !== null) {
-          return {
-            ok: false,
-            reason: "unavailable",
-            message: `Could not save the photo: ${error.message}`,
-          };
+          // F-033: the completion queues failed — all photo bytes land in
+          // the durable blob store (the flush, F-035, re-uploads them; the
+          // deterministic paths make the re-upload idempotent) and the
+          // payload's photoRefs point at the blob refs.
+          const { refs, blobRefs } = await storePhotoBlobs(
+            validated.value.photos,
+          );
+          return await queueFailedRecord(
+            {
+              kind: "lifecycle-event",
+              payload: {
+                event: buildLifecycleEvent({
+                  taskId: task.row.id,
+                  type: "completed",
+                  actorId: normalizeIdentity(user.email),
+                  payload: completedPayload(refs),
+                }),
+                taskAfter: rowToTask({ ...task.row, status: "done" }),
+              },
+            },
+            `Could not save the photo: ${error.message}`,
+            blobRefs,
+          );
         }
         photoRefs.push(path);
       }
-      const payload: GroundworkTaskEventPayload = { photoRefs };
-      if (validated.value.note !== undefined) {
-        payload.note = validated.value.note;
-      }
-      const appended = await appendTaskEvent({
+      const taskAfter = rowToTask({ ...task.row, status: "done" });
+      const event = buildLifecycleEvent({
         taskId: task.row.id,
         type: "completed",
         actorId: normalizeIdentity(user.email),
-        payload,
+        payload: completedPayload(photoRefs),
       });
-      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const inserted = await insertTaskEvent(event);
+      if (!inserted.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          inserted.message,
+        );
+      }
       const updated = await updateTaskRow(task.row.id, { status: "done" });
-      if (!updated.ok) return unavailableTaskEvent(updated.message);
-      return { ok: true, task: rowToTask({ ...task.row, status: "done" }) };
+      if (!updated.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          updated.message,
+        );
+      }
+      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
+      await applyLocally(taskAfter, event);
+      const record = await outbox.enqueue({
+        kind: "lifecycle-event",
+        payload: { event, taskAfter },
+      });
+      await outbox.markSynced(record.id);
+      return { ok: true, task: taskAfter };
     },
 
     /** D3 tag correction: PM-only, any lifecycle stage (§7.17). */
@@ -987,6 +1571,7 @@ export function createSupabaseData(
       id,
       update,
     ): Promise<GroundworkTaskTransitionResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to change task tags");
       if (user.role !== "property-manager") {
@@ -1004,6 +1589,10 @@ export function createSupabaseData(
           message: validated.message,
         };
       }
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline transitions apply locally and queue.
+        return applyOfflineTransition(id, "tags", update, user);
+      }
       const task = await readTaskRow(id);
       if (!task.ok) return task;
       const team =
@@ -1016,28 +1605,61 @@ export function createSupabaseData(
         validated.value.specialtyTags !== undefined
           ? validated.value.specialtyTags
           : (task.row.specialty_tags ?? []);
-      const appended = await appendTaskEvent({
+      const taskAfter = rowToTask({
+        ...task.row,
+        team,
+        specialty_tags: specialtyTags,
+      });
+      const event = buildLifecycleEvent({
         taskId: task.row.id,
         type: "tagged",
         actorId: normalizeIdentity(user.email),
         payload: { team, specialtyTags },
       });
-      if (!appended.ok) return unavailableTaskEvent(appended.message);
+      const inserted = await insertTaskEvent(event);
+      if (!inserted.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          inserted.message,
+        );
+      }
       const updated = await updateTaskRow(task.row.id, {
         team,
         specialty_tags: specialtyTags,
       });
-      if (!updated.ok) return unavailableTaskEvent(updated.message);
-      return {
-        ok: true,
-        task: rowToTask({ ...task.row, team, specialty_tags: specialtyTags }),
-      };
+      if (!updated.ok) {
+        return await queueFailedRecord(
+          { kind: "lifecycle-event", payload: { event, taskAfter } },
+          updated.message,
+        );
+      }
+      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
+      await applyLocally(taskAfter, event);
+      const record = await outbox.enqueue({
+        kind: "lifecycle-event",
+        payload: { event, taskAfter },
+      });
+      await outbox.markSynced(record.id);
+      return { ok: true, task: taskAfter };
     },
 
     /** §7.4 event history, oldest → newest (F-021). */
     async listTaskEvents(id): Promise<GroundworkListTaskEventsResult> {
+      await ensureModelLoaded();
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to see task history");
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline reads serve the local read model.
+        const local = findLocalTask(id);
+        if (local === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        return { ok: true, events: localEventsFor(local.id) };
+      }
       const task = await readTaskRow(id);
       if (!task.ok) return task;
       const { data: rows, error } = await client
@@ -1053,6 +1675,8 @@ export function createSupabaseData(
           message: `Could not load the task history: ${error.message}`,
         };
       }
+      // F-033: hydrate the local read model from the successful read.
+      await hydrateEvents(rows ?? []);
       return { ok: true, events: (rows ?? []).map(rowToEvent) };
     },
   };
@@ -1116,6 +1740,12 @@ export function createSupabaseData(
           data.subscription.unsubscribe();
         };
       },
+    },
+
+    /** M4 (F-033, §7.9): connectivity state + the durable outbox view. */
+    offline: {
+      connectivity,
+      listRecords: () => outbox.list(),
     },
   };
 }
