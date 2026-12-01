@@ -445,7 +445,9 @@ enforces).
   optional polish / standing risks per prior verdicts — no action. (d) The
   AGENTS.md "Current state" stamp-before-stage-review-verdict convention
   (the PROP-5 line, 2026-12-01 amendment above) was applied for M3 as well:
-  the stamp was written before the F-024 stage-review verdict, which has
-  since confirmed it (`nextStageOk: true`). (e) Joseph's standing async item
+  the stamp (this checkpoint's commit) was written ahead of the
+  stage-review verdict on this checkpoint, while the F-024 verify verdict —
+  already written by then, per its own note (4) — had confirmed the state
+  the stamp records (`nextStageOk: true`). (e) Joseph's standing async item
   per `docs/testing/m3.md`'s human-must-check (§7.13): the real-phone HTTPS
   field pass (camera/GPS/360px ergonomics) — routine, not a blocker.

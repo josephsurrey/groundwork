@@ -84,6 +84,17 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(amendments).toMatch(/optional\s+polish\s+\/\s+standing\s+risks/);
     // (d) the stamp-before-verdict convention applied for M3 as well.
     expect(amendments).toMatch(/applied\s+for\s+M3\s+as\s+well/);
+    // (d) chronology, corrected by the F-026 tester pass: the F-024 verify
+    // verdict (already written 2026-12-01) preceded the stamp commit
+    // (2026-12-02), which in turn precedes the stage-review verdict on this
+    // checkpoint. The earlier wording ("the stamp was written before the
+    // F-024 stage-review verdict") was chronologically impossible for a
+    // stamp that cites that verdict — pinned out below.
+    expect(amendments).toMatch(/ahead\s+of\s+the\s+stage-review/);
+    expect(amendments).toMatch(/note\s+\(4\)/);
+    expect(amendments).not.toMatch(
+      /stamp\s+was\s+written\s+before\s+the\s+F-024/,
+    );
     // (e) Joseph's standing async real-phone field pass, routine.
     expect(amendments).toMatch(/real-phone\s+HTTPS\s+field\s+pass/);
   });
