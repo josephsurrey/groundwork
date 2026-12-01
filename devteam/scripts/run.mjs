@@ -578,18 +578,119 @@ async function halt(reason, kind) {
 
 // ---------------------------------------------------------------- verdict files
 
-const TEST_VERDICT_SHAPE = `{ "verdict": "PASS" | "FAIL", "summary": "...", "requiredFixes": ["..."], "humanReviewNeeded": true|false }`;
-const PM_VERDICT_SHAPE = `{ "decision": "APPROVE"|"REJECT"|"ESCALATE", "rationale": "...", "requiredChanges": ["..."], "nextStageOk": true|false, "humanReviewNeeded": true|false, "notes": "..." }`;
+export const TEST_VERDICT_SHAPE = `{ "verdict": "PASS" | "FAIL", "summary": "...", "requiredFixes": ["..."], "humanReviewNeeded": true|false }`;
+export const PM_VERDICT_SHAPE = `{ "decision": "APPROVE"|"REJECT"|"ESCALATE", "rationale": "...", "requiredChanges": ["..."], "nextStageOk": true|false, "humanReviewNeeded": true|false, "notes": "..." }`;
 
-async function getVerdict(agent, feature, kind, promptFn) {
-  const file = join(featureDir(feature), kind === "test" ? "test-verdict.json" : "pm-verdict.json");
+// F-027 (PROP-11): extraction bounds. A verdict JSON is small; the caps keep a
+// pathological final message (thousands of braces) from turning the scan into
+// an unbounded parse loop. Spans larger than MAX_EXTRACT_SPAN_CHARS are never
+// a verdict; after MAX_EXTRACT_ATTEMPTS parse attempts the message is treated
+// as having no extractable verdict (the nudge path runs, as before).
+const MAX_EXTRACT_SPAN_CHARS = 8192;
+const MAX_EXTRACT_ATTEMPTS = 500;
+const VERDICT_FIELDS = {
+  test: {
+    keys: ["verdict", "summary", "requiredFixes", "humanReviewNeeded"],
+    enums: { verdict: ["PASS", "FAIL"] },
+    booleans: ["humanReviewNeeded"],
+    strings: ["summary"],
+    stringArrays: ["requiredFixes"],
+  },
+  pm: {
+    keys: ["decision", "rationale", "requiredChanges", "nextStageOk", "humanReviewNeeded", "notes"],
+    enums: { decision: ["APPROVE", "REJECT", "ESCALATE"] },
+    booleans: ["nextStageOk", "humanReviewNeeded"],
+    strings: ["rationale", "notes"],
+    stringArrays: ["requiredChanges"],
+  },
+};
+
+const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** Every balanced {...} span in `text` (string-aware, innermost first). */
+function jsonSpans(text) {
+  const spans = [];
+  const stack = [];
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "{") stack.push(i);
+    else if (ch === "}" && stack.length) spans.push(text.slice(stack.pop(), i + 1));
+  }
+  return spans;
+}
+
+/**
+ * Extract + strictly validate a verdict object from an agent's final assistant
+ * message (F-027, PROP-11). Candidates are balanced {...} spans (code fences
+ * are just surrounding prose to the scanner); the FIRST candidate that
+ * strictly matches the kind's shape constant wins. "Strictly" means exactly
+ * the shape's keys with exact types/enum values — a malformed extract is
+ * discarded (returns null) so the proven nudge path runs. This is a retrieval
+ * optimization, never a second chance to approve a malformed verdict.
+ */
+export function extractVerdict(message, kind) {
+  const spec = VERDICT_FIELDS[kind];
+  if (!spec || typeof message !== "string" || !message.includes("{")) return null;
+  let attempts = 0;
+  for (const span of jsonSpans(message)) {
+    if (span.length > MAX_EXTRACT_SPAN_CHARS) continue;
+    if (++attempts > MAX_EXTRACT_ATTEMPTS) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(span);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const keys = Object.keys(parsed);
+    if (keys.length !== spec.keys.length || !spec.keys.every((k) => keys.includes(k))) continue;
+    if (Object.entries(spec.enums).some(([k, allowed]) => !allowed.includes(parsed[k]))) continue;
+    if (spec.booleans.some((k) => typeof parsed[k] !== "boolean")) continue;
+    if (spec.strings.some((k) => typeof parsed[k] !== "string")) continue;
+    if (spec.stringArrays.some((k) => !isStringArray(parsed[k]))) continue;
+    return parsed;
+  }
+  return null;
+}
+
+/** Fetch the agent's verdict file, extracting it from the final message first. */
+export async function getVerdict(agent, feature, kind, finalMessage, context = {}) {
+  const cfg = context.config ?? config;
+  const logFn = context.log ?? log;
+  const turnFn = context.turn ?? turn;
+  const read = context.readJsonIfExists ?? readJsonIfExists;
+  const dir = join(cfg.workspace, "features", feature.id);
+  const file = join(dir, kind === "test" ? "test-verdict.json" : "pm-verdict.json");
   const shape = kind === "test" ? TEST_VERDICT_SHAPE : PM_VERDICT_SHAPE;
 
-  let verdict = readJsonIfExists(file);
+  let verdict = read(file);
+  if (!verdict && finalMessage) {
+    // F-027 (PROP-11): when the agent finishes without writing the file, the
+    // verdict JSON is usually already in the finished turn's final message —
+    // extract it here instead of spending a full nudge turn re-asking for it
+    // (measured ~1.77M input tokens re-spent across ~14-16 nudge events in one
+    // batch). Strict validation only: on any failure the nudge below runs
+    // exactly as before.
+    const extracted = extractVerdict(finalMessage, kind);
+    if (extracted) {
+      writeJsonAtomic(file, extracted);
+      logFn("  verdict extracted from final message (nudge saved)");
+      verdict = extracted;
+    }
+  }
   if (!verdict) {
-    log(`  verdict file missing - nudging ${agent}`);
-    await turn(agent, feature, nudgeVerdict(config, feature, kind, file, shape), null, `${kind}-nudge`);
-    verdict = readJsonIfExists(file);
+    logFn(`  verdict file missing - nudging ${agent}`);
+    await turnFn(agent, feature, nudgeVerdict(cfg, feature, kind, file, shape), null, `${kind}-nudge`);
+    verdict = read(file);
   }
   if (!verdict) return null;
   return verdict;
@@ -804,7 +905,7 @@ async function runFeature(state, feature) {
     const result = await turn("tester", feature, prompt, null, "test");
     if (!result.ok) return false;
 
-    const verdict = await getVerdict("tester", feature, "test");
+    const verdict = await getVerdict("tester", feature, "test", result.text);
     if (!verdict) {
       await halt(`Tester never wrote test-verdict.json for ${feature.id}.`, "verdict-missing");
       return false;
@@ -840,7 +941,7 @@ async function runFeature(state, feature) {
     } else {
       const result = await turn("pm", feature, pmPrompt(config, feature), null, "pm");
       if (!result.ok) return false;
-      verdict = await getVerdict("pm", feature, "pm");
+      verdict = await getVerdict("pm", feature, "pm", result.text);
     }
     if (!verdict) {
       await halt(`PM never wrote pm-verdict.json for ${feature.id}.`, "verdict-missing");
