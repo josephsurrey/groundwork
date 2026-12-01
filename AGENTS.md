@@ -47,6 +47,21 @@ enablement remains a human-credentialed step.
 
 ## Amendment record
 
+- **2026-12-02 — F-032 spec-premise correction: `usage.jsonl` never existed; `tokenLog` is the canonical token data source.**
+  F-032's spec premised that "F-020's `usage.jsonl` now provides per-turn input
+  deltas" for threshold validation. In reality F-020 was STOPPED-blocked per its
+  own spec (deliverable 2 NOT DONE) and `devteam/state/usage.jsonl` does not
+  exist (verified absent; no code in the tree writes it). The F-032 builder
+  instead validated the breaker thresholds against F-020's actually-landed
+  artifact — the per-turn `tokenLog` (50 entries in `state.json`, maintained by
+  `recordTurnTokens`) — and gv-tester independently recomputed the distribution
+  from `state.json` with identical results (builder max 5.69M, 3 turns ≥ 3M;
+  tester max 3.12M, 2 ≥ 3M; pm max 1.18M, 1 ≥ 1M; planner/optimizer unkeyed).
+  Accepted by gv-pm (PM verdict, F-032) as a data-source substitution, not a
+  scope change: `tokenLog` in `state.json` is the canonical per-turn token data
+  source until the usage.jsonl landing (deferred orchestrator-side per F-020)
+  ever happens. Later features must not cite `usage.jsonl` as an existing
+  artifact.
 - **2026-12-02 — F-029 (PROP-5) scope widened by tester verification guard.**
   F-029's AC 3 pinned the diff to "the vitest config and in-file environment
   pragmas". The delivered builder change (`b860867`) stays within that scope
