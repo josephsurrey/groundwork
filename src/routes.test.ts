@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isUnknownHash, resolveRoute, ROUTE_HASHES } from "./routes";
+import {
+  isUnknownHash,
+  resolveRoute,
+  resolveTaskId,
+  ROUTE_HASHES,
+  taskDetailHash,
+  TASK_HASH_PREFIX,
+} from "./routes";
 
 describe("route table (F-008)", () => {
   it("matches each known hash exactly", () => {
@@ -53,5 +60,49 @@ describe("route table (F-008)", () => {
     for (const [routeName, expectedRoute] of declared) {
       expect(resolveRoute(ROUTE_HASHES[routeName])).toBe(expectedRoute);
     }
+  });
+});
+
+describe("task detail route (F-023)", () => {
+  it("resolves #/task/<id> with a non-empty id and extracts the id", () => {
+    expect(resolveRoute("#/task/task-0001")).toBe("task");
+    expect(resolveTaskId("#/task/task-0001")).toBe("task-0001");
+    expect(resolveRoute(taskDetailHash("abc-123"))).toBe("task");
+    expect(resolveTaskId(taskDetailHash("abc-123"))).toBe("abc-123");
+  });
+
+  it("round-trips a built detail hash through the prefix and resolver", () => {
+    for (const id of ["task-0001", "t1", "task-with-dashes"]) {
+      const hash = taskDetailHash(id);
+      expect(hash.startsWith(TASK_HASH_PREFIX)).toBe(true);
+      expect(resolveRoute(hash)).toBe("task");
+      expect(resolveTaskId(hash)).toBe(id);
+    }
+  });
+
+  it("refuses task near-misses (exact-matching discipline, F-008)", () => {
+    const nearMisses = [
+      "#/task", // bare prefix, no id
+      "#/task/", // empty id
+      "#/tasks", // sibling word
+      "#/task/x/", // trailing slash
+      "#/task/x/y", // further path segment
+      "#/task/x?y=1", // query suffix (same rule as #/board?x=1)
+      "#/TASK/x", // case-sensitive
+    ];
+    for (const hash of nearMisses) {
+      expect(resolveRoute(hash), hash).toBe("home");
+      expect(resolveTaskId(hash), hash).toBeNull();
+    }
+  });
+
+  it("treats a well-formed deep link as known and near-misses as unknown", () => {
+    expect(isUnknownHash("#/task/task-0001")).toBe(false);
+    expect(isUnknownHash(taskDetailHash("t1"))).toBe(false);
+    // Near-misses are unknown so App normalizes their address bar to #/ —
+    // a malformed deep link lands (and stays) on the home view.
+    expect(isUnknownHash("#/task/")).toBe(true);
+    expect(isUnknownHash("#/task")).toBe(true);
+    expect(isUnknownHash("#/task/x/y")).toBe(true);
   });
 });

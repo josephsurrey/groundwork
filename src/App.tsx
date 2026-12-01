@@ -4,9 +4,15 @@ import LoginScreen from "./LoginScreen";
 import AccountsScreen from "./AccountsScreen";
 import CaptureScreen from "./CaptureScreen";
 import BoardScreen from "./BoardScreen";
+import TaskDetailScreen from "./TaskDetailScreen";
 import RecentTasks from "./RecentTasks";
 import { ROLE_LABELS } from "./roles";
-import { isUnknownHash, resolveRoute, ROUTE_HASHES } from "./routes";
+import {
+  isUnknownHash,
+  resolveRoute,
+  resolveTaskId,
+  ROUTE_HASHES,
+} from "./routes";
 import type { GroundworkSession } from "./data/types";
 
 /**
@@ -124,6 +130,13 @@ export default function App() {
             <CaptureScreen />
           ) : route === "board" ? (
             <BoardScreen session={session} />
+          ) : route === "task" ? (
+            // F-023: the id comes from the hash; resolveRoute only returned
+            // "task" when a well-formed id was present.
+            <TaskDetailScreen
+              session={session}
+              taskId={resolveTaskId(hash) ?? ""}
+            />
           ) : route === "accounts" ? (
             <AccountsScreen session={session} />
           ) : (

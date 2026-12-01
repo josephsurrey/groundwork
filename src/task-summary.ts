@@ -4,7 +4,11 @@
  * describe the same persisted task in the same words. Pure functions —
  * no seam access, no browser APIs beyond Date parsing.
  */
-import type { GroundworkTaskLocation } from "./data/types";
+import type {
+  GroundworkTaskEvent,
+  GroundworkTaskLocation,
+  GroundworkTaskTeam,
+} from "./data/types";
 
 const MONTHS = [
   "Jan",
@@ -60,4 +64,104 @@ export function formatTaskShortDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
+}
+
+/**
+ * Coordinates as plain text for the detail view (F-023), following the
+ * F-010 readout pattern ("51.5074, -0.1278 ±12 m"): never a map. Null when
+ * the task carries no fix; the accuracy segment is dropped when unknown.
+ */
+export function formatCoordinates(
+  location: GroundworkTaskLocation,
+): string | null {
+  if (location.lat === undefined || location.lon === undefined) return null;
+  const base = `${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}`;
+  return location.accuracyM === undefined
+    ? base
+    : `${base} ±${Math.round(location.accuracyM)} m`;
+}
+
+/** How a name resolver maps an identity-key id (email) to display text. */
+export type TaskEventNameResolver = (id: string) => string;
+
+const formatTeam = (team: GroundworkTaskTeam | null): string =>
+  team ?? "untagged";
+
+const formatTagList = (tags: readonly string[]): string =>
+  tags.length === 0 ? "none" : tags.join(", ");
+
+/**
+ * One-line payload summaries for the history/evidence list (F-023, §7.4),
+ * oldest → newest alongside the events. Pure: no seam, no browser APIs.
+ *
+ * Each event type summarizes only its documented payload keys (F-021):
+ * created → description; claimed → owner; assigned → assignee; released →
+ * previous owner; completed → note and photo count; tagged → the tag change
+ * old → new, where the old value is the accumulated state of every earlier
+ * event in the walk (a task starts untagged — §7.3 D4). An event whose
+ * payload adds nothing visible (a claimed event without an owner, a no-op
+ * tag record) summarizes as null; the type/actor/timestamp line still shows.
+ */
+export function taskEventSummaries(
+  events: readonly GroundworkTaskEvent[],
+  resolveName: TaskEventNameResolver,
+): Array<string | null> {
+  let team: GroundworkTaskTeam | null = null;
+  let specialty: string[] = [];
+  return events.map((event) => {
+    const payload = event.payload;
+    switch (event.type) {
+      case "created":
+        return payload.description ?? null;
+      case "claimed":
+        return payload.ownerId === undefined
+          ? null
+          : `Owner: ${resolveName(payload.ownerId)}`;
+      case "assigned":
+        return payload.ownerId === undefined
+          ? null
+          : `Assigned to ${resolveName(payload.ownerId)}`;
+      case "released":
+        return payload.previousOwnerId
+          ? `Previous owner: ${resolveName(payload.previousOwnerId)}`
+          : null;
+      case "completed": {
+        const parts: string[] = [];
+        if (payload.note !== undefined) parts.push(`Note: ${payload.note}`);
+        const photoCount = payload.photoRefs?.length ?? 0;
+        if (photoCount > 0) {
+          parts.push(
+            `${photoCount} completion ${photoCount === 1 ? "photo" : "photos"}`,
+          );
+        }
+        return parts.length === 0 ? null : parts.join(" — ");
+      }
+      case "tagged": {
+        const nextTeam = payload.team === undefined ? team : payload.team;
+        const nextSpecialty =
+          payload.specialtyTags === undefined ? specialty : payload.specialtyTags;
+        const parts: string[] = [];
+        if (nextTeam !== team) {
+          parts.push(`Team: ${formatTeam(team)} → ${formatTeam(nextTeam)}`);
+        }
+        if (
+          nextSpecialty.length !== specialty.length ||
+          nextSpecialty.some((tag, index) => tag !== specialty[index])
+        ) {
+          parts.push(
+            `Specialty: ${formatTagList(specialty)} → ${formatTagList(nextSpecialty)}`,
+          );
+        }
+        team = nextTeam;
+        specialty = [...nextSpecialty];
+        // Nothing changed (a defensive no-op tag record): state the values.
+        if (parts.length === 0) {
+          parts.push(
+            `Team: ${formatTeam(team)}; Specialty: ${formatTagList(specialty)}`,
+          );
+        }
+        return parts.join("; ");
+      }
+    }
+  });
 }

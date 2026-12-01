@@ -277,3 +277,50 @@ it("route change mid-capture resets the unsent form (F-012 probe: recorded behav
       .value,
   ).toBe("");
 });
+
+it("routes #/task/:id to the task detail, from a board row and by deep link (F-023)", async () => {
+  await signInAs("gardener@groundwork.test");
+  const created = await data.tasks.createTask({
+    description: "Detail deep-link target",
+    photos: [
+      { bytes: new Uint8Array(8), filename: "d.jpg", mime: "image/jpeg" },
+    ],
+  });
+  if (!created.ok) throw new Error("stub task creation failed");
+
+  // From the board: a row's link navigates to the detail view.
+  fireEvent.click(screen.getByTestId("nav-board"));
+  await screen.findByRole("heading", { level: 1, name: "Task board" });
+  fireEvent.click(screen.getByText("Detail deep-link target"));
+  await screen.findByRole("heading", { level: 1, name: "Task detail" });
+  expect(screen.getByTestId("task-detail-description").textContent).toBe(
+    "Detail deep-link target",
+  );
+  expect(window.location.hash).toBe(`#/task/${created.task.id}`);
+
+  // Staff-wide: a direct deep link works the same as the row link.
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  window.location.hash = `#/task/${created.task.id}`;
+  await screen.findByRole("heading", { level: 1, name: "Task detail" });
+  expect(screen.getByTestId("task-detail-description").textContent).toBe(
+    "Detail deep-link target",
+  );
+});
+
+it("gates #/task/:id behind sign-in like every other route (F-023)", async () => {
+  window.location.hash = "#/task/task-0001";
+  render(<App />);
+  await screen.findByTestId("login-screen");
+  expect(screen.queryByTestId("task-detail-screen")).toBeNull();
+  expect(screen.queryByTestId("signed-in-home")).toBeNull();
+});
+
+it("falls back to the signed-in home for a malformed task deep link (F-023)", async () => {
+  await signInAs("gardener@groundwork.test");
+  window.location.hash = "#/task/";
+  await screen.findByTestId("signed-in-home");
+  // Near-miss hashes stay unknown: the address bar is normalized to #/.
+  await waitFor(() => expect(window.location.hash).toBe("#/"));
+  expect(screen.queryByTestId("task-detail-screen")).toBeNull();
+});
