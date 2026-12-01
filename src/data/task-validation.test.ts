@@ -116,6 +116,9 @@ describe("taskTransitionRefusal", () => {
     expect(taskTransitionRefusal("release", "new")).toBe(
       "Only a claimed or assigned task can be released",
     );
+    expect(taskTransitionRefusal("release", "assigned")).toBe(
+      "Only a claimed or assigned task can be released",
+    );
     expect(taskTransitionRefusal("release", "done")).toBe(
       "Only a claimed or assigned task can be released",
     );
@@ -499,6 +502,14 @@ describe("validateCompleteTask (F-021, §7.5)", () => {
       ok: false,
       message: `Keep the note within ${TASK_DESCRIPTION_MAX_LENGTH} characters`,
     });
+  });
+
+  it("accepts a note at exactly TASK_DESCRIPTION_MAX_LENGTH", () => {
+    const atCap = validateCompleteTask({
+      note: "a".repeat(TASK_DESCRIPTION_MAX_LENGTH),
+    });
+    expect(atCap.ok).toBe(true);
+    if (atCap.ok) expect(atCap.value.note).toHaveLength(TASK_DESCRIPTION_MAX_LENGTH);
   });
 
   it("propagates photo rejections from validateTaskPhotos", () => {
