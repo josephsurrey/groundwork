@@ -1832,4 +1832,26 @@ describe("supabase identity normalization adversarial checks (F-025, gv-tester)"
       }),
     );
   });
+
+  it("stores created_by and the created-event actor canonically for a mixed-case session (F-025 rework)", async () => {
+    // Deliverable 1 covers every write path storing identities, not just
+    // claim/assign: capture (createTask) also records created_by/actor_id,
+    // and mapSession passes the auth email verbatim into the adapter.
+    const { layer, mock } = layerFor(
+      "gardening-team",
+      {},
+      "Gardener@Groundwork.Test",
+    );
+    const created = await layer.tasks.createTask(TASK_INPUT);
+    expect(created).toMatchObject({ ok: true, task: { createdBy: GARDENER } });
+    expect(mock.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ created_by: GARDENER }),
+    );
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "created",
+        actor_id: GARDENER,
+      }),
+    );
+  });
 });

@@ -509,7 +509,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           location: validated.value.location,
           status: "new",
           resident: validated.value.resident,
-          createdBy: user.email,
+          createdBy: normalizeIdentity(user.email),
           createdAt: now(),
         };
         tasks.push({ seq: taskSequence, task });
@@ -517,7 +517,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         appendEvent({
           taskId: task.id,
           type: "created",
-          actorId: user.email,
+          actorId: normalizeIdentity(user.email),
           payload: { description: task.description },
         });
         return { ok: true, task: copyTask(task) };
@@ -658,7 +658,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         if (record.task.status !== "assigned") {
           return invalid(taskTransitionRefusal("release", record.task.status));
         }
-        const isOwner = record.task.ownerId === user.email;
+        // F-025: the stored owner is canonical, so the comparison is too —
+        // a verbatim mixed-case session would be locked out of its own task.
+        const isOwner = record.task.ownerId === normalizeIdentity(user.email);
         if (!isOwner && user.role !== "property-manager") {
           return {
             ok: false,
@@ -672,7 +674,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         appendEvent({
           taskId: record.task.id,
           type: "released",
-          actorId: user.email,
+          actorId: normalizeIdentity(user.email),
           payload: { previousOwnerId },
         });
         return { ok: true, task: copyTask(record.task) };
@@ -696,7 +698,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         if (record.task.status !== "assigned") {
           return invalid(taskTransitionRefusal("complete", record.task.status));
         }
-        const isOwner = record.task.ownerId === user.email;
+        // F-025: the stored owner is canonical, so the comparison is too —
+        // a verbatim mixed-case session would be locked out of its own task.
+        const isOwner = record.task.ownerId === normalizeIdentity(user.email);
         if (!isOwner && user.role !== "property-manager") {
           return {
             ok: false,
@@ -718,7 +722,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         appendEvent({
           taskId: record.task.id,
           type: "completed",
-          actorId: user.email,
+          actorId: normalizeIdentity(user.email),
           payload,
         });
         return { ok: true, task: copyTask(record.task) };
@@ -763,7 +767,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         appendEvent({
           taskId: record.task.id,
           type: "tagged",
-          actorId: user.email,
+          actorId: normalizeIdentity(user.email),
           payload: {
             team: record.task.team ?? null,
             specialtyTags: record.task.specialtyTags ?? [],
