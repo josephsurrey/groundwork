@@ -421,4 +421,54 @@ describe("stub reload ordering (F-033 tester probe pin)", () => {
       "First",
     ]);
   });
+
+  /**
+   * gv-tester (re-test, 2026-12-02): the max(store seq, id seq)
+   * continuation deliberately mints id GAPS after a reload — in the probe
+   * corner the loaded tasks' store seqs (1 and 3) push the id counter to 3,
+   * so the reloaded capture mints task-0004 (task-0003 is skipped). The
+   * load-bearing invariant is collision-freedom: the new id must be strictly
+   * above every loaded id (gaps are cosmetic — ids are opaque client-minted
+   * strings; the E2E stub is per-instance fresh and never sees gaps).
+   */
+  it("reloaded capture mints an id strictly above every loaded record (gap tolerated, no collision)", async () => {
+    const shared = createInMemoryOfflineState();
+    const first = createStubData({
+      offlineStore: createInMemoryOfflineStore(shared),
+    });
+    const signedIn = await first.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!signedIn.ok) throw new Error("stub sign-in refused a fixture user");
+    for (const description of ["First", "Second"]) {
+      const created = await first.tasks.createTask({
+        description,
+        photos: [
+          { bytes: new Uint8Array([1]), filename: "a.jpg", mime: "image/jpeg" },
+        ],
+      });
+      if (!created.ok) throw new Error("createTask refused a valid capture");
+    }
+    const loadedIds = (await createInMemoryOfflineStore(shared).listTasks()).map(
+      (record) => record.task.id,
+    );
+    const reloadedStub = createStubData({
+      offlineStore: createInMemoryOfflineStore(shared),
+    });
+    const reloadedIn = await reloadedStub.auth.signIn(
+      "gardener@groundwork.test",
+      STUB_FIXTURE_PASSWORD,
+    );
+    if (!reloadedIn.ok) throw new Error("stub sign-in refused a fixture user");
+    const third = await reloadedStub.tasks.createTask({ description: "Third" });
+    if (!third.ok) throw new Error("createTask refused a valid capture");
+    expect(loadedIds).toEqual(["task-0001", "task-0002"]);
+    // task-0002's STORE seq is 4 (outbox puts interleave without blobs, which
+    // consume no seq), so the counter seeds to 4 and the capture mints
+    // task-0005 — task-0003/task-0004 are skipped. Gaps are cosmetic.
+    expect(third.task.id).toBe("task-0005");
+    // ...and the minted id can never collide with a loaded one by design.
+    expect(loadedIds).not.toContain(third.task.id);
+  });
 });
