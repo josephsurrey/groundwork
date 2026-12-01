@@ -18,6 +18,7 @@ import { DEFAULT_VILLAGE_KEY, GROUNDWORK_ROLES } from "./types";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_OWNER_PERMISSION_MESSAGES,
+  normalizeIdentity,
   taskTransitionRefusal,
   validateCompleteTask,
   validateNewTask,
@@ -589,13 +590,16 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
             taskTransitionRefusal("claim", record.task.status),
           );
         }
+        // F-025: the session identity is stored canonical (trim + lowercase),
+        // matching the account email on the data seam.
+        const ownerId = normalizeIdentity(user.email);
         record.task.status = "assigned";
-        record.task.ownerId = user.email;
+        record.task.ownerId = ownerId;
         appendEvent({
           taskId: record.task.id,
           type: "claimed",
-          actorId: user.email,
-          payload: { ownerId: user.email },
+          actorId: ownerId,
+          payload: { ownerId },
         });
         return { ok: true, task: copyTask(record.task) };
       },
@@ -611,7 +615,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
             message: TASK_LIFECYCLE_MESSAGES.assignPermission,
           };
         }
-        const assignee = typeof userId === "string" ? userId.trim() : "";
+        // F-025: the assignee input is stored canonical (trim + lowercase) —
+        // a mixed-case naming converges to the account email.
+        const assignee = typeof userId === "string" ? normalizeIdentity(userId) : "";
         if (assignee.length === 0) {
           return invalid(TASK_LIFECYCLE_MESSAGES.assignNeedsPerson);
         }
@@ -631,7 +637,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         appendEvent({
           taskId: record.task.id,
           type: "assigned",
-          actorId: user.email,
+          actorId: normalizeIdentity(user.email),
           payload: { ownerId: assignee },
         });
         return { ok: true, task: copyTask(record.task) };

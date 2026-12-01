@@ -36,6 +36,7 @@ import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_LOCATION_SOURCES,
   TASK_OWNER_PERMISSION_MESSAGES,
+  normalizeIdentity,
   taskTransitionRefusal,
   validateCompleteTask,
   validateNewTask,
@@ -794,21 +795,24 @@ export function createSupabaseData(
           message: taskTransitionRefusal("claim", rowStatus(task.row)),
         };
       }
+      // F-025: the session identity is stored canonical (trim + lowercase),
+      // matching the account email on the data seam.
+      const ownerId = normalizeIdentity(user.email);
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "claimed",
-        actorId: user.email,
-        payload: { ownerId: user.email },
+        actorId: ownerId,
+        payload: { ownerId },
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);
       const updated = await updateTaskRow(task.row.id, {
         status: "assigned",
-        owner_id: user.email,
+        owner_id: ownerId,
       });
       if (!updated.ok) return unavailableTaskEvent(updated.message);
       return {
         ok: true,
-        task: rowToTask({ ...task.row, status: "assigned", owner_id: user.email }),
+        task: rowToTask({ ...task.row, status: "assigned", owner_id: ownerId }),
       };
     },
 
@@ -826,7 +830,9 @@ export function createSupabaseData(
           message: TASK_LIFECYCLE_MESSAGES.assignPermission,
         };
       }
-      const assignee = typeof userId === "string" ? userId.trim() : "";
+      // F-025: the assignee input is stored canonical (trim + lowercase) —
+      // a mixed-case naming converges to the account email.
+      const assignee = typeof userId === "string" ? normalizeIdentity(userId) : "";
       if (assignee.length === 0) {
         return {
           ok: false,
@@ -846,7 +852,7 @@ export function createSupabaseData(
       const appended = await appendTaskEvent({
         taskId: task.row.id,
         type: "assigned",
-        actorId: user.email,
+        actorId: normalizeIdentity(user.email),
         payload: { ownerId: assignee },
       });
       if (!appended.ok) return unavailableTaskEvent(appended.message);

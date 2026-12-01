@@ -1670,50 +1670,69 @@ describe("supabase task lifecycle adversarial checks (F-021, gv-tester)", () => 
     expect(listed).toEqual({ ok: true, events: [] });
   });
 
-  it("stores a mixed-case assignee verbatim so the assignee's own owner checks fail (KNOWN GAP on the Supabase path too, gv-tester 2026-12-01: mirrors the stub pin — recommend lowercasing the assignee in both adapters; untriggerable by any M3 UI, the PM fallback completes in the meantime)", async () => {
+  it("stores a mixed-case assignee as the canonical lowercase identity (F-025 mixed-assignee normalization)", async () => {
     const { layer, mock } = layerFor("property-manager", {
-      rows: [taskRow({ status: "new", owner_id: null })],
+      rows: [taskRow({ id: TASK_ID, status: "new", owner_id: null })],
     }, "pm@groundwork.test");
-    // Accounts are lowercased at creation and matched case-insensitively at
-    // sign-in, but assignTask only trims — a mixed-case naming of a real
-    // staff member lands with an owner_id no session email can ever equal.
+    // A mixed-case naming of a real staff member converges to the canonical
+    // lowercase account email on the seam (createAccount lowercases; the
+    // assignee picker passes canonical emails).
     const assigned = await layer.tasks.assignTask(
       TASK_ID,
       "Gardener@Groundwork.Test",
     );
     expect(assigned).toMatchObject({
       ok: true,
-      task: { status: "assigned", ownerId: "Gardener@Groundwork.Test" },
+      task: { status: "assigned", ownerId: "gardener@groundwork.test" },
     });
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "assigned",
+        actor_id: "pm@groundwork.test",
+        payload: { ownerId: "gardener@groundwork.test" },
+      }),
+    );
     expect(mock.update).toHaveBeenCalledWith({
       status: "assigned",
-      owner_id: "Gardener@Groundwork.Test",
+      owner_id: "gardener@groundwork.test",
     });
 
-    // The assignee's own session email is the lowercased canonical
-    // identity, so their owner checks fail while they are the recorded
-    // owner.
+    // The assignee's own session email is the canonical identity, so their
+    // owner checks now pass (the gap the former pin recorded is closed).
     const ownerLayer = layerFor("gardening-team", {
       rows: [
-        taskRow({ status: "assigned", owner_id: "Gardener@Groundwork.Test" }),
+        taskRow({ status: "assigned", owner_id: "gardener@groundwork.test" }),
       ],
     }, "gardener@groundwork.test");
     await expect(
       ownerLayer.layer.tasks.completeTask(TASK_ID),
-    ).resolves.toMatchObject({ ok: false, reason: "unauthorized" });
-    await expect(
-      ownerLayer.layer.tasks.releaseTask(TASK_ID),
-    ).resolves.toMatchObject({ ok: false, reason: "unauthorized" });
-
-    // The PM fallback still completes (D2); the recorded owner stays in the
-    // event history — nothing is lost, per §7.17 correct-forward.
-    const pmFallback = layerFor("property-manager", {
-      rows: [
-        taskRow({ status: "assigned", owner_id: "Gardener@Groundwork.Test" }),
-      ],
-    }, "pm@groundwork.test");
-    await expect(
-      pmFallback.layer.tasks.completeTask(TASK_ID),
     ).resolves.toMatchObject({ ok: true, task: { status: "done" } });
+  });
+
+  it("stores a claim issued from a mixed-case session identity with the canonical form (F-025)", async () => {
+    // The session email reaches the adapter verbatim from auth; the claim
+    // write path stores it canonical (trim + lowercase), matching the
+    // canonical account email in the task row and the event payload.
+    const { layer, mock } = layerFor("gardening-team", {
+      rows: [taskRow({ id: TASK_ID, status: "new", owner_id: null })],
+    }, "Gardener@Groundwork.Test");
+    const claimed = await layer.tasks.claimTask(TASK_ID);
+    expect(claimed).toMatchObject({
+      ok: true,
+      task: { status: "assigned", ownerId: "gardener@groundwork.test" },
+    });
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "claimed",
+        actor_id: "gardener@groundwork.test",
+        payload: { ownerId: "gardener@groundwork.test" },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({
+      status: "assigned",
+      owner_id: "gardener@groundwork.test",
+    });
   });
 });
