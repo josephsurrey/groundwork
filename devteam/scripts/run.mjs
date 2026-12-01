@@ -383,6 +383,9 @@ function grantAccount(s, sessionId, t) {
  * Attribute a finished turn's token usage (cumulative for its session) to the
  * team's ledger in state.json. Feeds the dashboard, the optimizer's token
  * economy analysis, the heavy-turn incident threshold, and the grant panel.
+ * F-032: tokenHeavyTurnInput below is the post-hoc incident-NOTE threshold
+ * (observability); the protective within-session input breaker is the
+ * separate sessionInputBreaker config — independent mechanisms, both wired.
  */
 function recordTurnTokens(agentId, featureId, phase, sessionId) {
   try {
@@ -407,6 +410,104 @@ function recordTurnTokens(agentId, featureId, phase, sessionId) {
   }
 }
 
+// ---------------------------------------------------------------- input breaker (F-032)
+
+/**
+ * F-032 (PROP-13, folds PROP-7): the within-session input breaker. After each
+ * completed model call, turn() reads the session's cumulative input (the
+ * sessionTokens API read, with s.tokSeen as the fallback when the API is
+ * unavailable) and retires the session when it EXCEEDS the role's configured
+ * threshold: the turn's remaining loop stops and the turn finishes via one
+ * continuationPrompt in a FRESH session seeded with a short written state
+ * summary. Thresholds live in config.json's sessionInputBreaker (builder
+ * 3.0M / tester 3.0M / pm 1.0M — validated against the F-020 tokenLog
+ * distribution, see F-032's build report); roles without a key (planner,
+ * optimizer) never trip. A trip is NOT a verdict, approval, or failure: the
+ * continuation's result is processed exactly like the original call's, and
+ * verdict/rework/maxReworks semantics are untouched. The breaker is the
+ * protective stop; tokenHeavyTurnInput above stays the post-hoc incident-note
+ * threshold (for pm the breaker fires first: 1.0M < 2.5M).
+ *
+ * Injectable `context` (config/log/sessionTokens/loadState) follows the
+ * getVerdict pattern so test-input-breaker.mjs can drive this without the
+ * real API.
+ */
+export function breakerReading(agent, sessionId, context = {}) {
+  const cfg = context.config ?? config;
+  const limit = cfg.sessionInputBreaker?.[agent];
+  if (!limit || !sessionId) return null;
+  const t = (context.sessionTokens ?? sessionTokens)(sessionId);
+  if (t) return { input: t.input ?? 0, output: t.output ?? 0, limit };
+  try {
+    const seen = (context.loadState ?? loadState)().tokSeen?.[sessionId];
+    if (seen?.input) return { input: seen.input, output: seen.output ?? 0, limit };
+  } catch {
+    /* best effort */
+  }
+  return null;
+}
+
+/**
+ * Retire a breaker-tripped session and return the fresh-session continuation
+ * prompt, or null when the breaker does not apply. The state summary is
+ * written into the feature's handoff dir BEFORE this returns, so the
+ * continuation re-establishes everything from git and the workspace files
+ * (a trip mid-build cannot corrupt feature state — the summary is on disk
+ * before the continuation session starts).
+ */
+export function inputBreakerContinuation(agent, phase, feature, sessions, key, sessionId, context = {}) {
+  const reading = breakerReading(agent, sessionId, context);
+  if (!reading || reading.input <= reading.limit) return null;
+  const cfg = context.config ?? config;
+  const logFn = context.log ?? log;
+  const dir = featureDir(feature);
+  let summaryFile = null;
+  try {
+    mkdirSync(dir, { recursive: true });
+    summaryFile = join(dir, "input-breaker-summary.md");
+    writeFileSync(
+      summaryFile,
+      [
+        `# Input-breaker state summary — ${feature.id ?? "(no feature id)"} / ${phase}`,
+        ``,
+        `Written ${new Date().toISOString()} by the orchestrator (F-032 within-session input breaker, PROP-13).`,
+        `The ${agent} session ${sessionId} was retired at ${reading.input} input / ${reading.output} output tokens (threshold ${reading.limit}).`,
+        ``,
+        `Durable state is all on disk — re-establish from here and finish the task from where the previous session stopped; do not redo completed work:`,
+        `- git status and git log on the feature branch show what was already committed.`,
+        `- Spec: ${join(dir, "spec.md")}`,
+        `- Handoff files in this folder (some may not exist yet): build-report.md, test-report.md, test-verdict.json, pm-verdict.json.`,
+      ].join("\n") + "\n",
+      "utf8",
+    );
+  } catch (err) {
+    logFn(`  input breaker: failed to write state summary: ${err?.message ?? err}`);
+    summaryFile = null;
+  }
+  logFn(
+    `  input breaker (${agent}/${phase}): session ${sessionId} retired at ${(reading.input / 1e6).toFixed(2)}M input (threshold ${(reading.limit / 1e6).toFixed(1)}M) — continuing in a fresh session`,
+  );
+  (context.writeReviewNote ?? writeReviewNote)(
+    "input-breaker",
+    `${agent}/${phase} session retired by the input breaker at ${(reading.input / 1e6).toFixed(2)}M input (threshold ${(reading.limit / 1e6).toFixed(1)}M)`,
+    `Session ${sessionId} (cumulative for its turns) exceeded the role threshold and is retired; the turn continues in a fresh session seeded with the state summary${summaryFile ? ` at ${summaryFile}` : " (summary write failed — git and the feature folder carry the state)"}.`,
+  );
+  delete sessions[key];
+  try {
+    if (queue) (context.saveQueue ?? saveQueue)(queue);
+  } catch {
+    /* queue saveback is best effort — the in-memory retirement is done */
+  }
+  let prompt = continuationPrompt(
+    cfg,
+    `the previous session hit the within-session input breaker (${(reading.input / 1e6).toFixed(2)}M cumulative input ≥ threshold) and was retired; all durable state must come from git and the workspace files`,
+  );
+  if (summaryFile) {
+    prompt += `\n\nA state summary written by the orchestrator is at ${summaryFile} — read it FIRST, then finish the task from where the previous session stopped. Do not redo completed work.`;
+  }
+  return prompt;
+}
+
 async function sleepInterruptible(ms) {
   const step = 15_000;
   let waited = 0;
@@ -421,8 +522,9 @@ async function sleepInterruptible(ms) {
  * Run one agent turn with resilient retry. Returns { ok, sessionId, text }.
  * Retries resume the SAME session (no duplicated side effects); rate limits
  * back off exponentially; auth/context errors halt the pipeline for a human.
+ * Exported for test-input-breaker.mjs (F-032's controlled breaker run).
  */
-async function turn(agent, feature, prompt, previousSessionId, phase) {
+export async function turn(agent, feature, prompt, previousSessionId, phase) {
   const agentId = config.agents[agent] ?? agent;
   const sessions = feature.sessions ?? (feature.sessions = {});
   const key = `${agent}Session`;
@@ -430,6 +532,21 @@ async function turn(agent, feature, prompt, previousSessionId, phase) {
   let errorsSeen = 0;
   let resumeCount = 0;
   let contextRetries = 0;
+  // F-032: at most ONE breaker continuation per turn — the fresh session
+  // starts near-empty, so a second trip can only mean the turn itself is
+  // unbounded; the normal retry/halt ladder then applies to it unchanged.
+  let breakerContinuations = 0;
+
+  /** F-032: trip the input breaker once — retire the session, continue fresh. */
+  const tripOrContinue = (sid) => {
+    if (breakerContinuations >= 1) return false;
+    const trip = inputBreakerContinuation(agent, phase, feature, sessions, key, sid);
+    if (!trip) return false;
+    breakerContinuations++;
+    sessionId = null; // the continuation MUST be a fresh session
+    prompt = trip;
+    return true;
+  };
 
   for (let attempt = 1; ; attempt++) {
     if (attempt > 1) {
@@ -448,7 +565,7 @@ async function turn(agent, feature, prompt, previousSessionId, phase) {
       if (!sessionId && evt.sessionID) {
         sessionId = evt.sessionID;
         sessions[key] = sessionId;
-        saveQueue(queue);
+        if (queue) saveQueue(queue);
         log(`  session ${sessionId} recorded`);
       }
     };
@@ -467,13 +584,18 @@ async function turn(agent, feature, prompt, previousSessionId, phase) {
     if (result.sessionId) {
       sessionId = result.sessionId;
       sessions[key] = result.sessionId;
-      saveQueue(queue);
+      if (queue) saveQueue(queue);
     }
 
     if (result.ok) {
       backoffLevel = 0;
       log(`  ✓ ${agentId} finished in ${Math.round(result.durationMs / 1000)}s`);
       recordTurnTokens(agentId, feature.id ?? feature, phase, result.sessionId);
+      // F-032 (PROP-13): after each completed model call, check the
+      // within-session input breaker. A trip retires the deep session and
+      // finishes the turn via one fresh-session continuation, whose result is
+      // then processed exactly like this call's.
+      if (tripOrContinue(result.sessionId)) continue;
       return { ok: true, sessionId: result.sessionId, text: result.text };
     }
 
@@ -516,6 +638,12 @@ async function turn(agent, feature, prompt, previousSessionId, phase) {
       await halt(`LLM provider token grant exhausted (402) during ${agent}/${feature.id}. The pipeline parks briefly and auto-retries every ~10 min; if the grant does not reset on its own, a human must top it up or switch providers.`, "quota");
       return { ok: false, fatal: true };
     }
+    // F-032 (PROP-13): the breaker guards the failure paths too — a deep
+    // session must not absorb another same-session resume (timeout,
+    // inactivity, rate limit, network). The trip replaces the remaining
+    // same-session ladder with one fresh-session continuation. Auth and
+    // quota above are unconditional halts and are never preempted.
+    if (tripOrContinue(result.sessionId)) continue;
     if (cls === "context") {
       // One fresh-session retry per turn(), tracked SEPARATELY from
       // resumeCount: a prior inactivity/timeout resume must not consume the
