@@ -423,3 +423,31 @@ enforces).
   permission rules are enforced at the data seam; events are append-only
   ({ id, taskId, type, actorId, at, payload }, §7.17) shaped for M4's
   offline outbox to reuse (§7.9).
+- **2026-12-01** — (F-026, M3 stage checkpoint) The five M3 PM dispositions
+  (source of record:
+  `devteam/workspace/features/F-024/pm-verdict.json`, 2026-12-01, APPROVE,
+  `nextStageOk: true`) are recorded here so nothing moves silently: (a) The
+  mixed-case assignee gap (P1 — `assignTask` stored the assignee verbatim in
+  both adapters, so a mixed-case id would break the assignee's own owner
+  rights) was accepted as pinned — the conservative default, untriggerable
+  by any M3 UI path (seeds and account creation are lowercase; the picker
+  passes canonical emails), with the PM fallback preserving the §7.5 record
+  and the §7.17 correct-forward — and then closed the same day by the
+  mandated rider F-025 (lowercase assignee normalization in both adapters +
+  unpin the two KNOWN GAP pins), which merged before this checkpoint. (b)
+  The P2 disposition-chain drop (F-021's pm-verdict mandated exactly that
+  fix as an F-022 rider "so it lands before any assign UI exists", and the
+  rider never reached F-022 — the assign UI shipped without it and no F-022
+  verdict mentions it) is recorded as a process lesson: riders mandated in
+  PM verdicts are queued by the next planner turn and tracked in
+  `queue.json` until merged (F-025 was queued and merged this way). (c) P3
+  (mixed actor-name style for non-PM viewers) and P4/P5 are accepted as
+  optional polish / standing risks per prior verdicts — no action. (d) The
+  AGENTS.md "Current state" stamp-before-stage-review-verdict convention
+  (the PROP-5 line, 2026-12-01 amendment above) was applied for M3 as well:
+  the stamp (this checkpoint's commit) was written ahead of the
+  stage-review verdict on this checkpoint, while the F-024 verify verdict —
+  already written by then, per its own note (4) — had confirmed the state
+  the stamp records (`nextStageOk: true`). (e) Joseph's standing async item
+  per `docs/testing/m3.md`'s human-must-check (§7.13): the real-phone HTTPS
+  field pass (camera/GPS/360px ergonomics) — routine, not a blocker.
