@@ -28,7 +28,7 @@
  * re-verification that is safe while a real pipeline turn is live.
  * Exit 0 = all checks pass; exit 1 = at least one check failed.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,12 +48,29 @@ const check = (name, cond, detail) => {
 
 const PRODUCTION_BREAKER = { builder: 3000000, tester: 3000000, pm: 1000000 };
 const TINY_PROMPT = "Reply with exactly OK and nothing else. Do not use any tools.";
+// The continuation turn re-establishes state from the spec (the summary points
+// there), so the sandbox feature needs a TRIVIAL completable spec — otherwise
+// the real continuation turn flounders in an empty tree until its timeout.
+const specFor = (id) =>
+  [
+    `# ${id}: input-breaker controlled run`,
+    ``,
+    `## Task`,
+    ``,
+    `Reply with exactly OK and nothing else. Do not use any tools.`,
+    `Nothing else is required; there is no code to write and no branch to create.`,
+    ``,
+    `## Out of scope`,
+    ``,
+    `Everything else.`,
+  ].join("\n") + "\n";
 
 /** A sandbox config.json (real base, sandboxed paths, breaker overridden). */
 function sandboxConfig(sandbox, breaker, timeouts) {
   const base = readJsonIfExists(join(DEVTEAM, "config.json")) ?? {};
   const cfgPath = join(sandbox, "config.json");
   mkdirSync(join(sandbox, "tree"), { recursive: true }); // runAgentTurn's cwd
+  mkdirSync(join(sandbox, "workspace", "features"), { recursive: true });
   writeJsonAtomic(cfgPath, {
     ...base,
     state: join(sandbox, "state"),
@@ -71,6 +88,9 @@ function sandboxConfig(sandbox, breaker, timeouts) {
 if (process.argv.includes("--real-only")) {
   // Parent already set GV_DEVTEAM_CONFIG (production-threshold sandbox).
   const cfgObj = readJsonIfExists(process.env.GV_DEVTEAM_CONFIG);
+  const featureDir = join(cfgObj.workspace, "features", "F-906");
+  mkdirSync(featureDir, { recursive: true });
+  writeFileSync(join(featureDir, "spec.md"), specFor("F-906"), "utf8");
   const { turn } = await import("./run.mjs");
   const feature = { id: "F-906", title: "breaker production-threshold run", kind: "build", milestone: "infra", sessions: {} };
   const result = await turn("builder", feature, TINY_PROMPT, null, "build");
@@ -88,7 +108,7 @@ if (process.argv.includes("--real-only")) {
 // ---------------------------------------------------------------- main mode
 
 const sandbox = mkdtempSync(join(tmpdir(), "gv-f032-check-"));
-const cfgPath = sandboxConfig(sandbox, { builder: 1, tester: 1, pm: 1 }, { turnTimeoutMs: 300_000, inactivityTimeoutMs: 120_000 });
+const cfgPath = sandboxConfig(sandbox, { builder: 1, tester: 1, pm: 1 }, { turnTimeoutMs: 180_000, inactivityTimeoutMs: 90_000 });
 // Must be set BEFORE run.mjs is imported: its module-level loadConfig() reads it.
 process.env.GV_DEVTEAM_CONFIG = cfgPath;
 const { breakerReading, inputBreakerContinuation, turn } = await import("./run.mjs");
@@ -174,6 +194,8 @@ try {
 
   // ---- 2. REAL controlled run: low threshold (1 token) through the real turn().
   const feature = { id: "F-905", title: "breaker controlled run", kind: "build", milestone: "infra", sessions: {} };
+  mkdirSync(join(sandbox, "workspace", "features", "F-905"), { recursive: true });
+  writeFileSync(join(sandbox, "workspace", "features", "F-905", "spec.md"), specFor("F-905"), "utf8");
   const result = await turn("builder", feature, TINY_PROMPT, null, "build");
   const logText = sandboxLog();
   const turnLines = logText.match(/→ gv-builder turn \(session: [^)]*\)/g) ?? [];
@@ -181,6 +203,10 @@ try {
   check("real trip run: breaker trip line in the log", logText.includes("input breaker (builder/build)"), "missing trip line");
   check("real trip run: exactly two model calls (original + fresh continuation)", turnLines.length === 2, JSON.stringify(turnLines));
   check("real trip run: continuation ran in a FRESH session", turnLines.length === 2 && turnLines[1].includes("session: new"), JSON.stringify(turnLines));
+  // onFirstSession logs "session <id> recorded" once per fresh session — the
+  // FIRST recorded id is the retired deep session, the second the continuation.
+  const recordedIds = (logText.match(/session (\S+) recorded/g) ?? []).map((m) => m.replace(/^session /, "").replace(/ recorded$/, ""));
+  const firstSessionId = recordedIds[0];
   check(
     "real trip run: first session retired, fresh session stored",
     recordedIds.length === 2 && result.sessionId === recordedIds[1] && result.sessionId !== firstSessionId && feature.sessions.builderSession === result.sessionId,
@@ -188,10 +214,6 @@ try {
   );
   const realSummaryPath = join(sandbox, "workspace", "features", "F-905", "input-breaker-summary.md");
   const realSummary = existsSync(realSummaryPath) ? readFileSync(realSummaryPath, "utf8") : "";
-  // onFirstSession logs "session <id> recorded" once per fresh session — the
-  // FIRST recorded id is the retired deep session, the second the continuation.
-  const recordedIds = (logText.match(/session (\S+) recorded/g) ?? []).map((m) => m.replace(/^session /, "").replace(/ recorded$/, ""));
-  const firstSessionId = recordedIds[0];
   check(
     "real trip run: state summary on disk BEFORE the continuation, naming the retired session",
     realSummary.includes(String(firstSessionId)) && !!firstSessionId && result.sessionId !== firstSessionId,
@@ -207,7 +229,7 @@ try {
   // ---- 3b. production thresholds, end-to-end: re-spawn self with a
   // production-threshold sandbox config (--real-only child, fresh module load).
   const sandboxB = mkdtempSync(join(tmpdir(), "gv-f032-prod-"));
-  const cfgB = sandboxConfig(sandboxB, PRODUCTION_BREAKER, { turnTimeoutMs: 300_000, inactivityTimeoutMs: 120_000 });
+  const cfgB = sandboxConfig(sandboxB, PRODUCTION_BREAKER, { turnTimeoutMs: 180_000, inactivityTimeoutMs: 90_000 });
   ensureDirs(readJsonIfExists(cfgB));
   const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--real-only"], {
     encoding: "utf8",
@@ -221,7 +243,11 @@ try {
   console.log("\n--- sandbox orchestrator.log (evidence for the build report) ---");
   console.log(logText.trim());
 } finally {
-  rmSync(sandbox, { recursive: true, force: true });
+  try {
+    rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 1_000 });
+  } catch {
+    console.log("(note: sandbox cleanup incomplete — a file stayed locked; safe to delete manually)");
+  }
 }
 
 if (failures > 0) {
