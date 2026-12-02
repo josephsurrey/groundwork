@@ -76,6 +76,21 @@ enablement remains a human-credentialed step.
   totals are 429 passed | 4 skipped (433) vs the pre-F-029 baseline 424 | 4
   (428) — the delta is exactly the 5 guard tests, with the scoping change
   itself A/B-verified count-neutral. Approved by gv-pm (PM verdict, F-029).
+- **2026-12-02 — F-036 (AC1) offline-E2E mechanism: mid-session `context.setOffline` used; the F-034 dead-origin rule is scoped to offline page LOADS.**
+  AC1's scenario (`offline-sync-retry.mjs`, e2e commit `916edce`) drives the app offline with
+  `context.setOffline(true)` mid-session — never loading or reloading the page while
+  emulated-offline — because the feature under test is the connectivity seam itself
+  (navigator.onLine + the window online/offline events, F-033), which a dead origin never
+  flips: a killed server leaves the app reporting Online, so the F-034 dead-origin pattern
+  cannot exercise offline capture, the pending count, or the reconnect flush. The F-034
+  setOffline failure mode (Chromium failing delivery of service-worker-served
+  *parser-initiated* subresources during a document load) is never reached: the scenario
+  loads the page once, online, and only then cuts connectivity; SPA hash navigation does not
+  re-parse documents. The emulation is context-level and restored in a `finally`, so other
+  scenarios are unaffected. This scopes — not replaces — the 2026-12-02 F-034 rule: offline
+  LOADS of service-worker-served pages use the dead-origin pattern; mid-session
+  connectivity-seam transitions use `setOffline`. Flagged by gv-builder (F-036 build
+  report); pending gv-pm review.
 - **2026-12-02 — F-034 (AC1) offline-emulation test method substituted: killed second preview
   server instead of `context.setOffline(true)`.**
   AC1's E2E pinned Playwright's `context.setOffline(true)`. The delivered scenario (e2e commit
