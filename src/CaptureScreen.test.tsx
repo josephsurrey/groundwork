@@ -1105,7 +1105,9 @@ describe("CaptureScreen location (F-010)", () => {
       const readout = screen.getByTestId("capture-geo-readout");
       expect(readout.getAttribute("role")).toBe("status");
       // And it resolves through the accessibility tree as the status role.
-      expect(screen.getByRole("status")).toBe(readout);
+      // (F-036 added the sync panel — a second status region on this
+      // screen — so the readout is asserted as one OF the status regions.)
+      expect(screen.getAllByRole("status")).toContain(readout);
     });
 
     it("keeps the GPS error readout as a live region (regression guard)", async () => {
@@ -1127,7 +1129,9 @@ describe("CaptureScreen location (F-010)", () => {
 
       const readout = screen.getByTestId("capture-geo-error");
       expect(readout.getAttribute("role")).toBe("status");
-      expect(screen.getByRole("status")).toBe(readout);
+      // F-036: the sync panel is a second status region on this screen, so
+      // the error readout is asserted as one OF the status regions.
+      expect(screen.getAllByRole("status")).toContain(readout);
     });
   });
 });

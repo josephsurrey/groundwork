@@ -59,6 +59,7 @@ function filesWithJsdomPragma(): string[] {
 // jsdom because two of its tests exercise the real localStorage global
 // (absent in node without --localstorage-file, so those tests would newly
 // skip in node — an environment-dependent skip F-029's AC1 forbids).
+// F-036 adds src/SyncStatus.test.tsx (renders React components) to the set.
 const EXPECTED_JSDOM_SUITES = [
   "src/AccountsScreen.test.tsx",
   "src/App.test.tsx",
@@ -66,6 +67,7 @@ const EXPECTED_JSDOM_SUITES = [
   "src/CaptureScreen.test.tsx",
   "src/LoginScreen.test.tsx",
   "src/RecentTasks.test.tsx",
+  "src/SyncStatus.test.tsx",
   "src/TaskDetailScreen.test.tsx",
   "src/data/stub.test.ts",
 ].sort();
@@ -83,7 +85,7 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(config).not.toMatch(/environmentMatchGlobs/);
   });
 
-  it("the jsdom pragma set is exactly the F-029 classification: 7 component suites + data/stub (localStorage)", () => {
+  it("the jsdom pragma set is exactly the F-029 classification plus F-036's SyncStatus: 8 component suites + data/stub (localStorage)", () => {
     expect(filesWithJsdomPragma()).toEqual(EXPECTED_JSDOM_SUITES);
   });
 
@@ -96,7 +98,7 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
           "`// @vitest-environment jsdom` pragma on its first line",
       ).toBe(true);
     }
-    expect(componentSuites.length).toBeGreaterThanOrEqual(7);
+    expect(componentSuites.length).toBeGreaterThanOrEqual(8);
   });
 
   it("the F-029 regression: task-summary.test.ts (pure formatting logic) carries NO jsdom pragma", () => {

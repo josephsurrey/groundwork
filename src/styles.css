@@ -524,3 +524,32 @@ nav[aria-label="Primary"] a {
   margin-top: 0.25rem;
   border: 1px solid #1a1a1a;
 }
+
+/* Pending-sync surface (F-036): a flat status panel under the home identity
+ * line and the capture heading — same 1px-border tokens as every other
+ * surface (plain, flat, square). The retry button inherits the surrounding
+ * screen's button rules; the failed list is a plain DOM list whose text
+ * wraps, so nothing overflows a 360px screen. */
+[data-testid="sync-status"] {
+  margin: 0 0 1rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="sync-status"] p {
+  margin: 0;
+}
+
+[data-testid="sync-status"] [data-testid="sync-failed"] {
+  margin: 0.5rem 0 0;
+}
+
+[data-testid="sync-failed-list"] {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-testid="sync-failed-list"] [data-testid="sync-failed-task"] {
+  margin: 0 0 0.25rem;
+}

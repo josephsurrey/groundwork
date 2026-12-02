@@ -1,13 +1,20 @@
 import { useEffect, useState } from "react";
 import { data } from "./data";
+import { unresolvedTaskIds } from "./sync-status";
 import { formatLocationSummary, formatTaskDate } from "./task-summary";
-import type { GroundworkTask, GroundworkTasks } from "./data/types";
+import type {
+  GroundworkOffline,
+  GroundworkTask,
+  GroundworkTasks,
+} from "./data/types";
 
 interface RecentTasksProps {
   /** Injectable for tests; defaults to the app's data layer. */
   tasks?: GroundworkTasks;
   /** How many tasks to request (F-011: the last 10). */
   limit?: number;
+  /** Injectable for tests; defaults to the app's data layer. */
+  offline?: GroundworkOffline;
 }
 
 /**
@@ -23,26 +30,35 @@ interface RecentTasksProps {
 export default function RecentTasks({
   tasks = data.tasks,
   limit = 10,
+  offline = data.offline,
 }: RecentTasksProps) {
   const [recent, setRecent] = useState<GroundworkTask[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // F-036: tasks with an unresolved outbox record (pending/failed) get a
+  // visible "Waiting to sync" marker on their row.
+  const [unsynced, setUnsynced] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     let active = true;
-    void tasks.listRecentTasks(limit).then((result) => {
+    void Promise.all([
+      tasks.listRecentTasks(limit),
+      offline.listRecords(),
+    ]).then(([result, records]) => {
       if (!active) return;
       if (result.ok) {
         setRecent(result.tasks);
+        setUnsynced(unresolvedTaskIds(records));
         setLoadError(null);
       } else {
         setRecent(null);
+        setUnsynced(new Set());
         setLoadError(result.message);
       }
     });
     return () => {
       active = false;
     };
-  }, [tasks, limit]);
+  }, [tasks, limit, offline]);
 
   if (loadError !== null) {
     return (
@@ -81,6 +97,14 @@ export default function RecentTasks({
             </span>
             {" — "}
             <span data-testid="recent-task-status">{task.status}</span>
+            {unsynced.has(task.id) ? (
+              <>
+                {" — "}
+                <span data-testid="recent-task-unsynced">
+                  Waiting to sync
+                </span>
+              </>
+            ) : null}
           </p>
         </li>
       ))}

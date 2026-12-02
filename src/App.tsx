@@ -6,6 +6,7 @@ import CaptureScreen from "./CaptureScreen";
 import BoardScreen from "./BoardScreen";
 import TaskDetailScreen from "./TaskDetailScreen";
 import RecentTasks from "./RecentTasks";
+import SyncStatus from "./SyncStatus";
 import { ROLE_LABELS } from "./roles";
 import {
   isUnknownHash,
@@ -42,6 +43,10 @@ function SignedInHome({ session }: { session: GroundworkSession }) {
         Signed in as {session.user.displayName} (
         {ROLE_LABELS[session.user.role]})
       </p>
+      {/* Pending-sync surface (F-036): online/offline, the queued count,
+          failed records, and the manual retry — the §7.9 field-worker read
+          of what is waiting to sync, above the recent list. */}
+      <SyncStatus />
       {/* Recent captures (F-011): the last 10 tasks from the seam, newest
           first, with an honest empty state while there are none. */}
       <h2 data-testid="recent-captures-heading">Recent captures</h2>
