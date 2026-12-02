@@ -12,6 +12,7 @@ export type {
   GroundworkCreateTaskOutboxPayload,
   GroundworkCreateTaskResult,
   GroundworkData,
+  GroundworkFlushResult,
   GroundworkLifecycleEventOutboxPayload,
   GroundworkListAccountsResult,
   GroundworkListQueuesResult,

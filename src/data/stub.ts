@@ -24,6 +24,9 @@ import {
   createOutboxQueue,
   mintClientId,
 } from "./offline";
+import { createSimulatedSyncBackend } from "./sim-backend";
+import type { SyncBackend } from "./sync";
+import { createSyncEngine } from "./sync";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_OWNER_PERMISSION_MESSAGES,
@@ -123,6 +126,13 @@ export interface StubDataOptions {
    * apply locally and enqueue either way.
    */
   connectivity?: GroundworkConnectivity;
+  /**
+   * M4 (F-035): the sync backend behind the flush — the simulated server
+   * the outbox replays to. Defaults to a per-instance simulated store;
+   * tests (and the E2E suite, in stub mode) inject one to observe what the
+   * flush actually wrote.
+   */
+  syncBackend?: SyncBackend;
 }
 
 function defaultStorage(): StubStorage | undefined {
@@ -174,6 +184,16 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
   const offlineStore = options.offlineStore ?? createInMemoryOfflineStore();
   const connectivity = options.connectivity ?? createDefaultConnectivity();
   const outbox = createOutboxQueue(offlineStore, { now });
+
+  /**
+   * M4 sync engine (F-035, §7.9): replays the outbox to the simulated
+   * backend when connectivity returns, on app focus, and through the
+   * manual retry hook (offline.flush below). The stub always applies
+   * locally first, so no local re-apply is needed on success.
+   */
+  const syncBackend = options.syncBackend ?? createSimulatedSyncBackend();
+  const sync = createSyncEngine(offlineStore, outbox, syncBackend, connectivity, { now });
+  sync.start();
 
   /**
    * Loads the durable read model once (when present) and continues the
@@ -959,10 +979,15 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
       },
     },
 
-    /** M4 (F-033, §7.9): connectivity state + the durable outbox view. */
+    /**
+     * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view
+     * + the sync engine's flush (the manual retry hook; the auto triggers —
+     * connectivity return, app focus — are wired at creation above).
+     */
     offline: {
       connectivity,
       listRecords: () => outbox.list(),
+      flush: (options) => sync.flush(options),
     },
   };
 }

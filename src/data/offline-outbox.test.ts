@@ -503,21 +503,28 @@ describe("supabase adapter outbox (F-033)", () => {
     const online = await layer.tasks.listRecentTasks(10);
     if (!online.ok) throw new Error("listRecentTasks refused a valid list");
     expect(online.tasks.map((task) => task.id)).toEqual(["server-1"]);
-    // Capture offline, then return online: the flush (F-035) has not run
-    // yet, so the online read reports the server rows as-is — the unsynced
-    // task is not lost, it is still pending in the outbox.
+    // Capture offline, then return online: the reconnect fires the flush
+    // (F-035) — the pending capture replays against the backend and ends
+    // synced, while the online read keeps reporting the (mocked) server
+    // rows as-is.
     connectivity.setOnline(false);
     const created = await layer.tasks.createTask({ description: "Offline" });
     if (!created.ok) throw new Error("createTask refused a valid task");
-    connectivity.setOnline(true);
-    const onlineAgain = await layer.tasks.listRecentTasks(10);
-    if (!onlineAgain.ok) throw new Error("listRecentTasks refused a valid list");
-    expect(onlineAgain.tasks.map((task) => task.id)).toEqual(["server-1"]);
     await expect(layer.offline.listRecords()).resolves.toEqual([
       expect.objectContaining({ state: "pending", kind: "create-task" }),
     ]);
-    // Offline, the local read model serves both — hydrated server rows plus
-    // the pending local capture, newest first.
+    connectivity.setOnline(true);
+    await vi.waitFor(async () => {
+      const records = await layer.offline.listRecords();
+      expect(records).toEqual([
+        expect.objectContaining({ state: "synced", kind: "create-task" }),
+      ]);
+    });
+    const onlineAgain = await layer.tasks.listRecentTasks(10);
+    if (!onlineAgain.ok) throw new Error("listRecentTasks refused a valid list");
+    expect(onlineAgain.tasks.map((task) => task.id)).toEqual(["server-1"]);
+    // Offline, the local read model serves both — the hydrated server rows
+    // plus the flushed capture, newest first.
     connectivity.setOnline(false);
     const offline = await layer.tasks.listRecentTasks(10);
     if (!offline.ok) throw new Error("listRecentTasks refused a valid list");

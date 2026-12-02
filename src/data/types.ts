@@ -411,8 +411,11 @@ export type GroundworkOutboxKind =
   | "lifecycle-event"
   | "photo-attach";
 
-/** Outbox record lifecycle (F-033): pending → synced, or pending → failed. */
-export type GroundworkOutboxState = "pending" | "failed" | "synced";
+/** Outbox record lifecycle (F-033): pending → synced, or pending → failed.
+ * F-035 adds the resolved-refused state: a replayed record the server
+ * refuses is marked refused with the message — recorded, never retried,
+ * never deleted (§7.17 correct-forward). */
+export type GroundworkOutboxState = "pending" | "failed" | "synced" | "refused";
 
 /**
  * One queued photo, by reference: the bytes live in the durable blob store
@@ -478,6 +481,9 @@ export interface GroundworkOutboxRecord {
   attempts: number;
   /** ISO timestamp of enqueue. */
   createdAt: string;
+  /** ISO timestamp of the last network attempt (the retry policy's backoff
+   * anchor, F-035); absent until the first attempt happens. */
+  lastAttemptAt?: string;
   lastError?: string;
   /** Store-assigned monotonic sequence (enqueue order); internal. */
   seq: number;
@@ -536,14 +542,39 @@ export interface OfflineStore {
 
 /**
  * The offline surface on the data seam (F-033): connectivity state plus a
- * read-only view of the durable outbox. Flush/sync (F-035) and the offline
- * UI (F-036) build on this; F-033 exposes state only — records are enqueued
- * by the adapters' write paths and marked by their own network attempts.
+ * read-only view of the durable outbox, and — since F-035 — the sync
+ * engine's flush. The adapters wire the auto triggers (connectivity return,
+ * app focus) at creation; flush() is the manual retry hook. Flushing is
+ * always safe to call: offline or while a pass is already running it
+ * reports skippedReason and changes nothing.
  */
 export interface GroundworkOffline {
   connectivity: GroundworkConnectivity;
   /** All outbox records, enqueue-ordered (oldest first). */
   listRecords(): Promise<GroundworkOutboxRecord[]>;
+  /**
+   * F-035: the manual retry hook — replays eligible records (pending, and
+   * failed inside the retry budget) through the backend now. With
+   * `force`, the backoff wait and the poisoned parking are overridden for
+   * one explicit pass (the F-036 pending-sync UI's retry button).
+   */
+  flush(options?: { force?: boolean }): Promise<GroundworkFlushResult>;
+}
+
+/** One flush pass's tally (F-035). "synced" counts records resolved applied
+ * or already-applied (dedupe is success); "refused" counts records resolved
+ * refused (recorded, never retried); "deferred" counts records intentionally
+ * not attempted this pass (backoff wait, poisoned parking, or their task's
+ * capture did not sync this pass). */
+export interface GroundworkFlushResult {
+  /** false when the pass did not run; skippedReason says why. */
+  ran: boolean;
+  /** Why the pass did not run; absent when ran. */
+  skippedReason?: "offline" | "already-running";
+  synced: number;
+  refused: number;
+  failed: number;
+  deferred: number;
 }
 
 export interface GroundworkData {
