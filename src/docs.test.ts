@@ -11,6 +11,11 @@
 // dated-stamp state and the F-026 2026-12-01 amendment entry (the five F-024
 // PM dispositions). m3.md needed no change: its PROP-5 checklist line was
 // already in place and the F-024 verdict/test report record no correction.
+// F-037 (M4 offline E2E + guide) added the m4 guard below in the same change
+// as docs/testing/m4.md itself; the F-037 tester pass added the m4 structural
+// completion guard (the m1–m3 'If something goes wrong' section) and the
+// first AGENTS.md Amendment-record pin (the dated 2026-12-03 F-037
+// double-flush amendment — that section was previously unguarded).
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -380,6 +385,182 @@ describe("M3 manual testing guide doc guard (F-023)", () => {
     expect(guide).toMatch(/GPS/i);
     expect(guide).toMatch(/completion\s+photo/i);
     expect(guide).toMatch(/360/);
+  });
+});
+
+describe("M4 manual testing guide doc guard (F-037)", () => {
+  it("m4 guide exists with the m1/m2/m3-mirroring structure and the required sections", () => {
+    const guide = read("docs/testing/m4.md");
+    expect(guide).toContain("## Before you start");
+    expect(guide).toContain("## Start the app");
+    expect(guide).toContain("## Offline walkthrough (stub mode)");
+    expect(guide).toContain("## The 30-second check");
+    expect(guide).toContain("## When a sync fails or is refused");
+    expect(guide).toContain("## Service-worker updates");
+    expect(guide).toContain("## Gates and E2E");
+    expect(guide).toContain("## Human must-check");
+    expect(guide).toContain("## Review checklist");
+  });
+
+  it("m4 guide steps 1–10 each state an expected result", () => {
+    const guide = read("docs/testing/m4.md");
+    const stepBodies = guide.split(/\*\*Step \d+ [—–-]/g).slice(1);
+    expect(stepBodies.length).toBe(10);
+    for (const [index, body] of stepBodies.entries()) {
+      expect(body, `guide step ${index + 1} states an expected result`).toContain(
+        "Expected:",
+      );
+    }
+  });
+
+  it("m4 walkthrough matches actual stub behavior: exact panel, confirmation, and marker wording", () => {
+    const guide = read("docs/testing/m4.md");
+    // The panel's exact resolved strings (F-036's read-model copy over the
+    // F-033/F-035 seam). Whitespace-tolerant: the guide hard-wraps prose
+    // mid-phrase, exactly like the design doc.
+    expect(guide).toMatch(/Online\s+—\s+all\s+changes\s+synced\./);
+    expect(guide).toMatch(/Offline\s+—\s+all\s+changes\s+synced\./);
+    expect(guide).toMatch(/Offline\s+—\s+1\s+task\s+waiting\s+to\s+sync\./);
+    expect(guide).toMatch(/Offline\s+—\s+2\s+tasks\s+waiting\s+to\s+sync\./);
+    // The queued-capture confirmation: the OFFLINE_QUEUED_NOTICE constant's
+    // exact text (asserted by the unit tests and the E2E scenario too).
+    expect(guide).toMatch(
+      /Saved\s+on\s+this\s+device\s+—\s+will\s+sync\s+when\s+back\s+online\./,
+    );
+    expect(guide).toMatch(/1\s+task\s+waiting\s+to\s+sync\./);
+    expect(guide).toMatch(/2\s+tasks\s+waiting\s+to\s+sync\./);
+    // The recent-list marker and the retry control.
+    expect(guide).toContain("Waiting to sync");
+    expect(guide).toContain("Retry sync");
+    // The behavior the walkthrough pins: the offline retry is a safe no-op,
+    // the reconnect flush needs no reload and no tap, and the synced task
+    // lands exactly once, never duplicated.
+    expect(guide).toMatch(/Retrying\s+with\s+no\s+connection\s+is\s+safe/);
+    expect(guide).toMatch(/The\s+sync\s+happens\s+by\s+itself;\s+no\s+reload/);
+    expect(guide).toMatch(/never\s+creates\s+a\s+duplicate\s+row/);
+  });
+
+  it("m4 guide covers the failure/refusal surfaces with F-035's correct-forward rule, honestly scoped to the stub", () => {
+    const guide = read("docs/testing/m4.md");
+    // The failed surface's exact marker text (the F-036 panel copy).
+    expect(guide).toMatch(/1\s+change\s+failed\s+to\s+sync:/);
+    expect(guide).toMatch(/2\s+changes\s+failed\s+to\s+sync:/);
+    // F-035 correct-forward: the refusal is recorded, never deleted, and the
+    // task history keeps the attempt visible (divergence shows in detail).
+    expect(guide).toMatch(/recorded,\s+never\s+deleted/);
+    expect(guide).toMatch(/keeps\s+the\s+attempt\s+visible/);
+    // Honest stub scoping: neither surface is forceable by tapping in stub
+    // mode (the simulated backend never loses a write) — the guide says so
+    // instead of promising an impossible demonstration.
+    expect(guide).toMatch(
+      /you\s+cannot\s+force\s+either\s+of\s+these\s+by\s+tapping/,
+    );
+    expect(guide).toMatch(/never\s+appear\s+in\s+stub\s+mode/);
+  });
+
+  it("m4 guide covers the service-worker update behavior: production-build-only shell, self-refresh, hard reload", () => {
+    const guide = read("docs/testing/m4.md");
+    // The offline shell exists only in the production build; the dev server
+    // has no service worker (sw-register.ts gates on import.meta.env.PROD).
+    expect(guide).toMatch(/production\s+build/);
+    expect(guide).toMatch(/has\s+no\s+service\s+worker/);
+    // Update behavior: the worker refreshes on the next load, the open page
+    // keeps its old copy until reload, and old caches are deleted.
+    expect(guide).toMatch(/old\s+cached\s+copies\s+are\s+deleted/);
+    expect(guide).toMatch(/until\s+you\s+reload/);
+    // Hard-reload guidance.
+    expect(guide).toMatch(/hard\s+reload/i);
+    expect(guide).toContain("Ctrl+Shift+R");
+  });
+
+  it("m4 guide carries fixtures, gates, E2E instructions, the live-adapter and stub-lifetime notes, and the PROP-5 checklist line", () => {
+    const guide = read("docs/testing/m4.md");
+    // Fixture sign-ins and start command a non-technical human can follow.
+    expect(guide).toContain("pm@groundwork.test");
+    expect(guide).toContain("gardener@groundwork.test");
+    expect(guide).toContain("lawn@groundwork.test");
+    expect(guide).toContain("groundwork-dev");
+    expect(guide).toContain("cmd /c pnpm dev");
+    expect(guide).toContain("http://localhost:5173");
+    // All five gates, named, plus the E2E harness invocation shape.
+    for (const gate of ["lint", "typecheck", "test", "secret-scan", "smoke"]) {
+      expect(guide).toContain(`cmd /c pnpm ${gate}`);
+    }
+    expect(guide).toContain("devteam");
+    expect(guide).toMatch(/E2E\s+PASSED/);
+    // Live-adapter note (F-006 amendment (c)), same wording family as m1-m3.
+    expect(guide).toMatch(/live\s+adapter\s+path/i);
+    expect(guide).toMatch(/never\s+by\s+the\s+automated\s+checks/);
+    expect(guide).toMatch(/never\s+written\s+into\s+the\s+project/);
+    // Stub data lifetime (the m2/m3 honesty note), extended for the offline
+    // outbox: queued work is session-bound in stub mode too.
+    expect(guide).toMatch(/current\s+browser\s+session/i);
+    expect(guide).toMatch(/do\s+not\s+survive\s+a\s+page\s+reload/i);
+    // The PROP-5 checklist line (AGENTS.md working agreement).
+    expect(guide).toMatch(/AGENTS\.md/);
+    expect(guide).toMatch(
+      /update\s+AGENTS\.md\s+"Current\s+state"\s+before\s+writing\s+the\s+stage-review\s+verdict/i,
+    );
+    expect(guide).toMatch(/PROP-5/);
+  });
+
+  it("m4 human-must-check pins Joseph's real-phone airplane-mode field pass (§7.13 async, routine)", () => {
+    const guide = read("docs/testing/m4.md");
+    // Airplane-mode field pass: camera + GPS offline, reconnect, verify sync.
+    expect(guide).toMatch(/airplane[-\s]mode/i);
+    expect(guide).toContain("phone camera");
+    expect(guide).toContain("Use my location");
+    // Reconnect on variable coverage + the field-coverage patterns note for
+    // later sync tuning (§10.3).
+    expect(guide).toMatch(/variable\s+coverage/i);
+    expect(guide).toMatch(/weak-signal/i);
+    expect(guide).toMatch(/field-coverage\s+patterns/);
+    // Routine, not a blocker.
+    expect(guide).toMatch(/routine,\s+not\s+a\s+blocker/);
+  });
+
+  it("m4 guide mirrors the m1–m3 structure: the 'If something goes wrong' section exists with the stub-lifetime and dev-server honesty notes (F-037 tester guard)", () => {
+    const guide = read("docs/testing/m4.md");
+    // m1, m2, and m3 all close with this section; the m4 guard above asserts
+    // the other nine headings but not this one — pinned here so the
+    // structural mirroring stays complete.
+    expect(guide).toContain("## If something goes wrong");
+    // The section's two honesty notes: the stub's session-bound queued work
+    // (a vanishing task after a reload is the stub lifetime, not data loss)
+    // and the dev-server's SW-less reload behavior.
+    expect(guide).toMatch(/the\s+stub's\s+session\s+lifetime/i);
+    expect(guide).toMatch(
+      /no\s+service\s+worker\s+there/i,
+    );
+    // The recovery ladder: retry after a beat, then reload once online.
+    expect(guide).toMatch(/tap\s+\*\*Retry\s+sync\*\*/i);
+  });
+
+  it("AGENTS.md amendment record carries the dated 2026-12-03 F-037 double-flush amendment (disclosed deviation pinned per the working agreement)", () => {
+    const agents = read("AGENTS.md");
+    const sectionStart = agents.indexOf("## Amendment record");
+    expect(sectionStart).toBeGreaterThan(-1);
+    const amendments = agents.slice(sectionStart);
+    // The dated entry exists — the working agreement requires deviations to
+    // be recorded as dated amendment entries, never as silent edits.
+    expect(amendments).toMatch(/2026-12-03\s+—\s+F-037\s+\(deliverable\s+1c\)/);
+    // What it discloses: the double-flush trigger mechanism (the browser's
+    // own reconnection events through the seam's window listeners), why two
+    // Retry-sync taps cannot stage it, and the exact scenario + commit.
+    expect(amendments).toMatch(
+      /double-flush\s+trigger\s+mechanism/i,
+    );
+    expect(amendments).toMatch(/offline-double-flush\.mjs/);
+    expect(amendments).toMatch(/0fb1093/);
+    expect(amendments).toMatch(/window\s+listeners/);
+    expect(amendments).toMatch(/onChange\s+fires\s+per\s+transition/);
+    // The F-036 rule it cites: mid-session context-level emulation, restored
+    // in a finally; no offline page load (the F-034 dead-origin rule not used).
+    expect(amendments).toMatch(/context-level,\s+mid-session/);
+    expect(amendments).toMatch(/restored\s+in\s+a\s+finally/);
+    // The record's state: flagged by the builder, pending PM review.
+    expect(amendments).toMatch(/Flagged\s+by\s+gv-builder/);
+    expect(amendments).toMatch(/pending\s+gv-pm\s+review/);
   });
 });
 
