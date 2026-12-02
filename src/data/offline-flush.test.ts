@@ -690,4 +690,85 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
       tasks: [expect.objectContaining({ id: created.task.id, status: "new" })],
     });
   });
+
+  // gv-tester probe (re-test): the repair branch's no-rewind guard — a lost
+  // transition whose row has since MOVED ON must be reported (already-
+  // applied, server state), never repaired backward over a newer write.
+  it("the dedupe-branch repair does not rewind a row that moved past the lost transition", async () => {
+    const mock = statefulMock();
+    const store = createInMemoryOfflineStore();
+    const layer = supabaseLayer({ mock, offlineStore: store });
+    const created = await layer.tasks.createTask({ description: "Race task" });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    // Our claim's event lands but its row update is lost (record failed).
+    mock.setFailTaskUpdate(true);
+    await expect(layer.tasks.claimTask(created.task.id)).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+    });
+    expect(mock.taskRows.get(created.task.id)).toMatchObject({ status: "new" });
+    mock.setFailTaskUpdate(false);
+    // Meanwhile the row moves on: PM assigns (from new) and completes —
+    // newer writes the stale claim must not rewind.
+    const assigned = await layer.tasks.assignTask(created.task.id, "pm@groundwork.test");
+    if (!assigned.ok) throw new Error("assignTask refused a new task");
+    const done = await layer.tasks.completeTask(created.task.id, { note: "Done" });
+    if (!done.ok) throw new Error("completeTask refused an owned task");
+
+    const result = await layer.offline.flush({ force: true });
+
+    // The stale claim replays, dedupes on its event id, and the row has
+    // moved past the claim's precondition (done): report only — the repair
+    // guard must NOT re-issue the claim's row changes.
+    expect(result).toEqual({ ran: true, synced: 1, refused: 0, failed: 0, deferred: 0 });
+    expect(mock.taskRows.get(created.task.id)).toMatchObject({
+      status: "done",
+      owner_id: "pm@groundwork.test",
+    });
+    expect([...mock.eventRows.values()].map((row) => row.type)).toEqual([
+      "created",
+      "claimed",
+      "assigned",
+      "completed",
+    ]);
+    expect((await layer.offline.listRecords()).map((r) => r.state)).toEqual([
+      "synced",
+      "synced",
+      "synced",
+      "synced",
+    ]);
+  });
+
+  // gv-tester probe (re-test): the repair branch's row-gone guard — an event
+  // whose task row vanished server-side (contradictory state, no app flow
+  // deletes rows) still resolves the record (no crash, no retry loop).
+  it("the dedupe-branch repair with a vanished task row resolves already-applied without a task", async () => {
+    const mock = statefulMock();
+    const store = createInMemoryOfflineStore();
+    const layer = supabaseLayer({ mock, offlineStore: store });
+    const created = await layer.tasks.createTask({ description: "Vanish task" });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    mock.setFailTaskUpdate(true);
+    await expect(layer.tasks.claimTask(created.task.id)).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+    });
+    mock.setFailTaskUpdate(false);
+    // The task row disappears server-side (artificial: no app flow deletes
+    // rows) while its claimed event remains.
+    mock.taskRows.delete(created.task.id);
+
+    const result = await layer.offline.flush({ force: true });
+
+    expect(result).toEqual({ ran: true, synced: 1, refused: 0, failed: 0, deferred: 0 });
+    expect((await layer.offline.listRecords()).map((r) => r.state)).toEqual([
+      "synced",
+      "synced",
+    ]);
+    // The event was never re-inserted (dedupe) and nothing threw.
+    expect([...mock.eventRows.values()].map((row) => row.type)).toEqual([
+      "created",
+      "claimed",
+    ]);
+  });
 });
