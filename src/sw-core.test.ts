@@ -187,8 +187,8 @@ describe("sw-core bindServiceWorker (F-034)", () => {
     const { storage } = makeCacheStorage();
     vi.stubGlobal("caches", storage);
     const fetchSpy = vi.fn(
-      async (input: RequestInfo | URL, _init?: RequestInit) =>
-        makeResponse(String(input)),
+      async (...args: [RequestInfo | URL, RequestInit?]) =>
+        makeResponse(String(args[0])),
     );
     vi.stubGlobal("fetch", fetchSpy);
     const { host, handlers } = makeHost();
