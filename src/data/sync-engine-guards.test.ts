@@ -256,6 +256,107 @@ describe("sync engine edges (F-035, gv-tester)", () => {
     expect((await store.getOutboxRecord(enqueued.id))?.state).toBe("refused");
   });
 
+  it("keeps tasks independent in one pass: B's failed capture defers only B's transition (probe: cross-task interleave)", async () => {
+    const clock = testClock();
+    const store = createInMemoryOfflineStore();
+    const outbox = createOutboxQueue(store, { now: clock.now });
+    const taskA = buildTask({ id: "task-a" });
+    const taskB = buildTask({ id: "task-b", description: "Mow the lawn by villa 9" });
+    const captureA = await outbox.enqueue({
+      kind: "create-task",
+      payload: { task: taskA, createdEvent: buildEvent({ id: "event-a1", taskId: "task-a" }) },
+    });
+    clock.advanceMs(5);
+    const captureB = await outbox.enqueue({
+      kind: "create-task",
+      payload: {
+        task: taskB,
+        createdEvent: buildEvent({
+          id: "event-b1",
+          taskId: "task-b",
+          payload: { description: "Mow the lawn by villa 9" },
+        }),
+      },
+    });
+    clock.advanceMs(5);
+    const transitionA = await outbox.enqueue({
+      kind: "lifecycle-event",
+      payload: {
+        event: buildEvent({ id: "event-a2", taskId: "task-a", type: "claimed", payload: { ownerId: GARDENER } }),
+        taskAfter: { ...taskA, status: "assigned", ownerId: GARDENER },
+      } satisfies GroundworkLifecycleEventOutboxPayload,
+    });
+    clock.advanceMs(5);
+    const transitionB = await outbox.enqueue({
+      kind: "lifecycle-event",
+      payload: {
+        event: buildEvent({ id: "event-b2", taskId: "task-b", type: "claimed", payload: { ownerId: GARDENER } }),
+        taskAfter: { ...taskB, status: "assigned", ownerId: GARDENER },
+      } satisfies GroundworkLifecycleEventOutboxPayload,
+    });
+    const scripted = scriptedBackend({
+      [captureB.id]: { outcome: "failed", message: "Network unreachable" },
+    });
+    const engine = createSyncEngine(
+      store,
+      outbox,
+      scripted.backend,
+      createManualConnectivity(true),
+      { now: clock.now, focusTarget: fakeFocusTarget() },
+    );
+
+    const result = await engine.flush();
+
+    // Global createdAt order preserved; only B's downstream deferred.
+    expect(scripted.replays.map((record) => record.id)).toEqual([
+      captureA.id,
+      captureB.id,
+      transitionA.id,
+    ]);
+    expect(result).toEqual({ ran: true, synced: 2, refused: 0, failed: 1, deferred: 1 });
+    expect((await store.getOutboxRecord(transitionA.id))?.state).toBe("synced");
+    expect((await store.getOutboxRecord(transitionB.id))?.state).toBe("pending");
+  });
+
+  it("trigger lifecycle is idempotent: double start, double stop, restart", async () => {
+    const clock = testClock();
+    const store = createInMemoryOfflineStore();
+    const outbox = createOutboxQueue(store, { now: clock.now });
+    await outbox.enqueue({
+      kind: "create-task",
+      payload: { task: buildTask(), createdEvent: buildEvent() },
+    });
+    // A counting target: registration counts, so double-wiring shows up.
+    let listeners = 0;
+    const counting: SyncFocusTarget = {
+      addEventListener() {
+        listeners += 1;
+      },
+      removeEventListener() {
+        listeners -= 1;
+      },
+    };
+    const scripted = scriptedBackend();
+    const engine = createSyncEngine(
+      store,
+      outbox,
+      scripted.backend,
+      createManualConnectivity(true),
+      { now: clock.now, focusTarget: counting },
+    );
+
+    engine.start();
+    engine.start(); // second start must not double-wire
+    expect(listeners).toBe(1);
+    engine.stop();
+    engine.stop(); // double stop must not throw or go negative
+    expect(listeners).toBe(0);
+    engine.start(); // a stopped engine can restart cleanly
+    expect(listeners).toBe(1);
+    engine.stop();
+    expect(listeners).toBe(0);
+  });
+
   it("parks a poisoned record through the AUTO-retry path (backoff waited each pass, no force)", async () => {
     const clock = testClock();
     const store = createInMemoryOfflineStore();
