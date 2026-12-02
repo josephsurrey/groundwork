@@ -466,8 +466,14 @@ export interface OutboxEnqueueInput {
   blobRefs?: GroundworkOutboxBlobRef[];
 }
 
-/** The states whose referenced tasks are authoritative locally (F-033):
- * pending records have not synced; failed records will be retried (F-035). */
+/**
+ * The states whose referenced tasks are authoritative locally (F-033):
+ * pending records have not synced; failed records will be retried (F-035).
+ * "refused" records are RESOLVED (the server rejected the event, F-035) —
+ * they confer no local authority: hydration may converge the task row to
+ * the server's reconciled state, while the local event history keeps the
+ * refused attempt visible (events are never removed, §7.17).
+ */
 export const LOCAL_AUTHORITATIVE_OUTBOX_STATES: readonly GroundworkOutboxState[] =
   ["pending", "failed"];
 
@@ -534,10 +540,12 @@ export function createOutboxQueue(
       return store.putOutboxRecord({ ...record, state: "synced" });
     },
     /** pending/synced → failed: attempts increment, the error is kept for
-     * the UI (F-036) and the retry budget (F-035). */
+     * the UI (F-036) and the retry budget (F-035); `at` (default now)
+     * anchors the capped backoff (F-035). */
     async markFailed(
       id: string,
       error: string,
+      at?: string,
     ): Promise<GroundworkOutboxRecord | null> {
       const record = await store.getOutboxRecord(id);
       if (record === null) return null;
@@ -545,6 +553,26 @@ export function createOutboxQueue(
         ...record,
         state: "failed",
         attempts: record.attempts + 1,
+        lastAttemptAt: at ?? now(),
+        lastError: error,
+      });
+    },
+    /** → refused (F-035): the server rejected the replay (invalid
+     * transition, unknown task, permission) — the message is recorded on
+     * the resolved record and the attempt counted; the record is never
+     * retried or deleted (§7.17 correct-forward). */
+    async markRefused(
+      id: string,
+      error: string,
+      at?: string,
+    ): Promise<GroundworkOutboxRecord | null> {
+      const record = await store.getOutboxRecord(id);
+      if (record === null) return null;
+      return store.putOutboxRecord({
+        ...record,
+        state: "refused",
+        attempts: record.attempts + 1,
+        lastAttemptAt: at ?? now(),
         lastError: error,
       });
     },

@@ -13,6 +13,9 @@ import type {
   GroundworkNewTaskPhoto,
   GroundworkOutboxBlobRef,
   GroundworkOutboxPayload,
+  GroundworkOutboxRecord,
+  GroundworkCreateTaskOutboxPayload,
+  GroundworkLifecycleEventOutboxPayload,
   GroundworkRole,
   GroundworkSession,
   GroundworkSetAccountEnabledResult,
@@ -46,6 +49,8 @@ import {
   createOutboxQueue,
   mintClientId,
 } from "./offline";
+import type { SyncBackend, SyncReplayContext, SyncReplayResult } from "./sync";
+import { createSyncEngine } from "./sync";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_LOCATION_SOURCES,
@@ -96,6 +101,9 @@ export interface SupabaseAuthSession {
 interface SupabaseAuthErrorLike {
   message: string;
   status?: number;
+  /** PostgREST/PG error code when present ("23505" unique violation, "42501"
+   * RLS refusal) — the sync backend's dedupe/refusal mapping reads it. */
+  code?: string;
 }
 
 /** The private photo bucket this adapter uploads to (F-007; migration 0001). */
@@ -234,7 +242,7 @@ export interface SupabaseStorageBucket {
   upload(
     path: string,
     body: Uint8Array,
-    options?: { contentType?: string },
+    options?: { contentType?: string; upsert?: boolean },
   ): Promise<{
     data: { path: string } | null;
     error: SupabaseAuthErrorLike | null;
@@ -286,8 +294,10 @@ function rowStatus(row: SupabaseTaskRow): "new" | "assigned" | "done" {
   );
 }
 
-/** Storage path: village/task/photo — village-scoped from the start (§7.15). */
-function taskPhotoPath(
+/** Storage path: village/task/photo — village-scoped from the start (§7.15).
+ * Shared with the stub's simulated sync backend (F-035: the simulated
+ * server stores photos under the same deterministic paths). */
+export function taskPhotoPath(
   taskId: string,
   index: number,
   filename: string,
@@ -297,7 +307,7 @@ function taskPhotoPath(
 
 /** Completion-evidence storage path (F-021, §7.5), sibling of the capture
  * paths: village/task/done/photo. */
-function completedPhotoPath(
+export function completedPhotoPath(
   taskId: string,
   index: number,
   filename: string,
@@ -388,6 +398,81 @@ function rowToEvent(row: SupabaseTaskEventRow): GroundworkTaskEvent {
 }
 
 /**
+ * Maps a seam task (e.g. an outbox payload's queued capture, F-035) back to
+ * the tasks-table insert shape. The flush replays the client-minted task row
+ * verbatim — the same mapping the online capture path builds inline.
+ */
+function taskToInsertRow(task: GroundworkTask): SupabaseTasksInsert {
+  return {
+    id: task.id,
+    village_key: task.villageKey,
+    description: task.description,
+    photo_refs: task.photoRefs,
+    location_source: task.location.source,
+    location_lat: task.location.lat ?? null,
+    location_lon: task.location.lon ?? null,
+    location_accuracy_m: task.location.accuracyM ?? null,
+    location_note: task.location.note ?? null,
+    status: task.status,
+    team: task.team ?? null,
+    specialty_tags: task.specialtyTags ?? [],
+    owner_id: task.ownerId ?? null,
+    resident_unit: task.resident?.unit ?? null,
+    resident_lumin_ref: task.resident?.luminRef ?? null,
+    resident_requester_name: task.resident?.requesterName ?? null,
+    created_by: task.createdBy,
+    created_at: task.createdAt,
+  };
+}
+
+/**
+ * Whether the server's current status forbids a replayed lifecycle event
+ * (F-035 deliverable 3) — the same rules the online path enforces, applied
+ * against the SERVER's state (§7.9 reconciliation). Null when the
+ * transition is legal; the refusal message otherwise.
+ */
+function lifecycleRefusal(
+  type: GroundworkTaskEventType,
+  status: "new" | "assigned" | "done",
+): string | null {
+  switch (type) {
+    case "claimed":
+      return status === "new" ? null : taskTransitionRefusal("claim", status);
+    case "assigned":
+      return status === "done" ? taskTransitionRefusal("assign", "done") : null;
+    case "released":
+      return status === "assigned" ? null : taskTransitionRefusal("release", status);
+    case "completed":
+      return status === "assigned" ? null : taskTransitionRefusal("complete", status);
+    case "tagged":
+    case "created":
+      return null;
+  }
+}
+
+/** The task-row changes one replayed lifecycle event applies (F-035) — the
+ * same writes the online path performs, derived from the event payload. */
+function rowChangesForEvent(event: GroundworkTaskEvent): SupabaseTasksUpdate {
+  const payload = event.payload;
+  switch (event.type) {
+    case "claimed":
+    case "assigned":
+      return { status: "assigned", owner_id: payload.ownerId ?? null };
+    case "released":
+      return { status: "new", owner_id: null };
+    case "completed":
+      return { status: "done" };
+    case "tagged":
+      return {
+        team: payload.team ?? null,
+        specialty_tags: payload.specialtyTags ?? [],
+      };
+    case "created":
+      return {};
+  }
+}
+
+/**
  * The full structural client: auth (above) plus the PostgREST and Storage
  * slices the task methods use (F-007, F-021). The real supabase-js client
  * satisfies this shape. The task_events overload precedes the string one so
@@ -412,6 +497,12 @@ export interface SupabaseAdapterDeps {
   offlineStore?: OfflineStore;
   /** M4 (F-033): injectable connectivity; defaults to navigator-based. */
   connectivity?: GroundworkConnectivity;
+  /**
+   * M4 (F-035): the sync backend behind the flush; defaults to the real
+   * Supabase write paths above. Tests inject a wrapper (e.g. a refusing or
+   * failing delegate) to exercise the flush's refusal/retry behavior.
+   */
+  syncBackend?: SyncBackend;
 }
 
 /**
@@ -462,6 +553,19 @@ export function createSupabaseData(
   const offlineStore = deps.offlineStore ?? createDefaultOfflineStore();
   const connectivity = deps.connectivity ?? createDefaultConnectivity();
   const outbox = createOutboxQueue(offlineStore);
+
+  /**
+   * M4 sync engine (F-035, §7.9): replays the outbox through the real write
+   * paths when connectivity returns, on app focus, and through the manual
+   * retry hook (offline.flush). A successful replay applies its resolved
+   * records to the local read model — queued-FAILED records (the online
+   * path's failures) are not applied locally until the replay succeeds.
+   */
+  const syncBackend = deps.syncBackend ?? createSupabaseSyncBackend(client);
+  const sync = createSyncEngine(offlineStore, outbox, syncBackend, connectivity, {
+    applyLocal: (task, event) => applyLocally(task, event),
+  });
+  sync.start();
 
   /** The local read model: tasks + events hydrated from successful online
    * reads and updated by every optimistic apply (durable via the store). */
@@ -1012,6 +1116,324 @@ export function createSupabaseData(
     return error === null
       ? { ok: true }
       : { ok: false, message: `Could not update the task: ${error.message}` };
+  }
+
+  /**
+   * The Supabase sync backend (F-035 deliverable 1): replays outbox records
+   * through the real write paths — photo storage upload (upsert: the
+   * deterministic paths make a re-upload after a partial apply idempotent),
+   * task_events inserts, and tasks row updates. Dedupe is server-enforced
+   * by the migrations' unique keys (tasks.id PK, task_events.id unique —
+   * both client-minted, so no additive migration was needed): a unique
+   * violation replays as already-applied (dedupe is success), an RLS
+   * violation as refused (correct-forward — recorded, never retried), and
+   * anything else as a transient failure (retried with backoff).
+   */
+  function createSupabaseSyncBackend(syncClient: SupabaseDataClient): SyncBackend {
+    async function sessionEmail(): Promise<string | null> {
+      const { data } = await syncClient.auth.getSession();
+      return data.session?.user.email ?? null;
+    }
+
+    async function taskRowById(id: string): Promise<SupabaseTaskRow | null> {
+      const { data, error } = await syncClient
+        .from("tasks")
+        .select()
+        .eq("id", id)
+        .eq("village_key", DEFAULT_VILLAGE_KEY);
+      if (error !== null) {
+        throw new Error(`Could not read the task: ${error.message}`);
+      }
+      return (data ?? [])[0] ?? null;
+    }
+
+    async function eventRowById(id: string): Promise<SupabaseTaskEventRow | null> {
+      const { data, error } = await syncClient
+        .from("task_events")
+        .select()
+        .eq("id", id)
+        .eq("village_key", DEFAULT_VILLAGE_KEY);
+      if (error !== null) {
+        throw new Error(`Could not read the task event: ${error.message}`);
+      }
+      return (data ?? [])[0] ?? null;
+    }
+
+    /** Uploads one queued photo (bytes from the durable blob store) under
+     * the deterministic path; the substituted storage path on success. */
+    async function uploadQueuedPhoto(
+      taskId: string,
+      index: number,
+      blobRef: GroundworkOutboxBlobRef,
+      ctx: SyncReplayContext,
+    ): Promise<{ ok: true; path: string } | { ok: false; message: string }> {
+      const stored = await ctx.getBlob(blobRef.ref);
+      if (stored === null) {
+        return { ok: false, message: "Queued photo bytes are missing" };
+      }
+      const path = taskPhotoPath(taskId, index, blobRef.filename);
+      const { error } = await syncClient.storage
+        .from(TASK_PHOTO_BUCKET)
+        .upload(path, stored.bytes, { contentType: blobRef.mime, upsert: true });
+      return error === null
+        ? { ok: true, path }
+        : { ok: false, message: `Could not save the photo: ${error.message}` };
+    }
+
+    async function replayCreateTask(
+      record: GroundworkOutboxRecord,
+      payload: GroundworkCreateTaskOutboxPayload,
+      ctx: SyncReplayContext,
+    ): Promise<SyncReplayResult> {
+      if ((await sessionEmail()) === null) {
+        return { outcome: "failed", message: "Sign in to sync queued tasks" };
+      }
+      const existingEvent = await eventRowById(payload.createdEvent.id);
+      const existingTask = await taskRowById(payload.task.id);
+      if (existingTask !== null) {
+        // Dedupe on the client-minted task id: repair a missing created
+        // event, never rewrite the row (the server's state is authoritative).
+        return {
+          outcome: "already-applied",
+          task: rowToTask(existingTask),
+          event:
+            existingEvent === null ? payload.createdEvent : rowToEvent(existingEvent),
+        };
+      }
+      const blobRefs = record.blobRefs ?? [];
+      const photoRefs: string[] = [];
+      for (const [index, blobRef] of blobRefs.entries()) {
+        const uploaded = await uploadQueuedPhoto(payload.task.id, index, blobRef, ctx);
+        if (!uploaded.ok) return { outcome: "failed", message: uploaded.message };
+        photoRefs.push(uploaded.path);
+      }
+      const task =
+        blobRefs.length > 0 ? { ...payload.task, photoRefs } : payload.task;
+      const { error } = await syncClient.from("tasks").insert(taskToInsertRow(task));
+      if (error !== null) {
+        if (error.code === "42501") {
+          return {
+            outcome: "refused",
+            message: `The server refused the task: ${error.message}`,
+          };
+        }
+        if (error.code !== "23505") {
+          return {
+            outcome: "failed",
+            message: `Could not save the task: ${error.message}`,
+          };
+        }
+        // Lost a race (another attempt inserted it between the read and the
+        // write) — the dedupe contract, treated as already-applied.
+        const raced = await taskRowById(payload.task.id);
+        if (raced === null) {
+          return {
+            outcome: "failed",
+            message: `Could not save the task: ${error.message}`,
+          };
+        }
+        return {
+          outcome: "already-applied",
+          task: rowToTask(raced),
+          event:
+            existingEvent === null ? payload.createdEvent : rowToEvent(existingEvent),
+        };
+      }
+      // Event-first ordering (§7.5, F-021): the created event must land; a
+      // failure leaves the record failed — the next pass's dedupe branch
+      // (task exists) repairs the pair.
+      const { error: eventError } = await syncClient.from("task_events").insert({
+        id: payload.createdEvent.id,
+        task_id: payload.createdEvent.taskId,
+        village_key: DEFAULT_VILLAGE_KEY,
+        type: payload.createdEvent.type,
+        actor_id: payload.createdEvent.actorId,
+        at: payload.createdEvent.at,
+        payload: payload.createdEvent.payload,
+      });
+      if (eventError !== null) {
+        if (eventError.code === "23505") {
+          return { outcome: "applied", task, event: payload.createdEvent };
+        }
+        if (eventError.code === "42501") {
+          return {
+            outcome: "refused",
+            message: `The server refused the task event: ${eventError.message}`,
+          };
+        }
+        return {
+          outcome: "failed",
+          message: `Could not save the task event: ${eventError.message}`,
+        };
+      }
+      return { outcome: "applied", task, event: payload.createdEvent };
+    }
+
+    async function replayLifecycleEvent(
+      record: GroundworkOutboxRecord,
+      payload: GroundworkLifecycleEventOutboxPayload,
+      ctx: SyncReplayContext,
+    ): Promise<SyncReplayResult> {
+      if ((await sessionEmail()) === null) {
+        return { outcome: "failed", message: "Sign in to sync queued tasks" };
+      }
+      const existingEvent = await eventRowById(payload.event.id);
+      if (existingEvent !== null) {
+        // Dedupe on the client-minted event id: the event is applied (never
+        // re-inserted — the append-only history is the record, §7.5/§7.17).
+        // But the row's effect may still be PENDING server-side: a prior
+        // pass can land the event and lose the tasks-row update to a
+        // transient error (the online path queues the event the same way,
+        // F-033), so this branch is also the repair — re-issue the row
+        // changes while the server still permits the transition. The
+        // refusal check bounds the rewind hazard: once the row has moved
+        // past this event's precondition, re-applying the effect could
+        // rewind it, so the branch only reports the server's state then
+        // (§7.17 — a divergence stays visible, never rewritten).
+        const row = await taskRowById(payload.event.taskId);
+        if (row === null) {
+          return {
+            outcome: "already-applied",
+            event: rowToEvent(existingEvent),
+          };
+        }
+        if (lifecycleRefusal(payload.event.type, rowStatus(row)) === null) {
+          const changes = rowChangesForEvent(payload.event);
+          const updated = await updateTaskRow(row.id, changes);
+          if (!updated.ok) {
+            // The row update is still failing — transient; the record
+            // retries and this branch repairs again on the next pass.
+            return { outcome: "failed", message: updated.message };
+          }
+          return {
+            outcome: "already-applied",
+            event: rowToEvent(existingEvent),
+            task: rowToTask({ ...row, ...changes }),
+          };
+        }
+        return {
+          outcome: "already-applied",
+          event: rowToEvent(existingEvent),
+          task: rowToTask(row),
+        };
+      }
+      const row = await taskRowById(payload.event.taskId);
+      if (row === null) {
+        return {
+          outcome: "refused",
+          message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+        };
+      }
+      const status = rowStatus(row);
+      const refusal = lifecycleRefusal(payload.event.type, status);
+      if (refusal !== null) {
+        return { outcome: "refused", message: refusal };
+      }
+      // Completion photos upload before the event (an event never points
+      // at a missing object, F-007's rule) with the done/ paths.
+      const blobRefs = record.blobRefs ?? [];
+      let event = payload.event;
+      if (blobRefs.length > 0) {
+        const photoRefs = [...(event.payload.photoRefs ?? [])];
+        for (const [index, blobRef] of blobRefs.entries()) {
+          const stored = await ctx.getBlob(blobRef.ref);
+          if (stored === null) {
+            return { outcome: "failed", message: "Queued photo bytes are missing" };
+          }
+          const path = completedPhotoPath(payload.event.taskId, index, blobRef.filename);
+          const { error } = await syncClient.storage
+            .from(TASK_PHOTO_BUCKET)
+            .upload(path, stored.bytes, { contentType: blobRef.mime, upsert: true });
+          if (error !== null) {
+            return {
+              outcome: "failed",
+              message: `Could not save the photo: ${error.message}`,
+            };
+          }
+          photoRefs[index] = path;
+        }
+        event = { ...event, payload: { ...event.payload, photoRefs } };
+      }
+      const { error: insertError } = await syncClient.from("task_events").insert({
+        id: event.id,
+        task_id: event.taskId,
+        village_key: DEFAULT_VILLAGE_KEY,
+        type: event.type,
+        actor_id: event.actorId,
+        at: event.at,
+        payload: event.payload,
+      });
+      if (insertError !== null) {
+        if (insertError.code === "23505") {
+          const raced = await taskRowById(payload.event.taskId);
+          return {
+            outcome: "already-applied",
+            event,
+            ...(raced === null ? {} : { task: rowToTask(raced) }),
+          };
+        }
+        if (insertError.code === "42501") {
+          return {
+            outcome: "refused",
+            message: `The server refused the task event: ${insertError.message}`,
+          };
+        }
+        return {
+          outcome: "failed",
+          message: `Could not save the task event: ${insertError.message}`,
+        };
+      }
+      const changes = rowChangesForEvent(event);
+      const { error: updateError } = await syncClient
+        .from("tasks")
+        .update(changes)
+        .eq("id", payload.event.taskId)
+        .eq("village_key", DEFAULT_VILLAGE_KEY);
+      if (updateError !== null) {
+        // The event landed (never lost, §7.5) and the row update failed
+        // (transient): the record stays failed and the next pass's dedupe
+        // branch REPAIRS the row (re-issues the row changes while the
+        // transition is still pending) — the divergence never strands
+        // server-side (§7.17).
+        return {
+          outcome: "failed",
+          message: `Could not update the task: ${updateError.message}`,
+        };
+      }
+      return {
+        outcome: "applied",
+        task: rowToTask({ ...row, ...changes }),
+        event,
+      };
+    }
+
+    return {
+      async replay(record, ctx): Promise<SyncReplayResult> {
+        try {
+          if (record.kind === "create-task" && "task" in record.payload) {
+            return await replayCreateTask(record, record.payload, ctx);
+          }
+          if (record.kind === "lifecycle-event" && "event" in record.payload) {
+            return await replayLifecycleEvent(record, record.payload, ctx);
+          }
+          // No F-033 flow enqueues photo-attach records (photos ride their
+          // owning mutation as blobRefs); recorded, never retried.
+          return {
+            outcome: "refused",
+            message: "photo-attach records have no replay flow",
+          };
+        } catch (error) {
+          // Selects and other thrown transport errors are transient.
+          return {
+            outcome: "failed",
+            message:
+              error instanceof Error
+                ? error.message
+                : "The sync backend is unavailable",
+          };
+        }
+      },
+    };
   }
 
   const tasks: GroundworkTasks = {
@@ -1742,10 +2164,15 @@ export function createSupabaseData(
       },
     },
 
-    /** M4 (F-033, §7.9): connectivity state + the durable outbox view. */
+    /**
+     * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view
+     * + the sync engine's flush (the manual retry hook; the auto triggers —
+     * connectivity return, app focus — are wired at creation above).
+     */
     offline: {
       connectivity,
       listRecords: () => outbox.list(),
+      flush: (options) => sync.flush(options),
     },
   };
 }
