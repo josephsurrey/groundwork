@@ -135,3 +135,35 @@ enablement remains a human-credentialed step.
   AGENTS.md-outside-AC4-allowlist scope extension are both approved — the
   entry's "pending gv-pm review" state resolved at the F-040 M4 stage
   checkpoint, 2026-12-03.
+- **2026-12-03 — F-041 (deliverable 3) max-lines disable mechanism: file-level
+  `/* eslint-disable max-lines -- <reason> */` block instead of the spec-pinned
+  `eslint-disable-next-line max-lines -- <reason>`.** The installed ESLint's
+  `max-lines` rule reports its error at the first offending line (~701 for
+  max 700; `loc.start.line = lines[max].lineNumber` per
+  `node_modules/eslint/lib/rules/max-lines.js`), so a top-of-file
+  `disable-next-line` suppresses only line 2 and cannot reach the report —
+  verified twice (rule source plus an empirical probe: a 702-line scratch
+  file under ESLint 9.39.5 still errored at `701:1` with the next-line
+  directive flagged unused; the file-level block exits 0). The standard,
+  robust form for a whole-file rule is the file-level disable block. Rule
+  strictness unchanged (`{ max: 700 }`, default line counting); the guard
+  fails closed for every other file; the only allowance is
+  `src/data/stub.ts` (dated 2026-12-03, reason: pending split, explicitly
+  out of scope per the F-041 spec). Ratified by gv-pm (PM verdict, F-041):
+  mechanism change only — approved.
+- **2026-12-03 — F-041 (AC 4) spec-premise correction: `pnpm coverage` was
+  NOT green pre-branch; the 95%-lines floor has been red-but-advisory since
+  before this feature.** AC 4's literal clause "`pnpm coverage` stays green"
+  encoded a false premise: independently measured coverage at
+  `devteam/main` @ `ae01a58` was **92.62% lines** (exit 1 — the floor drifted
+  silently across the M3/M4 window because coverage sits outside the
+  five-gate set per F-015's AC 4; already on record as the PROP-27 decision
+  in the design doc's amendment record: advisory, not wired into the five
+  gates, F-042 queued to restore, re-checked at every milestone verification
+  pass). The split did not drop it: 92.62% → 92.77% (+0.15, independent A/B
+  in two checkouts). AC 4 is read for its enforceable intent — "the split
+  must not drop global lines coverage below the 95 floor" — which is
+  verified satisfied; the spec's own out-of-scope clause assigns the floor
+  restoration to F-042, which must land before M5 compounds further. Same
+  spec-premise shape as the F-032 amendment (`usage.jsonl` premise).
+  Ratified by gv-pm (PM verdict, F-041) — approved.
