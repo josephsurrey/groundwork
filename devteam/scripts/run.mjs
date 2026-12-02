@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Groundwork dev team — orchestrator.
  *
@@ -173,6 +172,7 @@ function saveStateMerged(s, skip = []) {
       "tokenLog",
       "tokensSinceOptimizer",
       "plannerSession",
+      "verdictMiss", // F-044 (PROP-22): mid-flow verdict-miss records, same wipe class as tokenLog
     ]) {
       if (skip.includes(f) || !(f in disk)) continue;
       s[f] = disk[f];
@@ -790,6 +790,66 @@ export function extractVerdict(message, kind) {
   return null;
 }
 
+/**
+ * F-044 (PROP-22): which session a verdict nudge runs in. Continue the phase
+ * session when possible — it already holds everything the re-ask needs, and a
+ * fresh-session nudge re-pays nearly the whole phase cost (measured over the
+ * last 50 tokenLog turns: nudges consumed 11,457,427 input = 16.0% of the
+ * team total; every pm-nudge cost more than its pm turn). Returns null — the
+ * pre-F-044 fresh-session nudge — when the F-032 within-session input breaker
+ * fired for that session (a retired session never absorbs another turn) or
+ * when no phase session id is known. Pure and exported so the
+ * in-session-vs-fresh selection is testable in isolation.
+ */
+export function nudgeSessionId(sessionId, breakerFired) {
+  if (breakerFired) return null;
+  return sessionId ?? null;
+}
+
+/**
+ * F-044 (PROP-22): whether the F-032 input breaker applies to this session
+ * right now — cumulative input over the role threshold means the breaker
+ * fired for it (it was retired, or survived only via the one allowed
+ * continuation). Injectable `context.breakerReading` follows the getVerdict
+ * injection pattern so tests drive this without the real token API.
+ */
+function breakerFiredForSession(agent, sessionId, context = {}) {
+  if (!sessionId) return false;
+  const reading = (context.breakerReading ?? breakerReading)(agent, sessionId, context);
+  return Boolean(reading && reading.input > reading.limit);
+}
+
+/**
+ * F-044 (PROP-22): append one verdictMiss record to state.json so a missing
+ * verdict file becomes analyzable data instead of anecdote. Bounded like
+ * tokenLog (last 100 kept). Fields: agent, feature, whether the final
+ * message contained the kind's end marker (PM_VERDICT_WRITTEN /
+ * TEST_REPORT_WRITTEN), whether F-027's auto-extract was attempted — plus
+ * `at`, like every other state record. Injectable state I/O follows the
+ * getVerdict/breakerReading injection pattern.
+ */
+export function recordVerdictMiss(agent, featureId, flags, context = {}) {
+  const logFn = context.log ?? log;
+  const record = {
+    at: new Date().toISOString(),
+    agent,
+    feature: featureId,
+    endMarkerInFinalMessage: Boolean(flags?.endMarkerInFinalMessage),
+    extractAttempted: Boolean(flags?.extractAttempted),
+  };
+  try {
+    const s = (context.loadState ?? loadState)();
+    s.verdictMiss = [...(s.verdictMiss ?? []).slice(-99), record];
+    (context.saveState ?? saveState)(s);
+  } catch (err) {
+    logFn(`  verdictMiss: failed to record: ${err?.message ?? err}`);
+  }
+  logFn(
+    `  verdictMiss (${record.agent}/${record.feature}): endMarker=${record.endMarkerInFinalMessage} extractAttempted=${record.extractAttempted}`,
+  );
+  return record;
+}
+
 /** Fetch the agent's verdict file, extracting it from the final message first. */
 export async function getVerdict(agent, feature, kind, finalMessage, context = {}) {
   const cfg = context.config ?? config;
@@ -801,7 +861,9 @@ export async function getVerdict(agent, feature, kind, finalMessage, context = {
   const shape = kind === "test" ? TEST_VERDICT_SHAPE : PM_VERDICT_SHAPE;
 
   let verdict = read(file);
+  let extractAttempted = false; // F-044: was F-027's auto-extract attempted for this miss?
   if (!verdict && finalMessage) {
+    extractAttempted = true;
     // F-027 (PROP-11): when the agent finishes without writing the file, the
     // verdict JSON is usually already in the finished turn's final message —
     // extract it here instead of spending a full nudge turn re-asking for it
@@ -817,7 +879,33 @@ export async function getVerdict(agent, feature, kind, finalMessage, context = {
   }
   if (!verdict) {
     logFn(`  verdict file missing - nudging ${agent}`);
-    await turnFn(agent, feature, nudgeVerdict(cfg, feature, kind, file, shape), null, `${kind}-nudge`);
+    // F-044 (PROP-22): instrument the miss — one bounded state.json record
+    // per missing verdict file, so the repeated miss pattern (10/10 pm-nudge
+    // pairs in the last 50 tokenLog turns) becomes root-causeable data.
+    // Analysis of the signal is NEXT cycle's work, not this feature's.
+    recordVerdictMiss(
+      agent,
+      feature.id ?? feature,
+      {
+        endMarkerInFinalMessage:
+          typeof finalMessage === "string" &&
+          finalMessage.includes(kind === "test" ? "TEST_REPORT_WRITTEN" : "PM_VERDICT_WRITTEN"),
+        extractAttempted,
+      },
+      context,
+    );
+    // F-044 (PROP-22): the nudge CONTINUES the phase session — it already
+    // holds everything the re-ask needs, and a fresh-session nudge re-pays
+    // nearly the whole phase cost (the planner-nudge pattern, plannerPass).
+    // The F-032 breaker stays effective: a session the breaker fired for
+    // (cumulative input over the role threshold) falls back to the
+    // fresh-session nudge instead of absorbing another turn.
+    const nudgeSession = nudgeSessionId(
+      context.sessionId ?? null,
+      breakerFiredForSession(agent, context.sessionId ?? null, context),
+    );
+    if (nudgeSession) logFn(`  nudge continues session ${nudgeSession} (in-session, PROP-22)`);
+    await turnFn(agent, feature, nudgeVerdict(cfg, feature, kind, file, shape), nudgeSession, `${kind}-nudge`);
     verdict = read(file);
   }
   if (!verdict) return null;
@@ -1033,7 +1121,7 @@ async function runFeature(state, feature) {
     const result = await turn("tester", feature, prompt, null, "test");
     if (!result.ok) return false;
 
-    const verdict = await getVerdict("tester", feature, "test", result.text);
+    const verdict = await getVerdict("tester", feature, "test", result.text, { sessionId: result.sessionId });
     if (!verdict) {
       await halt(`Tester never wrote test-verdict.json for ${feature.id}.`, "verdict-missing");
       return false;
@@ -1069,7 +1157,7 @@ async function runFeature(state, feature) {
     } else {
       const result = await turn("pm", feature, pmPrompt(config, feature), null, "pm");
       if (!result.ok) return false;
-      verdict = await getVerdict("pm", feature, "pm", result.text);
+      verdict = await getVerdict("pm", feature, "pm", result.text, { sessionId: result.sessionId });
     }
     if (!verdict) {
       await halt(`PM never wrote pm-verdict.json for ${feature.id}.`, "verdict-missing");

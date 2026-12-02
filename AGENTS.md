@@ -167,3 +167,17 @@ enablement remains a human-credentialed step.
   restoration to F-042, which must land before M5 compounds further. Same
   spec-premise shape as the F-032 amendment (`usage.jsonl` premise).
   Ratified by gv-pm (PM verdict, F-041) — approved.
+- **2026-12-03 — F-044 one-line enabler: the `#!/usr/bin/env node` shebang removed from
+  `devteam/scripts/run.mjs`.** The F-044 spec's colocated-vitest premise ("cover it with
+  a colocated test under `devteam/scripts/` (vitest's repo-wide default include picks up
+  `**/*.test.*`; node environment)") implicitly assumed `run.mjs` is vitest-importable.
+  It was not: vite-node's SSR transform injects the `__vite_ssr_import__` prelude BEFORE
+  the shebang line, leaving `…__vite_ssr_import__("node:url", …);#!/usr/bin/env node`
+  mid-script — an invalid token (`new Script` SyntaxError, verified with a live
+  vite-node probe; a module with a shebang but no imports imports fine, so only the
+  imports+shebang combination breaks). The shebang was unused: both launchers
+  (`devteam/run.cmd`, `devteam/once.cmd`) invoke `node scripts\run.mjs`, and no script,
+  doc, or CI path executes `./run.mjs` directly. Behavior-neutral one-line deletion in
+  the file under change; none of AC 3's protected surfaces (verdict file formats,
+  prompt text, breaker thresholds, `src/**`) touched. Flagged by gv-builder (F-044
+  build report); pending gv-pm review.
