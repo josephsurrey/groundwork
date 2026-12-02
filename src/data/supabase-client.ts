@@ -1,4 +1,4 @@
-import type { GroundworkTaskEventPayload } from "./types";
+import type { GroundworkTaskEventPayload, GroundworkZonePoint } from "./types";
 
 /**
  * The slice of supabase-js the adapter uses, declared structurally so tests
@@ -176,6 +176,75 @@ export interface SupabaseTaskEventsTable {
   select(): SupabaseTaskEventsSelectQuery;
 }
 
+/**
+ * The zones-table row this adapter writes and reads (F-045; migration
+ * 0004_zones.sql). points is jsonb — supabase-js hands back the parsed
+ * array; geometry rules (polygon ≥3 / pin = 1) are enforced by the seam
+ * validators and the migration's kind check.
+ */
+export interface SupabaseZoneRow {
+  id: string;
+  village_key: string;
+  kind: string | null;
+  name: string | null;
+  points: GroundworkZonePoint[] | null;
+  created_by: string | null;
+  created_at: string | null;
+  edited_by: string | null;
+  edited_at: string | null;
+  retired: boolean | null;
+}
+
+/** The zones-table row this adapter writes (migration 0004). */
+export interface SupabaseZoneInsert {
+  id: string;
+  village_key: string;
+  kind: string;
+  name: string;
+  points: GroundworkZonePoint[];
+  created_by: string;
+  created_at: string;
+  edited_by: string | null;
+  edited_at: string | null;
+  retired: boolean;
+}
+
+/** The zones-table columns an edit or soft-retire writes (F-045). */
+export type SupabaseZoneUpdate = Partial<SupabaseZoneInsert>;
+
+/** The zones select-builder slice (F-045: listActiveZones/getZone). */
+export interface SupabaseZonesSelectQuery
+  extends PromiseLike<{
+    data: SupabaseZoneRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string | boolean): SupabaseZonesSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseZonesSelectQuery;
+}
+
+/** The zones update-builder slice (F-045: updateZone/retireZone). */
+export interface SupabaseZonesUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string | boolean): SupabaseZonesUpdateQuery;
+}
+
+/**
+ * The zones table slice: insert + select + update — there is deliberately
+ * NO delete anywhere in the adapter (§7.17: soft-retire, never delete).
+ */
+export interface SupabaseZonesTable {
+  insert(row: SupabaseZoneInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseZonesSelectQuery;
+  update(row: SupabaseZoneUpdate): SupabaseZonesUpdateQuery;
+}
+
 /** The slice of supabase-js Storage this adapter uses (photo upload, F-007). */
 export interface SupabaseStorageBucket {
   upload(
@@ -200,6 +269,7 @@ export interface SupabaseStorageClient {
  */
 export interface SupabaseDataClient extends SupabaseAuthClient {
   from(table: "task_events"): SupabaseTaskEventsTable;
+  from(table: "zones"): SupabaseZonesTable;
   from(table: string): SupabaseTasksTable;
   storage: SupabaseStorageClient;
 }

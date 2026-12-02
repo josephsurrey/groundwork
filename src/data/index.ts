@@ -11,17 +11,21 @@ export type {
   GroundworkCreateAccountResult,
   GroundworkCreateTaskOutboxPayload,
   GroundworkCreateTaskResult,
+  GroundworkCreateZoneResult,
   GroundworkData,
   GroundworkFlushResult,
+  GroundworkGetZoneResult,
   GroundworkLifecycleEventOutboxPayload,
   GroundworkListAccountsResult,
   GroundworkListQueuesResult,
   GroundworkListRecentTasksResult,
   GroundworkListTaskEventsResult,
+  GroundworkListZonesResult,
   GroundworkManualConnectivity,
   GroundworkNewAccount,
   GroundworkNewTask,
   GroundworkNewTaskPhoto,
+  GroundworkNewZone,
   GroundworkOffline,
   GroundworkOutboxBlobRef,
   GroundworkOutboxKind,
@@ -29,6 +33,7 @@ export type {
   GroundworkOutboxRecord,
   GroundworkOutboxState,
   GroundworkPhotoAttachOutboxPayload,
+  GroundworkRetireZoneResult,
   GroundworkRole,
   GroundworkSession,
   GroundworkSetAccountEnabledResult,
@@ -49,7 +54,13 @@ export type {
   GroundworkTaskTeam,
   GroundworkTaskTransitionResult,
   GroundworkTasks,
+  GroundworkUpdateZoneResult,
   GroundworkUser,
+  GroundworkZone,
+  GroundworkZoneKind,
+  GroundworkZonePoint,
+  GroundworkZoneUpdate,
+  GroundworkZones,
   OfflineStore,
 } from "./types";
 export {
@@ -58,6 +69,7 @@ export {
   GROUNDWORK_TASK_EVENT_TYPES,
   GROUNDWORK_TASK_STATUSES,
   GROUNDWORK_TASK_TEAMS,
+  GROUNDWORK_ZONE_KINDS,
 } from "./types";
 export {
   TASK_DESCRIPTION_MAX_LENGTH,
@@ -72,6 +84,13 @@ export {
   validateTaskPhotos,
   validateTaskTags,
 } from "./task-validation";
+export {
+  ZONE_NAME_MAX_LENGTH,
+  ZONE_PIN_POINTS,
+  ZONE_POLYGON_MIN_POINTS,
+  validateNewZone,
+  validateZoneUpdate,
+} from "./zone-validation";
 
 export type DataProviderName = "stub" | "supabase";
 

@@ -31,6 +31,7 @@ import {
 import { createSimulatedSyncBackend } from "./sim-backend";
 import type { SyncBackend } from "./sync";
 import { createSyncEngine } from "./sync";
+import { createStubZones } from "./stub-zones";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_OWNER_PERMISSION_MESSAGES,
@@ -646,6 +647,8 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         return { ok: true, account: toPublicUser(account) };
       },
     },
+
+    zones: createStubZones({ currentUser, now }),
 
     tasks: {
       async createTask(input) {

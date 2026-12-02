@@ -50,6 +50,18 @@ export function newEventId(): string {
   return `event-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
 
+/** Zone/villa ids are client-generated like task ids (F-045; migration 0004
+ * stores them as the zones primary key). */
+export function newZoneId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `zone-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
 /** A row's lifecycle status; "new" fallback is unreachable while the
  * migration 0002 check constraint holds (same defensive pattern as
  * locationFromRow). */

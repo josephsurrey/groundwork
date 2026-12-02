@@ -128,7 +128,18 @@ const EXPECTED_INDEX_EXPORTS = [
   "GroundworkTaskTagUpdate",
   "GroundworkTaskTeam",
   "GroundworkTaskTransitionResult",
+  "GroundworkUpdateZoneResult",
   "GroundworkUser",
+  "GroundworkZone",
+  "GroundworkZoneKind",
+  "GroundworkZonePoint",
+  "GroundworkZoneUpdate",
+  "GroundworkZones",
+  "GroundworkCreateZoneResult",
+  "GroundworkGetZoneResult",
+  "GroundworkListZonesResult",
+  "GroundworkNewZone",
+  "GroundworkRetireZoneResult",
   "OfflineStore",
   "resolveDataProviderName",
   "TASK_DESCRIPTION_MAX_LENGTH",
@@ -142,6 +153,12 @@ const EXPECTED_INDEX_EXPORTS = [
   "validateNewTask",
   "validateTaskPhotos",
   "validateTaskTags",
+  "validateNewZone",
+  "validateZoneUpdate",
+  "ZONE_NAME_MAX_LENGTH",
+  "ZONE_PIN_POINTS",
+  "ZONE_POLYGON_MIN_POINTS",
+  "GROUNDWORK_ZONE_KINDS",
 ].sort();
 
 // supabase.ts: 15 type re-exports + SupabaseAdapterDeps + createSupabaseData
@@ -208,11 +225,15 @@ describe("supabase seam split invariants (F-041, PROP-23)", () => {
     const specifiers = [...indexText.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)]
       .map((m) => m[1])
       .filter((s) => s.startsWith("."));
+    // F-045 (2026-12-03): "./zone-validation" joins task-validation as an
+    // allowed shared-module import — the zones seam's validators are
+    // re-exported from the public barrel like the task ones.
     expect([...new Set(specifiers)].sort()).toEqual([
       "./stub",
       "./supabase",
       "./task-validation",
       "./types",
+      "./zone-validation",
     ]);
   });
 

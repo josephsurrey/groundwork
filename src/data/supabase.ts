@@ -24,6 +24,7 @@ import { updateTaskRow } from "./supabase-task-rows";
 import { createLocalModel } from "./supabase-local-model";
 import { createSupabaseTaskTransitions } from "./supabase-task-transitions";
 import { createSupabaseTasks } from "./supabase-tasks";
+import { createSupabaseZones } from "./supabase-zones";
 import type {
   DataProviderConfig,
   GroundworkConnectivity,
@@ -157,6 +158,11 @@ export function createSupabaseData(
       localModel,
     }),
   };
+  const zones: GroundworkData["zones"] = createSupabaseZones({
+    client,
+    connectivity,
+    currentUser,
+  });
 
   /**
    * The Supabase sync backend (F-035 deliverable 1): replays outbox records
@@ -479,6 +485,7 @@ export function createSupabaseData(
   return {
     accounts,
     tasks,
+    zones,
     auth,
 
     /**
