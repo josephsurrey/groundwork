@@ -1279,16 +1279,42 @@ export function createSupabaseData(
       }
       const existingEvent = await eventRowById(payload.event.id);
       if (existingEvent !== null) {
-        // Dedupe on the client-minted event id: the row's effect (status/
-        // owner) is the server's business — the already-applied branch only
-        // reports the server's current state for the local model to
-        // converge on (re-applying an old event's effect could rewind a
-        // row that has since moved on, §7.17).
+        // Dedupe on the client-minted event id: the event is applied (never
+        // re-inserted — the append-only history is the record, §7.5/§7.17).
+        // But the row's effect may still be PENDING server-side: a prior
+        // pass can land the event and lose the tasks-row update to a
+        // transient error (the online path queues the event the same way,
+        // F-033), so this branch is also the repair — re-issue the row
+        // changes while the server still permits the transition. The
+        // refusal check bounds the rewind hazard: once the row has moved
+        // past this event's precondition, re-applying the effect could
+        // rewind it, so the branch only reports the server's state then
+        // (§7.17 — a divergence stays visible, never rewritten).
         const row = await taskRowById(payload.event.taskId);
+        if (row === null) {
+          return {
+            outcome: "already-applied",
+            event: rowToEvent(existingEvent),
+          };
+        }
+        if (lifecycleRefusal(payload.event.type, rowStatus(row)) === null) {
+          const changes = rowChangesForEvent(payload.event);
+          const updated = await updateTaskRow(row.id, changes);
+          if (!updated.ok) {
+            // The row update is still failing — transient; the record
+            // retries and this branch repairs again on the next pass.
+            return { outcome: "failed", message: updated.message };
+          }
+          return {
+            outcome: "already-applied",
+            event: rowToEvent(existingEvent),
+            task: rowToTask({ ...row, ...changes }),
+          };
+        }
         return {
           outcome: "already-applied",
           event: rowToEvent(existingEvent),
-          ...(row === null ? {} : { task: rowToTask(row) }),
+          task: rowToTask(row),
         };
       }
       const row = await taskRowById(payload.event.taskId);
@@ -1364,9 +1390,11 @@ export function createSupabaseData(
         .eq("id", payload.event.taskId)
         .eq("village_key", DEFAULT_VILLAGE_KEY);
       if (updateError !== null) {
-        // The event landed (never lost, §7.5); the row update retries via
-        // the next pass's dedupe branch, which reports the server's state —
-        // the divergence stays visible either way (§7.17).
+        // The event landed (never lost, §7.5) and the row update failed
+        // (transient): the record stays failed and the next pass's dedupe
+        // branch REPAIRS the row (re-issues the row changes while the
+        // transition is still pending) — the divergence never strands
+        // server-side (§7.17).
         return {
           outcome: "failed",
           message: `Could not update the task: ${updateError.message}`,

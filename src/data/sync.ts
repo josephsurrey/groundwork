@@ -239,9 +239,25 @@ export function createSyncEngine(
             continue;
           }
         }
-        const outcome = await backend.replay(record, {
-          getBlob: (ref) => store.getBlob(ref),
-        });
+        // Per-record isolation: one throwing replay (or blob read) fails
+        // that record — retried with backoff next trigger — instead of
+        // aborting the pass mid-way; the auto triggers fire-and-forget, so
+        // an escaping rejection would be unhandled (records stay pending,
+        // nothing lost).
+        let outcome: SyncReplayResult;
+        try {
+          outcome = await backend.replay(record, {
+            getBlob: (ref) => store.getBlob(ref),
+          });
+        } catch (error) {
+          outcome = {
+            outcome: "failed",
+            message:
+              error instanceof Error
+                ? error.message
+                : "The sync backend is unavailable",
+          };
+        }
         switch (outcome.outcome) {
           case "refused": {
             await outbox.markRefused(record.id, outcome.message);
