@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   SwScope,
   bindServiceWorker,
+  cacheFirst,
   isBuildAssetPath,
   isExcludedRequestUrl,
   networkFirstNavigation,
@@ -386,6 +387,99 @@ describe("sw-core bindServiceWorker (F-034)", () => {
       url: `${ORIGIN}/favicon.ico`,
     });
     expect(outcome.intercepted).toBe(false);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("sw-core cacheFirst (F-042)", () => {
+  it("a cache miss falls through to the network (cache-first, not cache-only)", async () => {
+    const { storage } = makeCacheStorage();
+    vi.stubGlobal("caches", storage);
+    const network = makeResponse(`${ORIGIN}/assets/index-abc12345.js`);
+    const fetchSpy = vi.fn(async () => network);
+    vi.stubGlobal("fetch", fetchSpy);
+    const request = new Request(`${ORIGIN}/assets/index-abc12345.js`);
+
+    const served = await cacheFirst(request as unknown as Request, CACHE_NAME);
+
+    expect(served).toBe(network);
+    expect(fetchSpy).toHaveBeenCalledWith(request);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("sw-core bindServiceWorker failure paths (F-042)", () => {
+  it("install fails loudly when a precache fetch is not ok (a half-installed shell never passes for installed)", async () => {
+    const { storage } = makeCacheStorage();
+    vi.stubGlobal("caches", storage);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (...args: [RequestInfo | URL]) =>
+        makeResponse(String(args[0] instanceof Request ? args[0].url : args[0]), {
+          ok: !String(args[0] instanceof Request ? args[0].url : args[0]).endsWith(
+            "/missing",
+          ),
+        }),
+      ),
+    );
+    const { host, handlers } = makeHost();
+    bindServiceWorker(
+      host as SwScope,
+      { cacheName: CACHE_NAME, precache: ["/", "/missing"] },
+    );
+
+    await expect(fire(handlers, "install")).rejects.toThrow(
+      "Precache fetch failed for /missing: 404",
+    );
+    // Nothing was stored for the failed entry, and the worker never waits
+    // past the failed precache.
+    const cache = await storage.open(CACHE_NAME);
+    expect((await cache.keys()).map((request) => request.url)).toEqual([
+      `${ORIGIN}/`,
+    ]);
+    expect(host.skipWaiting).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("fetch: an unparseable request URL is never intercepted (the try/catch falls through)", async () => {
+    const { storage } = makeCacheStorage();
+    vi.stubGlobal("caches", storage);
+    const { host, handlers } = makeHost();
+    bindServiceWorker(
+      host as SwScope,
+      { cacheName: CACHE_NAME, precache: ["/"] },
+    );
+    const outcome = await invokeFetch(handlers, {
+      method: "GET",
+      mode: "same-origin",
+      url: "::not a url::",
+    });
+
+    expect(outcome.intercepted).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("fetch: an empty precache leaves only the './' fallback — an offline navigation with nothing cached rejects", async () => {
+    // precache[0] is undefined, so the navigation fallback resolves './'
+    // against the SW script location — nothing matches an empty cache.
+    const { storage } = makeCacheStorage();
+    vi.stubGlobal("caches", storage);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+
+    await expect(
+      invokeFetch(handlers, {
+        method: "GET",
+        mode: "navigate",
+        url: `${ORIGIN}/`,
+      }),
+    ).rejects.toThrow("Failed to fetch");
     vi.unstubAllGlobals();
   });
 });

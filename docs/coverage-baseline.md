@@ -61,3 +61,26 @@ Result: exit 0 — 17 test files, 238 tests passed, 4 skipped (242 total).
   configuration.
 - The HTML report is written to `node_modules/.coverage/` on each run
   (gitignored, and outside the text-only repo guard's scan).
+
+## Re-measured run (2026-12-03, F-042)
+
+Command: `cmd /c pnpm exec vitest run --coverage` — same tooling (vitest
+3.2.7, @vitest/coverage-v8 3.2.7, v8 provider, `include` scoped to `src/**`).
+
+Result: exit 0 — 42 test files, 644 tests passed, 4 skipped (648 total);
+162 more statements covered than the pre-F-042 state (the M3/M4 window had
+let the advisory baseline silently rot to 92.77% lines — PROP-27/F-041).
+
+**Overall: 95.69% lines**, 95.7% statements (5282 of 5519 covered),
+91.23% branches, 95.79% functions. The F-015 floor (95) is green again, and
+F-042 adds enforced floors at 90 branches / 90 functions plus per-glob lines
+floors (`src/**` at 95, `src/data/**` at 90) — glob thresholds aggregate the
+files they match (Vitest 3's mechanism); a perFile floor applying ALL
+thresholds to every file was rejected (several modules legitimately sit
+below 95 lines / 90 branches per file today; see the F-042 amendment).
+
+Weakest files after F-042 (per-file lines, measured): supabase-task-
+transitions.ts 84.64, supabase-local-model.ts 85.89, supabase-rows.ts
+91.11 — remaining headroom work is recorded in the F-042 build report, not
+hidden: the global and per-glob floors hold with margin over these files'
+aggregate.

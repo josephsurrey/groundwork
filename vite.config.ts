@@ -55,7 +55,22 @@ export default defineConfig({
       thresholds: {
         // Measured baseline (2026-11-30, F-015): 95.79% lines across src/**,
         // floored to 95. See docs/coverage-baseline.md for the per-file table.
+        // F-042 (2026-12-03): re-measured after F-041's seam split at 95.69%
+        // lines / 91.23% branch / 95.79% functions — the lines floor was
+        // silently breached across the M3/M4 window (see the F-042 amendment)
+        // and the branch/function floors PROP-20 proposed (90/90) are added
+        // with measured headroom. Glob thresholds aggregate the files they
+        // match (Vitest 3): "src/**" pins the app source even if `include`
+        // ever widens, and "src/data/**" keeps the data seam — the modules
+        // the M3/M4 window let rot — from drifting far below the global
+        // average again. (A perFile floor is deliberately NOT used: it would
+        // apply ALL thresholds to EVERY file, and several modules sit
+        // legitimately below 95 lines / 90 branches per file today.)
         lines: 95,
+        branches: 90,
+        functions: 90,
+        "src/**": { lines: 95 },
+        "src/data/**": { lines: 90 },
       },
     },
   },
