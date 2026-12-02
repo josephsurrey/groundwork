@@ -107,3 +107,21 @@ enablement remains a human-credentialed step.
   dead-origin pattern, not `setOffline`. The same deviation note covers the revisit scenario's
   allowance for the unavoidable `net::ERR_CONNECTION_REFUSED` console noise of a dead origin —
   exactly that one error text is removed in the scenario's `finally`; all other errors still fail.
+- **2026-12-03 — F-037 (deliverable 1c) double-flush trigger mechanism: the browser's own
+  reconnection events dispatched through the seam's window listeners, not two Retry-sync taps.**
+  Deliverable 1(c)'s "trigger flush twice after reconnect" cannot be performed as two taps of
+  the Retry sync control: the control is deliberately disabled once nothing is waiting
+  (F-036), and the reconnect auto-flush drains the stub outbox within milliseconds of the
+  connectivity flip (observed in the delivered scenario's first run: the first tap's
+  actionability poll found the control already disabled — a 30s Playwright timeout, not an
+  app defect). The delivered scenario (`offline-double-flush.mjs`, e2e commit `0fb1093`)
+  triggers the flush twice after the reconnect deterministically: it dispatches the browser's
+  own `online`/`offline` window events (online → offline → online) through the same listeners
+  the real browser drives (F-033's seam; onChange fires per transition, so each transition to
+  online fires the engine's flush). Both passes run serialized over the same two pending
+  records, and the consistency assertions (exactly 2 board rows and 2 recent rows, one per
+  captured task; pending 0; retry control disabled afterwards) pin F-035's idempotent-replay
+  contract from the user's side. No app behavior changed; the connectivity emulation stays
+  context-level, mid-session (no page load or reload while emulated-offline) and restored in
+  a finally — the 2026-12-02 F-036 rule, not the F-034 dead-origin rule (no offline page load
+  happens). Flagged by gv-builder (F-037 build report); pending gv-pm review.
