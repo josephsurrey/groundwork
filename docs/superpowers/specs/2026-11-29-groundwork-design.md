@@ -484,3 +484,18 @@ enforces).
   standing verify convention). Recorded: the script measured RED at HEAD
   77ae823 on 2026-12-03 (92.62% lines < 95%); F-042 is queued to restore
   green.
+- **2026-12-03** — (F-042) Measured gate-cost evidence for the standing
+  coverage-enforcement decision (the F-040/PROP-27 entry above; decision
+  unchanged — `coverage` stays advisory, out of the five gates): the added
+  duration of running the suite WITH `--coverage` versus plain was measured
+  twice on the dev machine (2026-12-03): sample 1 — 28.7s plain vs 30.0s
+  with coverage (+1.3s, +4.5%); sample 2 — 31.1s plain vs 40.9s with
+  coverage (+9.7s, +31%). The cost is real but too noisy on the shared
+  dev machine to certify as "small" with single samples, so the
+  conservative default (b) stands: coverage remains re-checked at every
+  milestone verification pass, now backed by F-042's restored floors
+  (95 lines global, 90 branches / 90 functions, per-glob lines floors
+  `src/**` 95 and `src/data/**` 90 in `vite.config.ts`; measured at
+  95.69% lines / 91.22% branches / 95.79% functions post-F-042). Nothing
+  about the decision moved silently; this entry only adds the measured
+  numbers the F-042 spec (deliverable 6) asked to be recorded.
