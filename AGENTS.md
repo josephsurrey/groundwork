@@ -6,8 +6,8 @@ agreement every agent reads first.
 
 ## Current state
 
-State as of 2026-12-01 — **M3 (Task board) complete; M3 stage review
-PASSED** (F-024 verification pass; F-024 pm-verdict `nextStageOk: true`).
+State as of 2026-12-03 — **M4 (Offline sync) complete; M4 stage review
+PASSED** (F-038 verification pass; F-038 pm-verdict `nextStageOk: true`).
 Done so far: M1 (Accounts & setup; stage review passed 2026-11-30); M2
 (Quick capture, F-007..F-012 — phone capture flow: task + photo +
 GPS/free-pin + text, resident-request fields optional at capture, capture
@@ -16,16 +16,22 @@ guide `docs/testing/m2.md`); M3 (Task board, F-017 + F-021..F-024 plus the
 F-025 rider — queues by team/specialty incl. Untagged, claim/assign/complete
 with role gating, my-tasks filter, task-detail history/evidence + optional
 completion photo, lifecycle + append-only events on the data seam, assignee
-normalization rider F-025; manual guide `docs/testing/m3.md`); infra
-F-013..F-015 (aggregate `pnpm gates` script; skip inventory/annotation +
-direct tests for previously untested modules; Vitest coverage tooling with
-a measured 95%-lines baseline threshold) and F-018..F-020 done. The M1
+normalization rider F-025; stage review passed 2026-12-01; manual guide
+`docs/testing/m3.md`); M4 (Offline sync, F-033..F-037 — durable offline
+outbox with client-minted ids + optimistic local apply, offline app shell SW
+(precache + navigation fallback), ordered idempotent outbox flush + refusal
+recording, online/offline status + pending-sync surface + manual retry,
+offline E2E scenarios + `docs/testing/m4.md`); infra F-013..F-015 (aggregate
+`pnpm gates` script; skip inventory/annotation + direct tests for previously
+untested modules; Vitest coverage tooling with a measured 95%-lines baseline
+threshold) and F-018..F-020 and F-027..F-032 done. The M1
 manual testing guide lives at `docs/testing/m1.md`; follow the guides for
 the milestone manual test passes. The five dev-team gates (`lint`,
-`typecheck`, `test`, `secret-scan`, `smoke`) pass. Next milestone: **M4
-(Offline sync)**, queued F-033..F-038, with interleaved infra F-027..F-032
-(proposal dispositions PROP-3/4/5/6/11/13). Still absent: map & zones (M5),
-scheduling (M6), notifications push/email (M7), reporting (M8); deploy
+`typecheck`, `test`, `secret-scan`, `smoke`) pass. Next milestone: **M5
+(Map & zones)**, queued F-045..F-050, with interleaved infra F-041..F-044
+(proposal dispositions PROP-15..PROP-28; ledger
+`devteam/workspace/proposals/INDEX.md`). Still absent: scheduling (M6),
+notifications push/email (M7), reporting (M8); deploy
 enablement remains a human-credentialed step.
 
 ## Working agreement
@@ -124,4 +130,8 @@ enablement remains a human-credentialed step.
   contract from the user's side. No app behavior changed; the connectivity emulation stays
   context-level, mid-session (no page load or reload while emulated-offline) and restored in
   a finally — the 2026-12-02 F-036 rule, not the F-034 dead-origin rule (no offline page load
-  happens). Flagged by gv-builder (F-037 build report); pending gv-pm review.
+  happens). Flagged by gv-builder (F-037 build report); accepted by gv-pm
+  (PM verdict, F-037): the double-flush trigger mechanism amendment and the
+  AGENTS.md-outside-AC4-allowlist scope extension are both approved — the
+  entry's "pending gv-pm review" state resolved at the F-040 M4 stage
+  checkpoint, 2026-12-03.
