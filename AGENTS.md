@@ -76,3 +76,19 @@ enablement remains a human-credentialed step.
   totals are 429 passed | 4 skipped (433) vs the pre-F-029 baseline 424 | 4
   (428) — the delta is exactly the 5 guard tests, with the scoping change
   itself A/B-verified count-neutral. Approved by gv-pm (PM verdict, F-029).
+- **2026-12-02 — F-034 (AC1) offline-emulation test method substituted: killed second preview
+  server instead of `context.setOffline(true)`.**
+  AC1's E2E pinned Playwright's `context.setOffline(true)`. The delivered scenario (e2e commit
+  `05af9aa`, `offline-shell-revisit.mjs`) instead serves the same `dist` build from a dedicated
+  second `vite preview` server on a free port and kills it — real no-coverage semantics, the
+  shared harness server untouched. Rationale (builder report, seven independent probe variants):
+  Playwright 1.50's `setOffline` breaks Chromium's delivery of service-worker-served *subresource*
+  responses — the document arrives but every parser-initiated asset fails `net::ERR_FAILED`,
+  blanking the page — while a genuinely dead origin renders the full offline shell; a harness/
+  emulation artifact, not app behavior. All app-behavior assertions are identical to what a real
+  dead network produces (shell + identity text + `fromServiceWorker` + capture route; 13/13
+  checks). Accepted by gv-pm (PM verdict, F-034) as a test-method substitution, not an
+  app-behavior change: future offline E2E that exercises service-worker-served pages must use the
+  dead-origin pattern, not `setOffline`. The same deviation note covers the revisit scenario's
+  allowance for the unavoidable `net::ERR_CONNECTION_REFUSED` console noise of a dead origin —
+  exactly that one error text is removed in the scenario's `finally`; all other errors still fail.
