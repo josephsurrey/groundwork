@@ -12,7 +12,10 @@
 // PM dispositions). m3.md needed no change: its PROP-5 checklist line was
 // already in place and the F-024 verdict/test report record no correction.
 // F-037 (M4 offline E2E + guide) added the m4 guard below in the same change
-// as docs/testing/m4.md itself.
+// as docs/testing/m4.md itself; the F-037 tester pass added the m4 structural
+// completion guard (the m1–m3 'If something goes wrong' section) and the
+// first AGENTS.md Amendment-record pin (the dated 2026-12-03 F-037
+// double-flush amendment — that section was previously unguarded).
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -514,6 +517,50 @@ describe("M4 manual testing guide doc guard (F-037)", () => {
     expect(guide).toMatch(/field-coverage\s+patterns/);
     // Routine, not a blocker.
     expect(guide).toMatch(/routine,\s+not\s+a\s+blocker/);
+  });
+
+  it("m4 guide mirrors the m1–m3 structure: the 'If something goes wrong' section exists with the stub-lifetime and dev-server honesty notes (F-037 tester guard)", () => {
+    const guide = read("docs/testing/m4.md");
+    // m1, m2, and m3 all close with this section; the m4 guard above asserts
+    // the other nine headings but not this one — pinned here so the
+    // structural mirroring stays complete.
+    expect(guide).toContain("## If something goes wrong");
+    // The section's two honesty notes: the stub's session-bound queued work
+    // (a vanishing task after a reload is the stub lifetime, not data loss)
+    // and the dev-server's SW-less reload behavior.
+    expect(guide).toMatch(/the\s+stub's\s+session\s+lifetime/i);
+    expect(guide).toMatch(
+      /no\s+service\s+worker\s+there/i,
+    );
+    // The recovery ladder: retry after a beat, then reload once online.
+    expect(guide).toMatch(/tap\s+\*\*Retry\s+sync\*\*/i);
+  });
+
+  it("AGENTS.md amendment record carries the dated 2026-12-03 F-037 double-flush amendment (disclosed deviation pinned per the working agreement)", () => {
+    const agents = read("AGENTS.md");
+    const sectionStart = agents.indexOf("## Amendment record");
+    expect(sectionStart).toBeGreaterThan(-1);
+    const amendments = agents.slice(sectionStart);
+    // The dated entry exists — the working agreement requires deviations to
+    // be recorded as dated amendment entries, never as silent edits.
+    expect(amendments).toMatch(/2026-12-03\s+—\s+F-037\s+\(deliverable\s+1c\)/);
+    // What it discloses: the double-flush trigger mechanism (the browser's
+    // own reconnection events through the seam's window listeners), why two
+    // Retry-sync taps cannot stage it, and the exact scenario + commit.
+    expect(amendments).toMatch(
+      /double-flush\s+trigger\s+mechanism/i,
+    );
+    expect(amendments).toMatch(/offline-double-flush\.mjs/);
+    expect(amendments).toMatch(/0fb1093/);
+    expect(amendments).toMatch(/window\s+listeners/);
+    expect(amendments).toMatch(/onChange\s+fires\s+per\s+transition/);
+    // The F-036 rule it cites: mid-session context-level emulation, restored
+    // in a finally; no offline page load (the F-034 dead-origin rule not used).
+    expect(amendments).toMatch(/context-level,\s+mid-session/);
+    expect(amendments).toMatch(/restored\s+in\s+a\s+finally/);
+    // The record's state: flagged by the builder, pending PM review.
+    expect(amendments).toMatch(/Flagged\s+by\s+gv-builder/);
+    expect(amendments).toMatch(/pending\s+gv-pm\s+review/);
   });
 });
 
