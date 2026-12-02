@@ -220,26 +220,46 @@ describe("sync-status read model (F-036)", () => {
         createdAt: "2026-11-30T09:08:00.000Z",
         seq: 4,
       },
+      {
+        // A failed photo-attach record (F-033's third payload kind): no
+        // description to show — the label falls back to the plain task id.
+        id: "outbox-5",
+        kind: "photo-attach",
+        payload: { taskId: "task-0003", index: 0 },
+        state: "failed",
+        attempts: 1,
+        lastAttemptAt: "2026-11-30T09:09:00.000Z",
+        lastError: "Storage unavailable",
+        createdAt: "2026-11-30T09:09:00.000Z",
+        seq: 5,
+      },
     ];
 
     const snapshot = summarizeOutbox(false, records);
     expect(snapshot.online).toBe(false);
-    expect(snapshot.waiting).toBe(2);
-    expect(snapshot.failed).toBe(1);
-    // Failed tasks are grouped by id, first-seen (enqueue) order.
+    expect(snapshot.waiting).toBe(3);
+    expect(snapshot.failed).toBe(2);
+    // Failed tasks are grouped by id, first-seen (enqueue) order; the
+    // photo-attach record labels its task with the plain id.
     expect(snapshot.failedTasks).toEqual([
       { id: "task-0002", label: "Sweep the path" },
+      { id: "task-0003", label: "task-0003" },
     ]);
 
     // The unresolved set covers pending + failed, excludes synced/refused.
     const ids = unresolvedTaskIds(records);
     expect(ids.has("task-0001")).toBe(true);
     expect(ids.has("task-0002")).toBe(true);
-    expect(ids.size).toBe(2);
+    expect(ids.has("task-0003")).toBe(true);
+    expect(ids.size).toBe(3);
 
     expect(isUnresolvedOutboxRecord(records[0])).toBe(true);
     expect(isUnresolvedOutboxRecord(records[2])).toBe(false);
+    // All three payload kinds resolve to their task: create-task, lifecycle
+    // event, and the photo-attach id-only fallback.
+    expect(outboxTaskId(records[0])).toBe("task-0001");
     expect(outboxTaskId(records[1])).toBe("task-0002");
+    expect(outboxTaskId(records[4])).toBe("task-0003");
   });
 
   it("formats the waiting-to-sync count (singular and plural)", () => {
