@@ -310,9 +310,13 @@ describe("SyncStatus panel (F-036)", () => {
     const text = await screen.findByTestId("sync-status-text");
     // The initial outbox read is async (F-036): findByTestId resolves on
     // element existence, which can still show the pre-read "all changes
-    // synced." state — await the settled count (F-039 rider).
-    await waitFor(() =>
-      expect(text.textContent).toContain("2 tasks waiting to sync"),
+    // synced." state — await the settled count (F-039 rider). The explicit
+    // timeout matches the finders below: under load the settled re-render
+    // can exceed the 1s default (gv-tester probe: a stalled read >1s fails
+    // a default-timeout waitFor while a 5s one survives).
+    await waitFor(
+      () => expect(text.textContent).toContain("2 tasks waiting to sync"),
+      { timeout: SETTLED_TIMEOUT_MS },
     );
     expect(text.textContent).toContain("Offline");
     expect(
@@ -330,9 +334,11 @@ describe("SyncStatus panel (F-036)", () => {
 
     const text = await screen.findByTestId("sync-status-text");
     // Same async initial read as above: await the settled count before
-    // asserting (F-039 rider).
-    await waitFor(() =>
-      expect(text.textContent).toContain("1 task waiting to sync"),
+    // asserting (F-039 rider) — with the same explicit timeout, since the
+    // settled re-render can exceed the 1s default under load.
+    await waitFor(
+      () => expect(text.textContent).toContain("1 task waiting to sync"),
+      { timeout: SETTLED_TIMEOUT_MS },
     );
 
     // Under load the settled re-render can exceed the default 1s finder
