@@ -276,6 +276,11 @@ describe("sync-status read model (F-036)", () => {
 
 /** --- the SyncStatus panel: the four indicator states + retry --- */
 
+/** Generous finder/wait timeout for the two async-read tests (F-039): the
+ * initial outbox read settles in a microtask, but under load the default 1s
+ * can be exceeded before the settled re-render. */
+const SETTLED_TIMEOUT_MS = 5_000;
+
 describe("SyncStatus panel (F-036)", () => {
   it("online with an empty outbox: Online + all synced, role=status, retry disabled", async () => {
     const double = offlineDouble(true);
@@ -303,8 +308,13 @@ describe("SyncStatus panel (F-036)", () => {
     render(<SyncStatus offline={double.offline} />);
 
     const text = await screen.findByTestId("sync-status-text");
+    // The initial outbox read is async (F-036): findByTestId resolves on
+    // element existence, which can still show the pre-read "all changes
+    // synced." state — await the settled count (F-039 rider).
+    await waitFor(() =>
+      expect(text.textContent).toContain("2 tasks waiting to sync"),
+    );
     expect(text.textContent).toContain("Offline");
-    expect(text.textContent).toContain("2 tasks waiting to sync");
     expect(
       (screen.getByTestId("sync-retry") as HTMLButtonElement).disabled,
     ).toBe(false);
@@ -319,12 +329,29 @@ describe("SyncStatus panel (F-036)", () => {
     render(<SyncStatus offline={double.offline} />);
 
     const text = await screen.findByTestId("sync-status-text");
-    expect(text.textContent).toContain("1 task waiting to sync");
+    // Same async initial read as above: await the settled count before
+    // asserting (F-039 rider).
+    await waitFor(() =>
+      expect(text.textContent).toContain("1 task waiting to sync"),
+    );
 
+    // Under load the settled re-render can exceed the default 1s finder
+    // timeout — find the failed markers with an explicitly generous one
+    // (F-039 rider).
     expect(
-      (await screen.findByTestId("sync-failed-marker")).textContent,
+      (
+        await screen.findByTestId(
+          "sync-failed-marker",
+          {},
+          { timeout: SETTLED_TIMEOUT_MS },
+        )
+      ).textContent,
     ).toContain("1 change failed to sync");
-    const items = await screen.findAllByTestId("sync-failed-task");
+    const items = await screen.findAllByTestId(
+      "sync-failed-task",
+      {},
+      { timeout: SETTLED_TIMEOUT_MS },
+    );
     expect(items).toHaveLength(1);
     expect(items[0]?.textContent).toContain(
       "Clear fallen leaves from the walkway",
