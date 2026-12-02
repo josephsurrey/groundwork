@@ -451,3 +451,36 @@ enforces).
   the stamp records (`nextStageOk: true`). (e) Joseph's standing async item
   per `docs/testing/m3.md`'s human-must-check (§7.13): the real-phone HTTPS
   field pass (camera/GPS/360px ergonomics) — routine, not a blocker.
+- **2026-12-03** — (F-040, M4 stage checkpoint) The five M4 PM dispositions
+  (source of record:
+  `devteam/workspace/features/F-038/pm-verdict.json`, 2026-12-02, APPROVE,
+  `nextStageOk: true`) are recorded here so nothing moves silently: (a) The
+  SyncStatus.test.tsx flake the F-038 verification surfaced (two tests race
+  the component's async initial outbox read) is dispositioned as a test-side
+  race, not a product defect, and was closed by the mandated rider F-039
+  (explicit timeouts on the settled-count waitFors + race-guard suite) —
+  both recorded. (b) The AGENTS.md 2026-12-03 F-037 amendment entry
+  correction: the entry read "pending gv-pm review" although F-037's PM
+  verdict had accepted the deviation — discharged by this feature
+  (deliverable 4), with `src/docs.test.ts` updated in the same commit
+  (F-037 note N-2). (c) F-037 note N-3: the F-037/F-038 probe scenarios
+  live on the e2e repo's branch, not its master — merge at merge time
+  (orchestrator mechanics; recorded, no team action in this feature). (d)
+  The F-038 tester session's 3.5M-input-token note is a standing optimizer
+  item — no action here. (e) Joseph's standing async item: the real-phone
+  airplane-mode field pass per `docs/testing/m4.md`'s human-must-check
+  (§7.13) — routine, not a blocker.
+- **2026-12-03** — (F-040, accepted from proposal PROP-27) Coverage
+  enforcement decision (planner call, conservative default): the
+  `coverage` script stays **advisory** — it is NOT wired into the five
+  gates (measured gate-cost rationale: a coverage run is a full `vitest
+  run` plus instrumentation added to every gate invocation; the F-036
+  decision 3 precedent applies — "floor kept, red-but-advisory"). F-015's
+  "95%-lines baseline" claim is restated with its actual enforcement
+  status: the 95%-lines threshold exists in the Vitest coverage config,
+  but no gate runs coverage, so the baseline is advisory-only, not
+  gate-enforced. The baseline is re-checked at **every milestone
+  verification pass** (generalizing F-038's checklist item 4 into the
+  standing verify convention). Recorded: the script measured RED at HEAD
+  77ae823 on 2026-12-03 (92.62% lines < 95%); F-042 is queued to restore
+  green.

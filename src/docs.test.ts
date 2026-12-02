@@ -16,6 +16,13 @@
 // completion guard (the m1–m3 'If something goes wrong' section) and the
 // first AGENTS.md Amendment-record pin (the dated 2026-12-03 F-037
 // double-flush amendment — that section was previously unguarded).
+// F-040 (M4 stage checkpoint) did the same for M4 — the M4-complete
+// dated-stamp state, the two F-040 2026-12-03 design-doc amendment entries
+// (the five F-038 PM dispositions and the PROP-27 coverage-enforcement
+// decision), and the F-037 amendment pin moved to its accepted wording
+// (F-037 note N-2's same-commit rule). m4.md needed no change: its PROP-5
+// checklist line was already in place and the F-038 verdict/test report
+// record no m4.md correction.
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -104,6 +111,50 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(amendments).toMatch(/real-phone\s+HTTPS\s+field\s+pass/);
   });
 
+  it("design doc Amendment record carries the F-040 2026-12-03 entries (M4 stage checkpoint dispositions; PROP-27 coverage decision)", () => {
+    const doc = read("docs/superpowers/specs/2026-11-29-groundwork-design.md");
+    const sectionStart = doc.indexOf("## Amendment record");
+    expect(sectionStart).toBeGreaterThan(-1);
+    const amendments = doc.slice(sectionStart);
+    // The M4 stage-checkpoint entry: the five F-038 PM dispositions (a)–(e),
+    // sourced from F-038's pm-verdict.json (2026-12-02, nextStageOk: true).
+    expect(amendments).toMatch(/F-040,\s+M4\s+stage\s+checkpoint/);
+    expect(amendments).toMatch(/F-038\/pm-verdict\.json/);
+    // (a) the SyncStatus.test.tsx flake: test-side race, closed by rider F-039.
+    expect(amendments).toMatch(
+      /SyncStatus\.test\.tsx\s+flake/,
+    );
+    expect(amendments).toMatch(/test-side\s+race,\s+not\s+a\s+product\s+defect/);
+    expect(amendments).toMatch(/mandated\s+rider\s+F-039/);
+    // (b) the AGENTS.md F-037 entry correction, discharged by this feature.
+    expect(amendments).toMatch(
+      /discharged\s+by\s+this\s+feature/,
+    );
+    expect(amendments).toMatch(/F-037\s+note\s+N-2/);
+    // (c) the e2e-repo branch note; (d) the optimizer item; (e) the async
+    // airplane-mode field pass.
+    expect(amendments).toMatch(/e2e\s+repo's\s+branch,\s+not\s+its\s+master/);
+    expect(amendments).toMatch(/standing\s+optimizer\s+item/);
+    expect(amendments).toMatch(
+      /airplane-mode\s+field\s+pass\s+per\s+`docs\/testing\/m4\.md`/,
+    );
+    // The PROP-27 coverage-enforcement decision (planner call): advisory
+    // script, no gate wiring, restated baseline status, standing re-check.
+    expect(amendments).toMatch(
+      /accepted\s+from\s+proposal\s+PROP-27/,
+    );
+    expect(amendments).toMatch(/stays\s+\*\*advisory\*\*/);
+    expect(amendments).toMatch(/NOT\s+wired\s+into\s+the\s+five/);
+    expect(amendments).toMatch(/red-but-advisory/);
+    expect(amendments).toMatch(
+      /every\s+milestone\s+verification\s+pass/,
+    );
+    // The recorded measurement and the queued repair feature.
+    expect(amendments).toMatch(/77ae823/);
+    expect(amendments).toMatch(/92\.62%\s+lines\s+<\s+95%/);
+    expect(amendments).toMatch(/F-042\s+is\s+queued\s+to\s+restore/);
+  });
+
   it("m1 manual guide covers steps 1–10, each with an expected result (F-004 AC4)", () => {
     const guide = read("docs/testing/m1.md");
     const stepBodies = guide.split(/\*\*Step \d+ [—–-]/g).slice(1);
@@ -129,40 +180,44 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).toContain("## Phone check");
   });
 
-  it("AGENTS.md current state carries the dated stamp, the M3-complete record, and the M4 queue (F-004 AC5, updated by F-006, F-016, and F-026)", () => {
+  it("AGENTS.md current state carries the dated stamp, the M4-complete record, and the M5 queue (F-004 AC5, updated by F-006, F-016, F-026, and F-040)", () => {
     const agents = read("AGENTS.md");
     const state = agents.slice(agents.indexOf("## Current state"));
     // PROP-5 convention (F-016): the section opens with a dated stamp that
-    // records the M3 stage-review pass. Whitespace-tolerant: the doc
+    // records the M4 stage-review pass. Whitespace-tolerant: the doc
     // hard-wraps prose mid-phrase.
-    expect(state).toMatch(/State\s+as\s+of\s+2026-12-01/);
-    expect(state).toMatch(/M3\s+\(Task\s+board\)\s+complete/);
-    expect(state).toMatch(/M3\s+stage\s+review\s+PASSED/);
-    expect(state).toMatch(/F-024\s+pm-verdict\s+`nextStageOk:\s*true`/);
-    // The M1/M2 dated records survive (F-004 AC5), as do the guide pointers.
+    expect(state).toMatch(/State\s+as\s+of\s+2026-12-03/);
+    expect(state).toMatch(/M4\s+\(Offline\s+sync\)\s+complete/);
+    expect(state).toMatch(/M4\s+stage\s+review\s+PASSED/);
+    expect(state).toMatch(/F-038\s+pm-verdict\s+`nextStageOk:\s*true`/);
+    // The M1/M2/M3 dated records survive (F-004 AC5), as do the guide pointers.
     expect(state).toMatch(/2026-11-30/);
     expect(state).toMatch(/stage\s+review\s+passed\s+2026-12-01/);
     expect(state).toContain("docs/testing/m1.md");
     expect(state).toContain("docs/testing/m2.md");
     expect(state).toContain("docs/testing/m3.md");
-    // The M2/M3 feature ranges stay recorded as done; both infra batches noted.
+    expect(state).toContain("docs/testing/m4.md");
+    // The M2/M3/M4 feature ranges stay recorded as done; all infra batches noted.
     expect(state).toContain("F-007..F-012");
     expect(state).toContain("F-021..F-024");
     expect(state).toContain("F-025");
+    expect(state).toContain("F-033..F-037");
     expect(state).toContain("F-013..F-015");
     expect(state).toContain("F-018..F-020");
-    // M4 (Offline sync) is named the next milestone: queued F-033..F-038,
-    // with interleaved infra F-027..F-032 (workspace queue).
-    expect(state).toMatch(/M4\s+\(Offline\s+sync\)/);
-    expect(state).toContain("F-033..F-038");
     expect(state).toContain("F-027..F-032");
+    // M5 (Map & zones) is named the next milestone: queued F-045..F-050,
+    // with interleaved infra F-041..F-044 (workspace queue).
+    expect(state).toMatch(/M5\s+\(Map\s+&\s+zones\)/);
+    expect(state).toContain("F-045..F-050");
+    expect(state).toContain("F-041..F-044");
     // Absent-milestone list keeps its forward honesty (no silent promises);
-    // with M4 now next, the absent list starts at M5.
-    expect(state).toMatch(/map\s+&\s+zones\s+\(M5\)/);
+    // with M5 now next, the absent list starts at M6.
     expect(state).toMatch(/scheduling\s+\(M6\)/);
+    expect(state).toMatch(/notifications\s+push\/email\s+\(M7\)/);
+    expect(state).toMatch(/reporting\s+\(M8\)/);
   });
 
-  it("AGENTS.md Current state BEGINS with the dated stamp line (F-016 AC2, refreshed by F-026 for M3)", () => {
+  it("AGENTS.md Current state BEGINS with the dated stamp line (F-016 AC2, refreshed by F-026 for M3 and F-040 for M4)", () => {
     const agents = read("AGENTS.md");
     const state = agents.slice(agents.indexOf("## Current state"));
     // AC2 says the section begins with the dated stamp — the previous pin
@@ -172,13 +227,13 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
       .split("\n")
       .slice(1)
       .find((line) => line.trim().length > 0) ?? "").trim();
-    expect(firstLine).toMatch(/^State as of 2026-12-01/);
+    expect(firstLine).toMatch(/^State as of 2026-12-03/);
     // The stamp paragraph (everything before the "Done so far" record) names
-    // the M3-complete + M3-passed record and its F-024 source.
+    // the M4-complete + M4-passed record and its F-038 source.
     const stamp = state.split("Done so far")[0] ?? "";
-    expect(stamp).toMatch(/M3\s+\(Task\s+board\)\s+complete/);
-    expect(stamp).toMatch(/M3\s+stage\s+review\s+PASSED/);
-    expect(stamp).toMatch(/F-024\s+pm-verdict\s+`nextStageOk:\s*true`/);
+    expect(stamp).toMatch(/M4\s+\(Offline\s+sync\)\s+complete/);
+    expect(stamp).toMatch(/M4\s+stage\s+review\s+PASSED/);
+    expect(stamp).toMatch(/F-038\s+pm-verdict\s+`nextStageOk:\s*true`/);
   });
 
   it("m1 guide step-4 row-count nit is fixed and the live-adapter-path note is present (F-006 AC3)", () => {
@@ -558,9 +613,15 @@ describe("M4 manual testing guide doc guard (F-037)", () => {
     // in a finally; no offline page load (the F-034 dead-origin rule not used).
     expect(amendments).toMatch(/context-level,\s+mid-session/);
     expect(amendments).toMatch(/restored\s+in\s+a\s+finally/);
-    // The record's state: flagged by the builder, pending PM review.
+    // The record's state: flagged by the builder, accepted by gv-pm at the
+    // F-037 PM verdict — the F-040 checkpoint resolved the entry's
+    // "pending gv-pm review" state in this same commit (F-037 note N-2
+    // requires the guard and the text to move together, so this assertion
+    // pins the accepted wording, not the old pending one).
     expect(amendments).toMatch(/Flagged\s+by\s+gv-builder/);
-    expect(amendments).toMatch(/pending\s+gv-pm\s+review/);
+    expect(amendments).toMatch(
+      /accepted\s+by\s+gv-pm\s+\(PM\s+verdict,\s+F-037\)/,
+    );
   });
 });
 
