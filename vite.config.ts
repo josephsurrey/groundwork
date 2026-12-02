@@ -1,8 +1,27 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+import { groundworkSwPlugin } from "./scripts/vite-plugin-sw";
+
+// F-034: two build inputs — the app (index.html) and the service worker
+// entry (src/sw.ts). The sw entry keeps its stable root name (registration
+// always points at ./sw.js); every other entry keeps Vite's default hashed
+// assets/ output.
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), groundworkSwPlugin()],
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        sw: fileURLToPath(new URL("./src/sw.ts", import.meta.url)),
+      },
+      output: {
+        entryFileNames: (chunk) =>
+          chunk.name === "sw" ? "sw.js" : "assets/[name]-[hash].js",
+      },
+    },
+  },
   test: {
     environment: "node",
     poolOptions: {

@@ -13,6 +13,25 @@ declare module "node:fs" {
     path: URL | string,
     options: { withFileTypes: true },
   ): Dirent[];
+  /** Overload for binary reads (no encoding) — F-034 plugin hashes assets. */
+  export function readFileSync(path: URL | string): Uint8Array;
+  export function existsSync(path: URL | string): boolean;
+}
+
+declare module "node:crypto" {
+  export interface Hash {
+    update(data: string | Uint8Array): Hash;
+    digest(encoding: "hex"): string;
+  }
+  export function createHash(algorithm: "sha256"): Hash;
+}
+
+declare module "node:path" {
+  export function join(...segments: string[]): string;
+}
+
+declare module "node:url" {
+  export function fileURLToPath(url: URL | string): string;
 }
 
 declare module "node:child_process" {
