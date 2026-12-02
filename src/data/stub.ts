@@ -1,9 +1,11 @@
 import type {
   GroundworkCompleteTaskInput,
+  GroundworkConnectivity,
   GroundworkData,
   GroundworkListQueuesResult,
   GroundworkListTaskEventsResult,
   GroundworkNewTaskPhoto,
+  GroundworkOutboxBlobRef,
   GroundworkRole,
   GroundworkSession,
   GroundworkSignInResult,
@@ -13,8 +15,15 @@ import type {
   GroundworkTaskQueueFilter,
   GroundworkTaskTransitionResult,
   GroundworkUser,
+  OfflineStore,
 } from "./types";
 import { DEFAULT_VILLAGE_KEY, GROUNDWORK_ROLES } from "./types";
+import {
+  createDefaultConnectivity,
+  createInMemoryOfflineStore,
+  createOutboxQueue,
+  mintClientId,
+} from "./offline";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_OWNER_PERMISSION_MESSAGES,
@@ -99,6 +108,21 @@ export interface StubDataOptions {
    * time. Injectable so ordering tests stay deterministic.
    */
   now?: () => string;
+  /**
+   * M4 (F-033): the durable offline store behind the outbox and the local
+   * read model. Defaults to a per-instance in-memory store — the stub's
+   * tasks stay reload-volatile (documented since F-007, and the E2E
+   * scenarios rely on a fresh stub per load); durability is exercised by
+   * injecting a store shared across instances (the offline-outbox suites).
+   */
+  offlineStore?: OfflineStore;
+  /**
+   * M4 (F-033): injectable connectivity; defaults to navigator.onLine plus
+   * the online/offline events (always online outside a browser). The stub
+   * has no network, so connectivity changes nothing about its writes — they
+   * apply locally and enqueue either way.
+   */
+  connectivity?: GroundworkConnectivity;
 }
 
 function defaultStorage(): StubStorage | undefined {
@@ -138,6 +162,117 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
    */
   const taskEvents: GroundworkTaskEvent[] = [];
   let eventSequence = 0;
+
+  /**
+   * M4 offline machinery (F-033, §7.9): the durable outbox + local read
+   * model. The in-memory arrays above ARE the local read model; when a
+   * durable store is present every mutation writes through to it and boot
+   * loads it back (simulated reload = a second instance over the same
+   * store). Outbox records carry the client-minted task/event ids so replay
+   * (F-035) is idempotent.
+   */
+  const offlineStore = options.offlineStore ?? createInMemoryOfflineStore();
+  const connectivity = options.connectivity ?? createDefaultConnectivity();
+  const outbox = createOutboxQueue(offlineStore, { now });
+
+  /**
+   * Loads the durable read model once (when present) and continues the
+   * per-instance id sequences past the loaded records, so a second instance
+   * over the same store never mints a colliding `task-NNNN`/`event-NNNN`.
+   * The continuation also passes the loaded STORE seqs (F-033 tester probe:
+   * with the in-memory store's shared seq counter, photo-captures interleave
+   * event/outbox puts, so a loaded task's store seq can exceed the id
+   * counter) — new tasks then push at a seq above every loaded record and
+   * the same-createdAt tie-break (`b.seq - a.seq`) stays newest-first.
+   */
+  let modelLoaded: Promise<void> | null = null;
+  function ensureModelLoaded(): Promise<void> {
+    if (modelLoaded === null) {
+      modelLoaded = (async () => {
+        const [storedTasks, storedEvents] = await Promise.all([
+          offlineStore.listTasks(),
+          offlineStore.listTaskEvents(),
+        ]);
+        for (const record of storedTasks) {
+          tasks.push({ seq: record.seq, task: record.task });
+          taskSequence = Math.max(taskSequence, record.seq);
+          const seeded = /^task-(\d+)$/.exec(record.task.id);
+          if (seeded !== null) {
+            taskSequence = Math.max(taskSequence, Number(seeded[1]));
+          }
+        }
+        for (const record of storedEvents) {
+          taskEvents.push(record.event);
+          eventSequence = Math.max(eventSequence, record.seq);
+          const seeded = /^event-(\d+)$/.exec(record.event.id);
+          if (seeded !== null) {
+            eventSequence = Math.max(eventSequence, Number(seeded[1]));
+          }
+        }
+      })();
+    }
+    return modelLoaded;
+  }
+
+  /** Persists the local read model after a mutation (durable mode). */
+  function persistLocally(
+    task: GroundworkTask,
+    events: GroundworkTaskEvent[],
+  ): Promise<unknown> {
+    return Promise.all([
+      offlineStore.putTask(task),
+      ...events.map((event) => offlineStore.putTaskEvent(event)),
+    ]);
+  }
+
+  /**
+   * Queues one capture: the photo bytes land in the durable blob store and
+   * the create-task record carries them by ref with size/mime metadata
+   * (blobRefs) alongside the full client-built task + created event.
+   */
+  async function enqueueCapture(
+    task: GroundworkTask,
+    createdEvent: GroundworkTaskEvent,
+    photos: GroundworkNewTaskPhoto[],
+  ): Promise<void> {
+    const blobRefs: GroundworkOutboxBlobRef[] = [];
+    for (const photo of photos) {
+      blobRefs.push(
+        await offlineStore.putBlob(mintClientId("photo"), photo.bytes, {
+          filename: photo.filename,
+          mime: photo.mime,
+        }),
+      );
+    }
+    await outbox.enqueue({
+      kind: "create-task",
+      payload: { task: copyTask(task), createdEvent: copyEvent(createdEvent) },
+      ...(blobRefs.length > 0 ? { blobRefs } : {}),
+    });
+  }
+
+  /** Queues one lifecycle transition (event + the task state after it);
+   * completion photos ride as blobRefs on the record. */
+  async function enqueueTransition(
+    event: GroundworkTaskEvent,
+    taskAfter: GroundworkTask,
+    photos: GroundworkNewTaskPhoto[] = [],
+  ): Promise<void> {
+    const blobRefs: GroundworkOutboxBlobRef[] = [];
+    for (const photo of photos) {
+      blobRefs.push(
+        await offlineStore.putBlob(mintClientId("photo"), photo.bytes, {
+          filename: photo.filename,
+          mime: photo.mime,
+        }),
+      );
+    }
+    await outbox.enqueue({
+      kind: "lifecycle-event",
+      payload: { event: copyEvent(event), taskAfter: copyTask(taskAfter) },
+      ...(blobRefs.length > 0 ? { blobRefs } : {}),
+    });
+  }
 
   /**
    * Fresh copies of account records. The seed fixtures are module-level
@@ -490,6 +625,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
 
     tasks: {
       async createTask(input) {
+        await ensureModelLoaded();
         const user = currentUser();
         if (user === null) return signedOut("Sign in to capture tasks");
         const validated = validateNewTask(input);
@@ -514,16 +650,22 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         };
         tasks.push({ seq: taskSequence, task });
         // §7.4: creation is recorded like every later transition (F-021).
-        appendEvent({
+        const createdEvent = appendEvent({
           taskId: task.id,
           type: "created",
           actorId: normalizeIdentity(user.email),
           payload: { description: task.description },
         });
+        // §7.9 (F-033): the capture applies locally and queues durably —
+        // the task is visible in the read model right away, and the record
+        // stays pending until F-035's flush syncs it.
+        await persistLocally(task, [createdEvent]);
+        await enqueueCapture(task, createdEvent, validated.value.photos);
         return { ok: true, task: copyTask(task) };
       },
 
       async listRecentTasks(limit) {
+        await ensureModelLoaded();
         if (currentUser() === null) return signedOut("Sign in to see recent tasks");
         const bounded = Number.isFinite(limit)
           ? Math.max(0, Math.floor(limit))
@@ -549,6 +691,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
       async listQueues(
         filter: GroundworkTaskQueueFilter = {},
       ): Promise<GroundworkListQueuesResult> {
+        await ensureModelLoaded();
         if (currentUser() === null) return signedOut("Sign in to see the queues");
         const includeDone = filter.includeDone === true;
         const queues = tasks
@@ -575,6 +718,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
 
       /** §7.3 claim: any signed-in staff, only from "new" (F-021). */
       async claimTask(id): Promise<GroundworkTaskTransitionResult> {
+        await ensureModelLoaded();
         const user = currentUser();
         if (user === null) return signedOut("Sign in to claim tasks");
         const record = findTask(id);
@@ -595,17 +739,21 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         const ownerId = normalizeIdentity(user.email);
         record.task.status = "assigned";
         record.task.ownerId = ownerId;
-        appendEvent({
+        const claimedEvent = appendEvent({
           taskId: record.task.id,
           type: "claimed",
           actorId: ownerId,
           payload: { ownerId },
         });
+        // §7.9 (F-033): the transition applies locally and queues durably.
+        await persistLocally(record.task, [claimedEvent]);
+        await enqueueTransition(claimedEvent, record.task);
         return { ok: true, task: copyTask(record.task) };
       },
 
       /** §7.3 assign: PM-only, from "new" or a re-assign (F-021). */
       async assignTask(id, userId): Promise<GroundworkTaskTransitionResult> {
+        await ensureModelLoaded();
         const user = currentUser();
         if (user === null) return signedOut("Sign in to assign tasks");
         if (user.role !== "property-manager") {
@@ -634,17 +782,21 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         }
         record.task.status = "assigned";
         record.task.ownerId = assignee;
-        appendEvent({
+        const assignedEvent = appendEvent({
           taskId: record.task.id,
           type: "assigned",
           actorId: normalizeIdentity(user.email),
           payload: { ownerId: assignee },
         });
+        // §7.9 (F-033): the transition applies locally and queues durably.
+        await persistLocally(record.task, [assignedEvent]);
+        await enqueueTransition(assignedEvent, record.task);
         return { ok: true, task: copyTask(record.task) };
       },
 
       /** D3 release: current owner or PM returns the task to "new". */
       async releaseTask(id): Promise<GroundworkTaskTransitionResult> {
+        await ensureModelLoaded();
         const user = currentUser();
         if (user === null) return signedOut("Sign in to release tasks");
         const record = findTask(id);
@@ -671,12 +823,15 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         const previousOwnerId = record.task.ownerId ?? "";
         record.task.status = "new";
         record.task.ownerId = undefined;
-        appendEvent({
+        const releasedEvent = appendEvent({
           taskId: record.task.id,
           type: "released",
           actorId: normalizeIdentity(user.email),
           payload: { previousOwnerId },
         });
+        // §7.9 (F-033): the transition applies locally and queues durably.
+        await persistLocally(record.task, [releasedEvent]);
+        await enqueueTransition(releasedEvent, record.task);
         return { ok: true, task: copyTask(record.task) };
       },
 
@@ -685,6 +840,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         id,
         input = {} as GroundworkCompleteTaskInput,
       ): Promise<GroundworkTaskTransitionResult> {
+        await ensureModelLoaded();
         const user = currentUser();
         if (user === null) return signedOut("Sign in to complete tasks");
         const record = findTask(id);
@@ -719,12 +875,16 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           payload.note = validated.value.note;
         }
         record.task.status = "done";
-        appendEvent({
+        const completedEvent = appendEvent({
           taskId: record.task.id,
           type: "completed",
           actorId: normalizeIdentity(user.email),
           payload,
         });
+        // §7.9 (F-033): the transition applies locally and queues durably;
+        // the completion photos queue as blobRefs on the record.
+        await persistLocally(record.task, [completedEvent]);
+        await enqueueTransition(completedEvent, record.task, validated.value.photos);
         return { ok: true, task: copyTask(record.task) };
       },
 
@@ -733,6 +893,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         id,
         update,
       ): Promise<GroundworkTaskTransitionResult> {
+        await ensureModelLoaded();
         const user = currentUser();
         if (user === null) return signedOut("Sign in to change task tags");
         if (user.role !== "property-manager") {
@@ -764,7 +925,7 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
               ? validated.value.specialtyTags
               : undefined;
         }
-        appendEvent({
+        const taggedEvent = appendEvent({
           taskId: record.task.id,
           type: "tagged",
           actorId: normalizeIdentity(user.email),
@@ -773,11 +934,15 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
             specialtyTags: record.task.specialtyTags ?? [],
           },
         });
+        // §7.9 (F-033): the transition applies locally and queues durably.
+        await persistLocally(record.task, [taggedEvent]);
+        await enqueueTransition(taggedEvent, record.task);
         return { ok: true, task: copyTask(record.task) };
       },
 
       /** §7.4 event history, oldest → newest (F-021). */
       async listTaskEvents(id): Promise<GroundworkListTaskEventsResult> {
+        await ensureModelLoaded();
         if (currentUser() === null) return signedOut("Sign in to see task history");
         const record = findTask(id);
         if (record === undefined) {
@@ -792,6 +957,12 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           .map(copyEvent);
         return { ok: true, events };
       },
+    },
+
+    /** M4 (F-033, §7.9): connectivity state + the durable outbox view. */
+    offline: {
+      connectivity,
+      listRecords: () => outbox.list(),
     },
   };
 }
