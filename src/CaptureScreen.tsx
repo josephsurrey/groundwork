@@ -5,6 +5,7 @@ import { TASK_PHOTO_MAX_COUNT } from "./data/task-validation";
 import type {
   GroundworkNewTask,
   GroundworkNewTaskPhoto,
+  GroundworkOffline,
   GroundworkTaskResident,
   GroundworkTasks,
 } from "./data/types";
@@ -12,11 +13,19 @@ import { browserGeo, formatGeoFix, getCurrentFix } from "./geo";
 import type { GeoFix, GeoReader } from "./geo";
 import { browserCodec, compressPhoto } from "./photo";
 import type { PhotoCodec, PhotoSize } from "./photo";
+import SyncStatus from "./SyncStatus";
+import {
+  formatWaitingToSync,
+  isUnresolvedOutboxRecord,
+  OFFLINE_QUEUED_NOTICE,
+} from "./sync-status";
 import { formatLocationSummary } from "./task-summary";
 
 interface CaptureScreenProps {
   /** Injectable for tests; defaults to the app's data layer. */
   tasks?: GroundworkTasks;
+  /** Injectable for tests; defaults to the app's data layer. */
+  offline?: GroundworkOffline;
   /** Injectable for tests; defaults to the real browser canvas codec. */
   photoCodec?: PhotoCodec;
   /** Injectable for tests; defaults to the real browser geolocation. */
@@ -36,6 +45,9 @@ interface CaptureConfirmation {
   photoCount: number;
   /** The location as the seam stored it (note text, or the "GPS" marker). */
   locationSummary: string;
+  /** F-036: records waiting to sync at submit time; 0 (no sync line) when
+   * the submit went out online. */
+  waitingToSync: number;
 }
 
 function formatBytes(bytes: number): string {
@@ -64,6 +76,7 @@ function formatBytes(bytes: number): string {
  */
 export default function CaptureScreen({
   tasks = data.tasks,
+  offline = data.offline,
   photoCodec = browserCodec(),
   geo = browserGeo(),
 }: CaptureScreenProps) {
@@ -225,10 +238,18 @@ export default function CaptureScreen({
         // F-011: the confirmation is the persistence evidence — the task's
         // reference, the photo count, and the location as the seam stored
         // it. The form resets so the next capture starts clean.
+        // F-036: a submit made while offline queued durably (F-033) — the
+        // confirmation says so and counts everything still waiting.
+        let waitingToSync = 0;
+        if (!offline.connectivity.online) {
+          const records = await offline.listRecords();
+          waitingToSync = records.filter(isUnresolvedOutboxRecord).length;
+        }
         setConfirmation({
           reference: result.task.id,
           photoCount: photos.length,
           locationSummary: formatLocationSummary(result.task.location),
+          waitingToSync,
         });
         resetForm();
       }
@@ -242,6 +263,9 @@ export default function CaptureScreen({
   return (
     <section data-testid="capture-screen" aria-labelledby="capture-heading">
       <h1 id="capture-heading">Capture a task</h1>
+      {/* Pending-sync surface (F-036): the same panel as the home screen —
+          offline submits here confirm with the queued wording below. */}
+      <SyncStatus offline={offline} />
       {confirmation === null ? null : (
         <div role="status" data-testid="capture-confirmation">
           <p data-testid="capture-confirmation-text">
@@ -252,6 +276,12 @@ export default function CaptureScreen({
           <p data-testid="capture-confirmation-location">
             Location: {confirmation.locationSummary}.
           </p>
+          {confirmation.waitingToSync === 0 ? null : (
+            <p data-testid="capture-confirmation-sync">
+              {OFFLINE_QUEUED_NOTICE}{" "}
+              {formatWaitingToSync(confirmation.waitingToSync)}.
+            </p>
+          )}
           <button
             type="button"
             onClick={handleCaptureAnother}
