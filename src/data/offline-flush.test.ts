@@ -294,6 +294,9 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
     const eventRows = new Map<string, SupabaseTaskEventRow>();
     const uploaded: Array<{ path: string; size: number; mime: string }> = [];
     let failTaskInsert = false;
+    let failTaskUpdate = false;
+    /** Mutable so tests can drop/restore the session (signed-out flush). */
+    let activeSession: SupabaseAuthSession | null = session;
     const asRecord = (row: unknown) => row as unknown as Record<string, unknown>;
     const matches = (row: unknown, filters: Array<[string, string]>) =>
       filters.every(([column, value]) => asRecord(row)[column] === value);
@@ -341,6 +344,11 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
           return query;
         },
         then: (onFulfilled, onRejected) => {
+          if (failTaskUpdate) {
+            return Promise.resolve({
+              error: { message: "row update boom" },
+            }).then(onFulfilled, onRejected);
+          }
           for (const [id, row] of taskRows) {
             if (matches(row, filters)) {
               taskRows.set(id, { ...row, ...changes } as SupabaseTaskRow);
@@ -355,10 +363,12 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
     const client: SupabaseDataClient = {
       auth: {
         signInWithPassword: vi.fn(() =>
-          Promise.resolve({ data: { session }, error: null }),
+          Promise.resolve({ data: { session: activeSession }, error: null }),
         ),
         signOut: vi.fn(() => Promise.resolve({ error: null })),
-        getSession: vi.fn(() => Promise.resolve({ data: { session }, error: null })),
+        getSession: vi.fn(() =>
+          Promise.resolve({ data: { session: activeSession }, error: null }),
+        ),
         onAuthStateChange: vi.fn(() => ({
           data: { subscription: { unsubscribe: vi.fn() } },
         })),
@@ -418,6 +428,12 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
       createClient: vi.fn(() => client),
       setFailTaskInsert: (value: boolean) => {
         failTaskInsert = value;
+      },
+      setFailTaskUpdate: (value: boolean) => {
+        failTaskUpdate = value;
+      },
+      setSession: (value: SupabaseAuthSession | null) => {
+        activeSession = value;
       },
     };
   }
@@ -577,5 +593,101 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
     // refused event never landed); the local history is untouched.
     expect(mock.eventRows.size).toBe(3);
     expect((await store.getOutboxRecord(replayed.id))?.state).toBe("refused");
+  });
+
+  it("a lost row update is repaired by the next pass's dedupe branch (event landed, update lost)", async () => {
+    const mock = statefulMock();
+    const store = createInMemoryOfflineStore();
+    const layer = supabaseLayer({ mock, offlineStore: store });
+    const created = await layer.tasks.createTask({ description: "Sync task" });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    // The claim's event lands but the tasks-row update fails (transient):
+    // the record queues failed and nothing applied locally (F-033).
+    mock.setFailTaskUpdate(true);
+    await expect(layer.tasks.claimTask(created.task.id)).resolves.toMatchObject({
+      ok: false,
+      reason: "unavailable",
+    });
+    expect(mock.taskRows.get(created.task.id)).toMatchObject({ status: "new" });
+    mock.setFailTaskUpdate(false);
+
+    const result = await layer.offline.flush({ force: true });
+
+    expect(result).toEqual({
+      ran: true,
+      synced: 1,
+      refused: 0,
+      failed: 0,
+      deferred: 0,
+    });
+    expect((await layer.offline.listRecords()).map((r) => r.state)).toEqual([
+      "synced",
+      "synced",
+    ]);
+    // The repair: the row now carries the transition the first pass lost;
+    // the event was deduped (never re-inserted).
+    expect(mock.taskRows.get(created.task.id)).toMatchObject({
+      status: "assigned",
+      owner_id: "pm@groundwork.test",
+    });
+    expect([...mock.eventRows.values()].map((row) => row.type)).toEqual([
+      "created",
+      "claimed",
+    ]);
+    // Local and server read models agree on the repaired state.
+    await expect(layer.tasks.listRecentTasks(10)).resolves.toEqual({
+      ok: true,
+      tasks: [
+        expect.objectContaining({ id: created.task.id, status: "assigned" }),
+      ],
+    });
+  });
+
+  it("a signed-out flush fails transiently, retries, and syncs after sign-in", async () => {
+    const mock = statefulMock();
+    const store = createInMemoryOfflineStore();
+    const connectivity = createManualConnectivity(false);
+    const layer = supabaseLayer({ mock, connectivity, offlineStore: store });
+    const created = await layer.tasks.createTask(TASK_INPUT);
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    expect((await layer.offline.listRecords()).map((r) => r.state)).toEqual([
+      "pending",
+    ]);
+
+    // The session is gone when connectivity returns: the flush fails
+    // transiently (a signed-out record is retryable, not poisoned on sight).
+    mock.setSession(null);
+    connectivity.setOnline(true);
+    await vi.waitFor(async () => {
+      expect((await layer.offline.listRecords()).map((r) => r.state)).toEqual([
+        "failed",
+      ]);
+    });
+    const failed = await layer.offline.listRecords();
+    expect(failed[0]).toMatchObject({
+      attempts: 1,
+      lastError: "Sign in to sync queued tasks",
+    });
+
+    // Signed back in: the manual retry hook (force) syncs the record and
+    // the read models agree.
+    mock.setSession(sbSession());
+    const result = await layer.offline.flush({ force: true });
+    expect(result).toEqual({
+      ran: true,
+      synced: 1,
+      refused: 0,
+      failed: 0,
+      deferred: 0,
+    });
+    expect(mock.taskRows.get(created.task.id)).toMatchObject({
+      status: "new",
+      photo_refs: [`default/${created.task.id}/1-hedge.jpg`],
+    });
+    connectivity.setOnline(false);
+    await expect(layer.tasks.listRecentTasks(10)).resolves.toEqual({
+      ok: true,
+      tasks: [expect.objectContaining({ id: created.task.id, status: "new" })],
+    });
   });
 });

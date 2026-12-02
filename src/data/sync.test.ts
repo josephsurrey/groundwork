@@ -490,6 +490,60 @@ describe("sync engine flush (F-035)", () => {
       server.tasks.map((t) => [t.id, t.status]),
     );
   });
+
+  it("isolates a throwing replay to its own record: the pass continues, others sync", async () => {
+    const clock = testClock();
+    const store = createInMemoryOfflineStore();
+    const outbox = createOutboxQueue(store, { now: clock.now });
+    const first = await outbox.enqueue({
+      kind: "create-task",
+      payload: { task: buildTask({ id: "task-0001" }), createdEvent: buildEvent() },
+    });
+    clock.advanceMs(5);
+    const second = await outbox.enqueue({
+      kind: "create-task",
+      payload: {
+        task: buildTask({ id: "task-0002" }),
+        createdEvent: buildEvent({ id: "event-0002", taskId: "task-0002" }),
+      },
+    });
+    const replays: string[] = [];
+    const backend: SyncBackend = {
+      async replay(record) {
+        replays.push(record.id);
+        if (record.id === first.id) throw new Error("blob store exploded");
+        return { outcome: "applied" };
+      },
+    };
+    const engine = createSyncEngine(
+      store,
+      outbox,
+      backend,
+      createManualConnectivity(true),
+      { now: clock.now },
+    );
+
+    const result = await engine.flush();
+
+    expect(result).toEqual({
+      ran: true,
+      synced: 1,
+      refused: 0,
+      failed: 1,
+      deferred: 0,
+    });
+    // The pass continued past the throwing record: the second still replayed.
+    expect(replays).toEqual([first.id, second.id]);
+    const records = await store.listOutboxRecords();
+    expect(records.find((r) => r.id === first.id)).toMatchObject({
+      state: "failed",
+      attempts: 1,
+      lastError: "blob store exploded",
+    });
+    expect(records.find((r) => r.id === second.id)).toMatchObject({
+      state: "synced",
+    });
+  });
 });
 
 describe("simulated sync backend (F-035, stub mode)", () => {
