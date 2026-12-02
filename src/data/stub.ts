@@ -1,3 +1,7 @@
+/* eslint-disable max-lines -- F-041 (PROP-23, 2026-12-03): the stub provider
+ * (941 lines) stays over the line budget pending its own split (F-041 out of
+ * scope: "Splitting src/data/stub.ts"); the max-lines guard lands here so
+ * the budget holds for everything else. */
 import type {
   GroundworkCompleteTaskInput,
   GroundworkConnectivity,

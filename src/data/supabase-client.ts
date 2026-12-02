@@ -1,0 +1,205 @@
+import type { GroundworkTaskEventPayload } from "./types";
+
+/**
+ * The slice of supabase-js the adapter uses, declared structurally so tests
+ * can inject a deterministic mock client (F-002 spec: no network in tests).
+ * The real @supabase/supabase-js client satisfies this shape.
+ */
+export interface SupabaseAuthClient {
+  auth: {
+    signInWithPassword(credentials: {
+      email: string;
+      password: string;
+    }): Promise<{
+      data: { session: SupabaseAuthSession | null };
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    signOut(): Promise<{ error: SupabaseAuthErrorLike | null }>;
+    getSession(): Promise<{
+      data: { session: SupabaseAuthSession | null };
+      error: SupabaseAuthErrorLike | null;
+    }>;
+    onAuthStateChange(
+      callback: (event: string, session: SupabaseAuthSession | null) => void,
+    ): { data: { subscription: { unsubscribe(): void } } };
+  };
+}
+
+export interface SupabaseAuthSession {
+  user: {
+    email?: string;
+    /** Admin-only (never self-editable) — the role authorization source. */
+    app_metadata?: Record<string, unknown>;
+    user_metadata?: Record<string, unknown>;
+  };
+  /** The caller's JWT; sent to the create-staff function (F-003). */
+  access_token?: string;
+}
+
+export interface SupabaseAuthErrorLike {
+  message: string;
+  status?: number;
+  /** PostgREST/PG error code when present ("23505" unique violation, "42501"
+   * RLS refusal) — the sync backend's dedupe/refusal mapping reads it. */
+  code?: string;
+}
+
+/** The signed-out refusal every signed-out read/mutation returns. */
+export const signedOut = (message: string) =>
+  ({ ok: false, reason: "unauthorized", message }) as const;
+
+/**
+ * The tasks-table row this adapter writes and reads (column names per
+ * supabase/migrations/0001_tasks.sql and 0002_task_lifecycle.sql).
+ */
+export interface SupabaseTaskRow {
+  id: string;
+  village_key: string;
+  description: string;
+  photo_refs: string[] | null;
+  location_source: string | null;
+  location_lat: number | null;
+  location_lon: number | null;
+  location_accuracy_m: number | null;
+  location_note: string | null;
+  status: string | null;
+  team: string | null;
+  specialty_tags: string[] | null;
+  owner_id: string | null;
+  resident_unit: string | null;
+  resident_lumin_ref: string | null;
+  resident_requester_name: string | null;
+  created_by: string | null;
+  created_at: string | null;
+}
+
+/** The tasks-table row this adapter writes (migrations 0001 + 0002). */
+export interface SupabaseTasksInsert {
+  id: string;
+  village_key: string;
+  description: string;
+  photo_refs: string[];
+  location_source: string;
+  location_lat: number | null;
+  location_lon: number | null;
+  location_accuracy_m: number | null;
+  location_note: string | null;
+  status: string;
+  team: string | null;
+  specialty_tags: string[];
+  owner_id: string | null;
+  resident_unit: string | null;
+  resident_lumin_ref: string | null;
+  resident_requester_name: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+/** The tasks-table columns a lifecycle mutation writes (F-021). */
+export type SupabaseTasksUpdate = Partial<SupabaseTasksInsert>;
+
+/** The task_events row this adapter writes and reads (migration 0002). */
+export interface SupabaseTaskEventRow {
+  id: string;
+  task_id: string;
+  village_key: string;
+  type: string | null;
+  actor_id: string | null;
+  at: string | null;
+  payload: Record<string, unknown> | null;
+}
+
+/** The task_events row this adapter writes (append-only, F-021). */
+export interface SupabaseTaskEventsInsert {
+  id: string;
+  task_id: string;
+  village_key: string;
+  type: string;
+  actor_id: string;
+  at: string;
+  payload: GroundworkTaskEventPayload;
+}
+
+/**
+ * The slice of the tasks query builder this adapter uses, declared
+ * structurally (thenable, like the real supabase-js PostgrestFilterBuilder)
+ * so tests can inject a deterministic mock.
+ */
+export interface SupabaseTasksSelectQuery
+  extends PromiseLike<{
+    data: SupabaseTaskRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseTasksSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseTasksSelectQuery;
+  limit(count: number): SupabaseTasksSelectQuery;
+}
+
+/** The update-builder slice a lifecycle mutation uses (F-021). */
+export interface SupabaseTasksUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseTasksUpdateQuery;
+}
+
+export interface SupabaseTasksTable {
+  insert(row: SupabaseTasksInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseTasksSelectQuery;
+  update(row: SupabaseTasksUpdate): SupabaseTasksUpdateQuery;
+}
+
+/** The event-history query builder slice (F-021, listTaskEvents). */
+export interface SupabaseTaskEventsSelectQuery
+  extends PromiseLike<{
+    data: SupabaseTaskEventRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseTaskEventsSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseTaskEventsSelectQuery;
+}
+
+/** The task_events table slice: insert + select only — there is no update
+ * or delete on this table anywhere in the adapter (§7.17 append-only). */
+export interface SupabaseTaskEventsTable {
+  insert(row: SupabaseTaskEventsInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseTaskEventsSelectQuery;
+}
+
+/** The slice of supabase-js Storage this adapter uses (photo upload, F-007). */
+export interface SupabaseStorageBucket {
+  upload(
+    path: string,
+    body: Uint8Array,
+    options?: { contentType?: string; upsert?: boolean },
+  ): Promise<{
+    data: { path: string } | null;
+    error: SupabaseAuthErrorLike | null;
+  }>;
+}
+
+export interface SupabaseStorageClient {
+  from(bucket: string): SupabaseStorageBucket;
+}
+
+/**
+ * The full structural client: auth (above) plus the PostgREST and Storage
+ * slices the task methods use (F-007, F-021). The real supabase-js client
+ * satisfies this shape. The task_events overload precedes the string one so
+ * it wins overload resolution.
+ */
+export interface SupabaseDataClient extends SupabaseAuthClient {
+  from(table: "task_events"): SupabaseTaskEventsTable;
+  from(table: string): SupabaseTasksTable;
+  storage: SupabaseStorageClient;
+}
