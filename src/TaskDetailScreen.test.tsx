@@ -616,6 +616,25 @@ describe("task detail zone display + PM correction (F-048)", () => {
     );
   });
 
+  it("a task's zone stays named after the zone is retired (getZone fallback, §7.17 — historical references stay valid)", async () => {
+    const stub = createStubData();
+    const zoneId = await seedZone(stub, "Alpha Park");
+    // Retire while the PM session from seedZone is still the ambient one —
+    // retireZone is PM-gated (F-045 AC 2).
+    const retired = await stub.zones.retireZone(zoneId);
+    if (!retired.ok) throw new Error("stub zone retire failed");
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    const created = await stub.tasks.createTask({
+      description: "Rake the gravel path",
+      zoneId,
+    });
+    if (!created.ok) throw new Error("stub task creation failed");
+    await openDetailWithZones(stub, session, created.task.id);
+    expect(screen.getByTestId("task-detail-zone").textContent).toBe(
+      "Zone: Alpha Park",
+    );
+  });
+
   it("the PM corrects the zone; history shows prior → corrected", async () => {
     const stub = createStubData();
     const zoneId = await seedZone(stub, "Alpha Park");
