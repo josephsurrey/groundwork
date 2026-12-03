@@ -1,11 +1,16 @@
 import { normalizeIdentity } from "./task-validation";
-import { validateNewOverlay, validateOverlayUpdate } from "./overlay-validation";
+import {
+  validateBounds,
+  validateNewOverlay,
+  validateOverlayUpdate,
+} from "./overlay-validation";
 import { DEFAULT_VILLAGE_KEY } from "./types";
 import type {
   GroundworkGetOverlayResult,
   GroundworkMapOverlay,
   GroundworkNewOverlay,
   GroundworkOverlays,
+  GroundworkOverlayBounds,
   GroundworkOverlayUpdate,
   GroundworkUpdateOverlayResult,
   GroundworkUploadOverlayResult,
@@ -64,17 +69,44 @@ export function createStubOverlays(deps: StubOverlaysDeps): GroundworkOverlays {
   const invalid = (message: string) =>
     ({ ok: false, reason: "invalid-input", message }) as const;
 
-  /** Persisted shape: the record round-trips as one JSON blob. */
+/** Full-shape guard for the persisted record (F-047): the seam validators'
+ * rules, applied on read. Unordered/out-of-range bounds, a non-0–1 opacity,
+ * or a missing field all mean the stored record is not a usable overlay. */
+function isOverlayShape(value: unknown): value is GroundworkMapOverlay {
+  if (typeof value !== "object" || value === null) return false;
+  const o = value as Record<string, unknown>;
+  const b = o.bounds;
+  return (
+    typeof o.id === "string" &&
+    typeof o.villageKey === "string" &&
+    typeof o.imageRef === "string" &&
+    typeof o.mime === "string" &&
+    typeof o.filename === "string" &&
+    b !== null &&
+    typeof b === "object" &&
+    validateBounds(b as GroundworkOverlayBounds).ok &&
+    typeof o.opacity === "number" &&
+    Number.isFinite(o.opacity) &&
+    o.opacity >= 0 &&
+    o.opacity <= 1 &&
+    typeof o.visible === "boolean" &&
+    typeof o.uploadedBy === "string" &&
+    typeof o.uploadedAt === "string"
+  );
+}
+
+  /** Persisted shape: the record round-trips as one JSON blob. A parseable
+   * but field-missing record (probe P1, 2026-12-03) flows into the map
+   * screen's render and crashes it (toFixed on a missing bound) — so the
+   * full shape is guarded: anything not a complete, sane overlay is
+   * corrupted, same as unparseable JSON. */
   function readStored(): GroundworkMapOverlay | null {
     if (storage === undefined) return null;
     const raw = storage.getItem(STUB_OVERLAY_STORAGE_KEY);
     if (raw === null || raw.length === 0) return null;
     try {
-      const parsed = JSON.parse(raw) as GroundworkMapOverlay;
-      if (typeof parsed.id !== "string" || typeof parsed.imageRef !== "string") {
-        return null;
-      }
-      return parsed;
+      const parsed = JSON.parse(raw) as unknown;
+      return isOverlayShape(parsed) ? parsed : null;
     } catch {
       return null;
     }

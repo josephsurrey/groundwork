@@ -180,6 +180,61 @@ describe("stub overlays seam (F-047)", () => {
     });
   });
 
+  it("parseable-but-shapeless storage also falls back to no overlay (probe P1, 2026-12-03: a field-missing record crashed the map screen's render)", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      STUB_OVERLAY_STORAGE_KEY,
+      JSON.stringify({
+        id: "overlay-poison",
+        villageKey: "default",
+        imageRef: "data:image/png;base64,AAAA",
+        mime: "image/png",
+        filename: "poison.png",
+        bounds: null,
+        opacity: "not-a-number",
+        visible: "yes",
+        uploadedBy: "x",
+        uploadedAt: "y",
+      }),
+    );
+    const overlays = makeOverlays({ user: PM, storage });
+    await expect(overlays.getOverlay()).resolves.toEqual({
+      ok: true,
+      overlay: null,
+    });
+    // The seam stays usable: a fresh upload writes a sane record.
+    const uploaded = await overlays.uploadOverlay(UPLOAD);
+    expect(uploaded.ok).toBe(true);
+    await expect(overlays.getOverlay()).resolves.toEqual({
+      ok: true,
+      overlay: uploaded.ok ? uploaded.overlay : null,
+    });
+  });
+
+  it("a stored record with out-of-range bounds is treated as corrupted, not loaded", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      STUB_OVERLAY_STORAGE_KEY,
+      JSON.stringify({
+        id: "overlay-0001",
+        villageKey: "default",
+        imageRef: "data:image/png;base64,AAAA",
+        mime: "image/png",
+        filename: "wide.png",
+        bounds: { south: -500, west: 144.96, north: -37.8, east: 144.97 },
+        opacity: 0.7,
+        visible: true,
+        uploadedBy: "pm",
+        uploadedAt: "2026-12-03T00:00:00Z",
+      }),
+    );
+    const overlays = makeOverlays({ user: PM, storage });
+    await expect(overlays.getOverlay()).resolves.toEqual({
+      ok: true,
+      overlay: null,
+    });
+  });
+
   it("reads hand out fresh copies: mutating a result never touches the seam state", async () => {
     const overlays = makeOverlays({ user: PM });
     const uploaded = await overlays.uploadOverlay(UPLOAD);
