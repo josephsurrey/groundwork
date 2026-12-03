@@ -14,10 +14,20 @@
  * Read-only aggregation: nothing here writes anywhere.
  *
  * Inputs are tokenLog-shaped records as recorded by recordTurnTokens:
- *   { at: ISO string, agent: role id, feature: id, phase: string,
+ *   { at: ISO string, agent: string, feature: id, phase: string,
  *     input: number, output: number, reasoning?: number }
+ * `agent` is the agent NAME as recorded (recordTurnTokens stores `agentId`
+ * = config.agents[role] ?? role -- e.g. "gv-builder", the tester's live
+ * state.json shows exactly these), NOT the role id. Thresholds
+ * (config.sessionInputBreaker) and breaker-note firings are keyed by ROLE
+ * ("builder"/"tester"/"pm"), so callers pass `agentToRole` (name -> role,
+ * derived from config.agents) to bridge the two namespaces; without it the
+ * lookup is identity and name-keyed turns are never threshold-flagged (the
+ * F-051 verification caught exactly that dead-detector failure mode).
  * Entries missing a numeric `input` or a string `at` are skipped (malformed
- * rather than mis-summed).
+ * rather than mis-summed) -- non-finite inputs (NaN/Infinity, e.g. from a
+ * corrupt usage reading) are malformed too and are skipped the same way;
+ * a single one would otherwise poison the window sums.
  */
 export const DEFAULT_DEFECT_INPUT_LINE = 2_000_000;
 
@@ -50,12 +60,13 @@ function byString(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A turn has a recorded breaker firing when one matches agent+phase at or
- * before the turn's end and within the match window. */
-function hasRecordedFiring(entry, firings, windowMs) {
+/** A turn has a recorded breaker firing when one matches the turn's ROLE
+ * (firings are recorded by role id) + phase, at or before the turn's end and
+ * within the match window. */
+function hasRecordedFiring(entry, firings, windowMs, role) {
   const end = Date.parse(entry.at);
   return firings.some((f) => {
-    if (!f || f.agent !== entry.agent || f.phase !== entry.phase) return false;
+    if (!f || f.agent !== role || f.phase !== entry.phase) return false;
     const t = Date.parse(f.at);
     if (!Number.isFinite(t) || !Number.isFinite(end)) return false;
     return t <= end && end - t <= windowMs;
@@ -70,7 +81,12 @@ function hasRecordedFiring(entry, firings, windowMs) {
  *   thresholds          - role -> input-breaker threshold (F-032 semantics:
  *                         a turn is flagged only when input > threshold)
  *   breakerFirings      - [{ at, agent, phase }] parsed from the recorded
- *                         input-breaker review notes (parseBreakerFirings)
+ *                         input-breaker review notes (parseBreakerFirings);
+ *                         `agent` is the ROLE id the note was written with
+ *   agentToRole         - agent NAME -> role id (e.g. { "gv-builder":
+ *                         "builder" }, derived from config.agents) bridging
+ *                         the tokenLog's agent namespace to the thresholds'
+ *                         and firings' role namespace; omitted -> identity
  *   breakerMatchWindowMs- how far back a firing may sit from the turn's end
  */
 export function buildTokenReport(entries, options = {}) {
@@ -78,9 +94,15 @@ export function buildTokenReport(entries, options = {}) {
   const thresholds = options.thresholds ?? DEFAULT_BREAKER_THRESHOLDS;
   const firings = Array.isArray(options.breakerFirings) ? options.breakerFirings : [];
   const windowMs = options.breakerMatchWindowMs ?? DEFAULT_BREAKER_MATCH_WINDOW_MS;
+  const agentToRole = options.agentToRole ?? {};
+  const roleOf = (a) => agentToRole[a] ?? a;
 
   const list = (Array.isArray(entries) ? entries : []).filter(
-    (e) => e && typeof e.at === "string" && typeof e.input === "number",
+    (e) =>
+      e &&
+      typeof e.at === "string" &&
+      typeof e.input === "number" &&
+      Number.isFinite(e.input),
   );
 
   // Window total (input, output, turns) so successive days are comparable.
@@ -163,8 +185,8 @@ export function buildTokenReport(entries, options = {}) {
     const agent = typeof e.agent === "string" && e.agent ? e.agent : "(unknown)";
     const record = { at: e.at, agent, feature, phase, input: e.input };
     if (e.input > defectLine) overLine.push(record);
-    const limit = thresholds?.[agent];
-    if (typeof limit === "number" && e.input > limit && !hasRecordedFiring(e, firings, windowMs)) {
+    const limit = thresholds?.[roleOf(agent)];
+    if (typeof limit === "number" && e.input > limit && !hasRecordedFiring(e, firings, windowMs, roleOf(agent))) {
       thresholdNoBreaker.push({ ...record, threshold: limit });
     }
     if (phase.endsWith(NUDGE_SUFFIX)) {

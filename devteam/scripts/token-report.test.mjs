@@ -207,4 +207,163 @@ describe("token cost rollup (F-051, PROP-29)", () => {
     expect(text).toContain("(no turns in window)");
     expect(text).toContain("input > 2.00M: 0 turn(s)");
   });
+
+  // ------------------------------------------------------------------
+  // Tester additions (F-051 verification): boundary + scoping probes the
+  // fixture suite does not reach. Same oracle: numeric assertions over
+  // synthetic windows, no real state touched.
+  // ------------------------------------------------------------------
+  const CROSSING = {
+    at: "2026-12-03T10:00:00.000Z",
+    agent: "builder",
+    feature: "F-999",
+    phase: "build",
+    input: 3_200_000,
+    output: 1_000,
+  };
+
+  function reportWithFirings(firings, entries = [CROSSING]) {
+    return buildTokenReport(entries, { breakerFirings: firings });
+  }
+
+  it("tester probe: firing coverage boundary — at the turn's end and exactly 6h back cover it; outside the window or after it do not", () => {
+    // A firing lands MID-turn and the entry's `at` is the turn's END, so a
+    // covering firing sits at or before `at` within DEFAULT_BREAKER_MATCH_WINDOW_MS.
+    // Exactly at the end: covered.
+    expect(reportWithFirings([{ at: CROSSING.at, agent: "builder", phase: "build" }]).defects.thresholdNoBreaker).toEqual([]);
+    // Exactly 6h before the end (== the window): covered.
+    expect(reportWithFirings([{ at: "2026-12-03T04:00:00.000Z", agent: "builder", phase: "build" }]).defects.thresholdNoBreaker).toEqual([]);
+    // 6h + 1ms before the end: outside the window -> the crossing is flagged.
+    const justOutside = reportWithFirings([{ at: "2026-12-03T03:59:59.999Z", agent: "builder", phase: "build" }]);
+    expect(justOutside.defects.thresholdNoBreaker.map((t) => t.at)).toEqual([CROSSING.at]);
+    // 1ms AFTER the turn's end: a later turn's firing must not cover an earlier crossing.
+    const after = reportWithFirings([{ at: "2026-12-03T10:00:00.001Z", agent: "builder", phase: "build" }]);
+    expect(after.defects.thresholdNoBreaker.map((t) => t.at)).toEqual([CROSSING.at]);
+  });
+
+  it("tester probe: a firing for the wrong agent or the wrong phase never covers a crossing", () => {
+    // Same window, same at, wrong agent: not covered.
+    expect(reportWithFirings([{ at: CROSSING.at, agent: "tester", phase: "build" }]).defects.thresholdNoBreaker.map((t) => t.at)).toEqual([CROSSING.at]);
+    // Same window, same at, wrong phase: not covered.
+    expect(reportWithFirings([{ at: CROSSING.at, agent: "builder", phase: "test" }]).defects.thresholdNoBreaker.map((t) => t.at)).toEqual([CROSSING.at]);
+  });
+
+  it("tester probe: nudge pairing is feature-scoped, direction-aware, and takes the closest earlier phase turn", () => {
+    const at = (h, m) => `2026-12-03T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00.000Z`;
+    // A nudge with a same-agent base-phase turn only under a DIFFERENT feature is not flagged.
+    const crossFeature = buildTokenReport([
+      { at: at(9, 0), agent: "pm", feature: "F-AAA", phase: "pm", input: 500_000, output: 1 },
+      { at: at(10, 0), agent: "pm", feature: "F-BBB", phase: "pm-nudge", input: 900_000, output: 1 },
+    ]);
+    expect(crossFeature.defects.nudgeHeavy).toEqual([]);
+    // A nudge strictly below its phase turn is not flagged.
+    const below = buildTokenReport([
+      { at: at(9, 0), agent: "pm", feature: "F-AAA", phase: "pm", input: 800_000, output: 1 },
+      { at: at(10, 0), agent: "pm", feature: "F-AAA", phase: "pm-nudge", input: 799_999, output: 1 },
+    ]);
+    expect(below.defects.nudgeHeavy).toEqual([]);
+    // Two earlier same-feature phase turns: the nudge pairs with the CLOSEST one.
+    const closest = buildTokenReport([
+      { at: at(9, 0), agent: "pm", feature: "F-AAA", phase: "pm", input: 400_000, output: 1 },
+      { at: at(10, 0), agent: "pm", feature: "F-AAA", phase: "pm", input: 600_000, output: 1 },
+      { at: at(11, 0), agent: "pm", feature: "F-AAA", phase: "pm-nudge", input: 700_000, output: 1 },
+    ]);
+    expect(closest.defects.nudgeHeavy).toEqual([
+      {
+        at: at(11, 0),
+        agent: "pm",
+        feature: "F-AAA",
+        phase: "pm-nudge",
+        input: 700_000,
+        basePhase: "pm",
+        phaseTurnAt: at(10, 0),
+        phaseTurnInput: 600_000,
+      },
+    ]);
+  });
+
+  it("tester probe: non-finite input values are skipped, not mis-summed", () => {
+    // NaN and Infinity pass `typeof === "number"` but are malformed readings;
+    // one of them must not poison the whole window's sums.
+    const r = buildTokenReport([
+      { at: "2026-12-03T09:00:00.000Z", agent: "planner", feature: "F-999", phase: "plan", input: 1_000_000, output: 1 },
+      { at: "2026-12-03T10:00:00.000Z", agent: "planner", feature: "F-999", phase: "plan", input: Number.NaN, output: 1 },
+      { at: "2026-12-03T11:00:00.000Z", agent: "planner", feature: "F-999", phase: "plan", input: Number.POSITIVE_INFINITY, output: 1 },
+    ]);
+    expect(r.window.turns).toBe(1);
+    expect(r.window.input).toBe(1_000_000);
+    expect(r.features).toEqual([
+      { feature: "F-999", input: 1_000_000, turns: 1, phases: ["plan"], delta: null },
+    ]);
+    expect(r.defects).toEqual({ overLine: [], nudgeHeavy: [], thresholdNoBreaker: [] });
+  });
+
+  it("tester probe: entries with no agent/feature/phase fall into (unknown) buckets; unkeyed roles are never threshold-flagged", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-03T09:00:00.000Z", input: 2_500_000, output: 1 },
+    ]);
+    expect(r.defects.overLine).toEqual([
+      { at: "2026-12-03T09:00:00.000Z", agent: "(unknown)", feature: "(unknown)", phase: "(unknown)", input: 2_500_000 },
+    ]);
+    // No threshold key for "(unknown)" (nor planner/optimizer): F-032's
+    // "roles without a key never trip" — overLine only.
+    expect(r.defects.thresholdNoBreaker).toEqual([]);
+  });
+
+  it("tester probe: equal-input features tie-break by feature id ascending", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-03T09:00:00.000Z", agent: "planner", feature: "F-002", phase: "plan", input: 1_000_000, output: 1 },
+      { at: "2026-12-03T10:00:00.000Z", agent: "planner", feature: "F-001", phase: "plan", input: 1_000_000, output: 1 },
+    ]);
+    expect(r.features.map((f) => f.feature)).toEqual(["F-001", "F-002"]);
+  });
+
+  // The real tokenLog records agent NAMES (recordTurnTokens stores agentId =
+  // config.agents[role] ?? role — live state.json shows "gv-builder" etc.),
+  // while sessionInputBreaker and the breaker notes are keyed by ROLE. The
+  // F-051 verification found the detector dead on that namespace split (a
+  // real 50-turn window with crossings at 6.23M/4.99M reported "0 turn(s)");
+  // agentToRole bridges it. These tests pin the bridge both ways.
+  const NAME_TO_ROLE = { "gv-builder": "builder", "gv-tester": "tester", "gv-pm": "pm" };
+  const NAME_CROSSING = {
+    at: "2026-12-03T10:00:00.000Z",
+    agent: "gv-builder",
+    feature: "F-999",
+    phase: "build",
+    input: 3_200_000,
+    output: 1_000,
+  };
+
+  it("tester probe (real-schema fidelity): a name-keyed crossing IS flagged once agentToRole bridges the namespaces", () => {
+    const r = buildTokenReport([NAME_CROSSING], { agentToRole: NAME_TO_ROLE });
+    expect(r.defects.thresholdNoBreaker).toEqual([
+      { at: NAME_CROSSING.at, agent: "gv-builder", feature: "F-999", phase: "build", input: 3_200_000, threshold: 3_000_000 },
+    ]);
+  });
+
+  it("tester probe (real-schema fidelity): a role-id breaker note suppresses a name-keyed crossing through the bridge", () => {
+    // The note (and thus parseBreakerFirings) records the ROLE: "builder/build
+    // session retired by the input breaker ..."; the turn records the NAME.
+    const noteFirings = parseBreakerFirings([
+      "## 2026-12-03T09:45:00.000Z — builder/build session retired by the input breaker at 3.02M input (threshold 3.0M)",
+    ]);
+    expect(noteFirings).toEqual([{ at: "2026-12-03T09:45:00.000Z", agent: "builder", phase: "build" }]);
+    const covered = buildTokenReport([NAME_CROSSING], { agentToRole: NAME_TO_ROLE, breakerFirings: noteFirings });
+    expect(covered.defects.thresholdNoBreaker).toEqual([]);
+    // ...while a note naming the AGENT NAME (role-namespace miss) does not cover it.
+    const notCovered = buildTokenReport([NAME_CROSSING], {
+      agentToRole: NAME_TO_ROLE,
+      breakerFirings: [{ at: "2026-12-03T09:45:00.000Z", agent: "gv-builder", phase: "build" }],
+    });
+    expect(notCovered.defects.thresholdNoBreaker.map((t) => t.at)).toEqual([NAME_CROSSING.at]);
+  });
+
+  it("tester probe (real-schema fidelity): WITHOUT the bridge a name-keyed crossing is not threshold-flagged (the dead-detector mode)", () => {
+    // Pins why the wiring MUST pass agentToRole: with the identity fallback a
+    // "gv-builder" turn has no threshold key, so kind-3 stays silently empty.
+    const r = buildTokenReport([NAME_CROSSING]);
+    expect(r.defects.thresholdNoBreaker).toEqual([]);
+    // The agent-agnostic defect kinds still see the turn.
+    expect(r.defects.overLine.map((t) => t.input)).toEqual([3_200_000]);
+  });
 });

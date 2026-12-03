@@ -300,6 +300,12 @@ function tokenRollupSection(state) {
     }
     const report = buildTokenReport(state?.tokenLog ?? [], {
       thresholds: config.sessionInputBreaker,
+      // tokenLog.agent is the agent NAME (recordTurnTokens stores agentId =
+      // config.agents[role] ?? role); thresholds and breaker-note firings are
+      // keyed by ROLE. Bridge the namespaces or the PROP-24 detector is dead.
+      agentToRole: Object.fromEntries(
+        Object.entries(config.agents ?? {}).map(([role, name]) => [name, role]),
+      ),
       breakerFirings: parseBreakerFirings(noteTexts),
     });
     return renderTokenReportSection(report);
