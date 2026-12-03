@@ -204,3 +204,36 @@ enablement remains a human-credentialed step.
   this machine (pre-existing, not caused by F-045; serial runs are green with floors
   met) — queued infra should run coverage with `--maxWorkers=1` or add a retry; the
   five gates are unaffected. Ratified by gv-pm (PM verdict, F-045).
+- **2026-12-03 — F-046 (E2E) AC 3 spec-premise correction + AC 5 test-method scoping.**
+  Two flagged items from the F-046 build report, per the F-032/F-034/F-041 precedent.
+  (1) **AC 3's "seam write confirmed by reload" encodes a false premise.** The F-045
+  stub zones seam is in-memory per page load BY DESIGN (`src/data/stub-zones.ts`
+  header: "deterministic in-memory state"; nothing zone-related persists locally per
+  the F-045 PM ratifications — zones are online-managed, the durable local layer is
+  tasks-only), so a page reload wipes stub zones and cannot confirm any write;
+  reload-persistence is observable only against the Supabase adapter, which the E2E
+  harness cannot run (no Supabase env, F-001). The enforceable intent — the write went
+  through the data seam, not component state — is delivered as a **fresh seam read
+  after a re-mount** (Home → back to `#/map` re-mounts MapScreen and refetches via
+  `zones.listActiveZones`; the row surviving the fresh read is the confirmation).
+  Adding localStorage persistence to stub zones would change F-045's delivered,
+  test-pinned stub contract and belongs to its own feature, not silently inside F-046.
+  (2) **AC 5's "route abort" needed two harness-visibility mechanics changes** (probe
+  evidence in the build report): Playwright's glob `**/arcgisonline.com/**` never
+  matches the tile URL (a bare-page probe: glob 0 hits, RegExp 2/2 intercepted,
+  naturalWidth 0, zero page errors) so the scenarios use a RegExp pattern; and with
+  the offline SW (F-034) controlling the page, BOTH `page.route` and `context.route`
+  are blind to the tile requests (live probe: 6 Esri tiles loaded, 0 intercepted) —
+  so the map scenarios run with the SW disabled (boot register stubbed to a rejecting
+  no-op via `addInitScript`, pre-existing registrations unregistered + one reload).
+  This is test-method scoping, not an app-behavior change: the SW never touches
+  cross-origin tile traffic (`sw-core.ts` `isExcludedRequestUrl`), tile-failure
+  behavior is identical with and without the SW, and the offline scenarios keep
+  testing the SW itself. The F-034/F-036/F-037 offline-emulation rules are untouched:
+  AC 5 pins request INTERCEPTION, not connectivity emulation, and no offline page load
+  happens. Aborted tiles log Chromium's own `net::ERR_FAILED` resource errors per
+  request; exactly that one error text is allowed in each map scenario's `finally`
+  (the F-034 dead-origin noise-allowance precedent, new error text). Also noted: the
+  new nav link required `flex-wrap` on the primary nav (in scope — F-046 deliverable
+  5, the 360px check is AC-of-record via F-017's pattern). Flagged by gv-builder
+  (F-046 build report); pending gv-pm review.

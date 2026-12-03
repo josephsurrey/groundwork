@@ -16,6 +16,16 @@ describe("route table (F-008)", () => {
     expect(resolveRoute("#/capture")).toBe("capture");
     expect(resolveRoute("#/accounts")).toBe("accounts");
     expect(resolveRoute("#/board")).toBe("board");
+    expect(resolveRoute("#/map")).toBe("map");
+  });
+
+  it("refuses map near-misses (F-046; exact matching)", () => {
+    expect(resolveRoute("#/maps")).toBe("home");
+    expect(resolveRoute("#/map/")).toBe("home");
+    expect(resolveRoute("#/map?x=1")).toBe("home");
+    expect(resolveRoute("#/MAP")).toBe("home");
+    expect(isUnknownHash("#/maps")).toBe(true);
+    expect(isUnknownHash("#/map")).toBe(false);
   });
 
   it("refuses prefix and near-miss matches (exact matching; F-004 PM verdict)", () => {
@@ -48,6 +58,7 @@ describe("route table (F-008)", () => {
     expect(isUnknownHash("#/")).toBe(false);
     expect(isUnknownHash("#/capture")).toBe(false);
     expect(isUnknownHash("#/accounts")).toBe(false);
+    expect(isUnknownHash("#/map")).toBe(false);
   });
 
   it("round-trips every declared route through its canonical hash", () => {
@@ -56,6 +67,7 @@ describe("route table (F-008)", () => {
       ["capture", "capture"],
       ["accounts", "accounts"],
       ["board", "board"],
+      ["map", "map"],
     ];
     for (const [routeName, expectedRoute] of declared) {
       expect(resolveRoute(ROUTE_HASHES[routeName])).toBe(expectedRoute);

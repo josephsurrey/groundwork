@@ -190,6 +190,34 @@ it("routes #/board to the board screen for any signed-in staff member (F-022)", 
   await screen.findByRole("heading", { level: 1, name: "Task board" });
 });
 
+it("shows the Map nav link to every signed-in role (F-046)", async () => {
+  await signInAs("gardener@groundwork.test");
+  expect(screen.getByTestId("nav-map")).toBeDefined();
+
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  expect(screen.getByTestId("nav-map")).toBeDefined();
+
+  resetBetween();
+  await signInAs("pm@groundwork.test");
+  expect(screen.getByTestId("nav-map")).toBeDefined();
+});
+
+it("routes #/map to the map screen for any signed-in staff member (F-046)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByTestId("nav-map"));
+  await screen.findByRole("heading", { level: 1, name: "Map" });
+  expect(screen.getByTestId("map-screen")).toBeDefined();
+  // Attribution text is in the DOM (license requirement, F-046 AC 1).
+  expect(screen.getByTestId("map-attribution").textContent).toContain("Esri");
+  // Staff-wide: a direct deep link works the same as the nav link.
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  window.location.hash = "#/map";
+  await screen.findByRole("heading", { level: 1, name: "Map" });
+  expect(screen.getByTestId("map-screen")).toBeDefined();
+});
+
 it("gates #/board behind sign-in like every other route (F-022)", async () => {
   window.location.hash = "#/board";
   render(<App />);

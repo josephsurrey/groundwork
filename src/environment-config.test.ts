@@ -60,12 +60,14 @@ function filesWithJsdomPragma(): string[] {
 // (absent in node without --localstorage-file, so those tests would newly
 // skip in node — an environment-dependent skip F-029's AC1 forbids).
 // F-036 adds src/SyncStatus.test.tsx (renders React components) to the set.
+// F-046 adds src/MapScreen.test.tsx (renders React components) to the set.
 const EXPECTED_JSDOM_SUITES = [
   "src/AccountsScreen.test.tsx",
   "src/App.test.tsx",
   "src/BoardScreen.test.tsx",
   "src/CaptureScreen.test.tsx",
   "src/LoginScreen.test.tsx",
+  "src/MapScreen.test.tsx",
   "src/RecentTasks.test.tsx",
   "src/SyncStatus.test.tsx",
   "src/TaskDetailScreen.test.tsx",
