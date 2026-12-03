@@ -101,6 +101,23 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(componentSuites.length).toBeGreaterThanOrEqual(8);
   });
 
+  it("the F-045 rework: vitest testTimeout stays at least 15000ms (the 5000ms default starved under parallel fork load)", () => {
+    // F-045 rework (2026-12-03): the orchestrator's independent test-gate run
+    // failed with a 5094ms timeout in run-verdict-nudge-miss-guard.test.mjs —
+    // stub-seam async tests do no real I/O but a starved worker under 49-file
+    // parallel load can exceed the 5000ms default (the F-045 tester had
+    // already flagged the same timing-sensitive suites flaking under parallel
+    // coverage workers). The design doc amendment (2026-12-03, F-045 rework)
+    // pins the mechanism: vite.config.ts testTimeout >= 15000. A genuine hang
+    // still fails; normal tests finish in <600ms. If this guard ever fails,
+    // the timeout was silently lowered back into the starvation window.
+    const config = read("vite.config.ts");
+    const match = config.match(/testTimeout:\s*(\d[\d_ ]*)/);
+    expect(match, "vite.config.ts must declare test.timeout").not.toBeNull();
+    const declared = Number((match?.[1] ?? "0").replace(/[\s_]/g, ""));
+    expect(declared).toBeGreaterThanOrEqual(15000);
+  });
+
   it("the F-029 regression: task-summary.test.ts (pure formatting logic) carries NO jsdom pragma", () => {
     const suite = read("src/task-summary.test.ts");
     expect(suite).not.toMatch(JSDOM_PRAGMA);
