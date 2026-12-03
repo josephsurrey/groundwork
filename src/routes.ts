@@ -8,9 +8,15 @@
  */
 
 /** The app's routes (M2: home, capture, accounts; M3 adds the board and the
- * task detail view). "task" is parameterized (see TASK_HASH_PREFIX below), so
- * it has no entry in ROUTE_HASHES. */
-export type GroundworkRoute = "home" | "capture" | "accounts" | "board" | "task";
+ * task detail view; M5 adds the map). "task" is parameterized (see
+ * TASK_HASH_PREFIX below), so it has no entry in ROUTE_HASHES. */
+export type GroundworkRoute =
+  | "home"
+  | "capture"
+  | "accounts"
+  | "board"
+  | "map"
+  | "task";
 
 /** The canonical hash for each static route. Matching is against these exact
  * strings; the parameterized task route is matched by prefix instead. */
@@ -21,6 +27,7 @@ export const ROUTE_HASHES: Readonly<
   capture: "#/capture",
   accounts: "#/accounts",
   board: "#/board",
+  map: "#/map",
 };
 
 /**
@@ -61,6 +68,7 @@ export function resolveRoute(hash: string): GroundworkRoute {
   if (hash === ROUTE_HASHES.capture) return "capture";
   if (hash === ROUTE_HASHES.accounts) return "accounts";
   if (hash === ROUTE_HASHES.board) return "board";
+  if (hash === ROUTE_HASHES.map) return "map";
   if (resolveTaskId(hash) !== null) return "task";
   return "home";
 }

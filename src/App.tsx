@@ -4,6 +4,7 @@ import LoginScreen from "./LoginScreen";
 import AccountsScreen from "./AccountsScreen";
 import CaptureScreen from "./CaptureScreen";
 import BoardScreen from "./BoardScreen";
+import MapScreen from "./MapScreen";
 import TaskDetailScreen from "./TaskDetailScreen";
 import RecentTasks from "./RecentTasks";
 import SyncStatus from "./SyncStatus";
@@ -123,6 +124,12 @@ export default function App() {
             <a href={ROUTE_HASHES.capture} data-testid="nav-capture">
               Capture
             </a>
+            {/* F-046: the map is a staff-wide view surface (§7.6); zones
+                view-only for non-PM — the screen itself gates the draw/edit
+                controls, so every signed-in role gets the link. */}
+            <a href={ROUTE_HASHES.map} data-testid="nav-map">
+              Map
+            </a>
             {/* §7.12: account management is property-manager only, so the
                 link is visible to nobody else. */}
             {session.user.role === "property-manager" ? (
@@ -135,6 +142,8 @@ export default function App() {
             <CaptureScreen />
           ) : route === "board" ? (
             <BoardScreen session={session} />
+          ) : route === "map" ? (
+            <MapScreen session={session} />
           ) : route === "task" ? (
             // F-023: the id comes from the hash; resolveRoute only returned
             // "task" when a well-formed id was present.

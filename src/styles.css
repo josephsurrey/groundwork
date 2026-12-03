@@ -155,9 +155,13 @@ main[data-testid="app-shell"] {
 }
 
 /* Primary chrome (F-004): a flat nav strip across the top of the signed-in
- * shell; links get a 44px tap area via padding, square corners. */
+ * shell; links get a 44px tap area via padding, square corners. F-046 adds
+ * the Map link (a fifth entry, sixth with Accounts for the PM), so the strip
+ * wraps onto further lines instead of overflowing at 360px (F-017's
+ * no-horizontal-overflow check). */
 nav[aria-label="Primary"] {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin: 0 0 1rem;
   padding: 0.25rem 0;
@@ -552,4 +556,83 @@ nav[aria-label="Primary"] a {
 
 [data-testid="sync-failed-list"] [data-testid="sync-failed-task"] {
   margin: 0 0 0.25rem;
+}
+
+/*
+ * Map screen (F-046) - utilitarian design language: square corners, flat
+ * surfaces, 1px borders, no decorative fills or drop effects. The canvas is
+ * a fixed height so the Leaflet container measures a real box at init and
+ * the screen scrolls vertically on a phone.
+ */
+
+[data-testid="map-canvas"] {
+  height: 320px;
+  width: 100%;
+  border: 1px solid #1a1a1a;
+  background: #f0f0f0;
+}
+
+[data-testid="map-attribution"] {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  color: #1a1a1a;
+}
+
+[data-testid="map-screen"] button {
+  min-height: 44px;
+  min-width: 44px;
+  margin: 0.25rem 0.5rem 0.25rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="map-screen"] button:disabled {
+  color: #6b6b6b;
+  border-color: #6b6b6b;
+}
+
+[data-testid="map-screen"] fieldset {
+  border: 1px solid #1a1a1a;
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
+}
+
+[data-testid="map-screen"] input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
+
+[data-testid="map-screen"] ul {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+[data-testid="map-screen"] li {
+  border: 1px solid #1a1a1a;
+  border-top-width: 0;
+  padding: 0.5rem 0.75rem;
+}
+
+[data-testid="map-screen"] li:first-child {
+  border-top-width: 1px;
+}
+
+[data-testid="map-screen"] li h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+[data-testid="map-screen"] li p {
+  margin: 0.25rem 0 0;
 }
