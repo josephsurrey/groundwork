@@ -499,3 +499,30 @@ enforces).
   95.69% lines / 91.22% branches / 95.79% functions post-F-042). Nothing
   about the decision moved silently; this entry only adds the measured
   numbers the F-042 spec (deliverable 6) asked to be recorded.
+- **2026-12-03** — (F-045 rework) Test-gate reliability: vitest's default
+  `testTimeout` (5000ms) is raised to **15000ms** in `vite.config.ts`. The
+  orchestrator's independent post-verdict gate run failed the `test` gate
+  (exit non-zero, no vitest summary in output), and the failure was
+  reproduced and diagnosed: the miss-guard suite's stub-seam async tests
+  carry no real I/O (every seam is an injected synchronous stub), yet under
+  49-file parallel fork load a starved worker can exceed the 5000ms
+  wall-clock budget — observed live at 5094ms in
+  `devteam/scripts/run-verdict-nudge-miss-guard.test.mjs` ("Test timed out
+  in 5000ms", 1 failed | 728 passed), the same family the F-045 tester had
+  already flagged flaking under parallel *coverage* workers (five
+  timing-sensitive suites, each green serially). The fix applies the
+  mechanism vitest's own timeout-failure message names
+  (`testTimeout` in the vitest config, not a package.json script or
+  gate-runner change), protects all timing-sensitive suites rather than
+  whack-a-mole patching one file, leaves a genuinely hung test failing (the
+  15s ceiling still fires), and changes no assertion anywhere. Recorded here
+  rather than in AGENTS.md because AGENTS.md carries the F-045 PM
+  ratification entry that is deliberately uncommitted (PM orchestration
+  note, 2026-12-03: docs-only commit on devteam/main after the F-045 merge,
+  per the 33af71a precedent) and must not be swept into this feature's
+  commit. The orchestrator's summary-less failure mode (worker starvation
+  while another agent's E2E/coverage run held the machine) is scheduling
+  exposure, not a code defect: gates are spawnSync-serial, and the fix
+  within this feature's remit is the timeout headroom above; the queued
+  infra recommendation (serial/advisory-coverage `--maxWorkers=1` or a
+  retry, PM verdict 2026-12-03) stands for the coverage run.
