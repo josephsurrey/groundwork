@@ -139,7 +139,7 @@ describe("supabase overlays adapter (F-047)", () => {
     const { overlays, createSignedUrl } = harness({ rows: [row], signedUrl: "https://signed.example/u" });
     const result = await overlays.getOverlay();
     expect(result.ok).toBe(true);
-    if (!result.ok) return;
+    if (!result.ok || result.overlay === null) return;
     expect(result.overlay.imageRef).toBe("https://signed.example/u");
     expect(result.overlay.bounds).toEqual(row.bounds);
     expect(result.overlay.opacity).toBe(0.6);
@@ -151,7 +151,7 @@ describe("supabase overlays adapter (F-047)", () => {
     const row = overlayRow();
     const { overlays } = harness({ rows: [row], signedUrl: null });
     const result = await overlays.getOverlay();
-    expect(result.ok && result.overlay.imageRef).toBe(row.image_ref);
+    expect(result.ok && result.overlay !== null && result.overlay.imageRef).toBe(row.image_ref);
   });
 
   it("getOverlay refuses signed-out users", async () => {

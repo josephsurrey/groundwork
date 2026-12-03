@@ -26,8 +26,6 @@ import type {
   GroundworkZonePoint,
   GroundworkZones,
 } from "./data/types";
-import MapOverlayControls from "./MapOverlayControls";
-import { useMapImageOverlay } from "./use-map-overlay";
 
 interface MapScreenProps {
   session: GroundworkSession;
