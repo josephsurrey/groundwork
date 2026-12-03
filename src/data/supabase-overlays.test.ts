@@ -212,6 +212,15 @@ describe("supabase overlays adapter (F-047)", () => {
     expect(path).toBe("default/test-id-village-map.png");
   });
 
+  it("upload returns a renderable imageRef (signed URL, not the raw path) — the screen renders the record straight away", async () => {
+    const { overlays, createSignedUrl } = harness({ rows: [] });
+    const result = await overlays.uploadOverlay(UPLOAD);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.overlay === null) return;
+    expect(result.overlay.imageRef).toBe("https://signed.example/overlay");
+    expect(createSignedUrl).toHaveBeenCalledTimes(1);
+  });
+
   it("upload propagates storage and insert errors as unavailable", async () => {
     const uploadFail = harness({ rows: [], uploadError: { message: "bucket down" } });
     const uploadResult = await uploadFail.overlays.uploadOverlay(UPLOAD);
@@ -248,6 +257,16 @@ describe("supabase overlays adapter (F-047)", () => {
         edited_by: "pm@groundwork.test",
       }),
     );
+  });
+
+  it("update returns a renderable imageRef (signed URL, not the raw path) — the screen re-renders the layer with it", async () => {
+    const row = overlayRow();
+    const { overlays, createSignedUrl } = harness({ rows: [row], signedUrl: "https://signed.example/after-update" });
+    const result = await overlays.updateOverlay(row.id, { opacity: 0.2 });
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.overlay === null) return;
+    expect(result.overlay.imageRef).toBe("https://signed.example/after-update");
+    expect(createSignedUrl).toHaveBeenCalledWith(row.image_ref, 3600);
   });
 
   it("update refuses a not-found id and an empty edit", async () => {

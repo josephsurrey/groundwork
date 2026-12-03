@@ -203,9 +203,12 @@ export function createSupabaseOverlays(
           message: `Could not save the map overlay: ${error.message}`,
         };
       }
+      // The screen renders the returned record straight away, so imageRef
+      // must be the renderable signed URL here too (the same contract as
+      // getOverlay) — the raw path would break the just-uploaded image.
       return {
         ok: true,
-        overlay: rowToOverlay(row, path),
+        overlay: rowToOverlay(row, await signedImageUrl(path)),
       };
     },
 
@@ -261,11 +264,13 @@ export function createSupabaseOverlays(
           message: `Could not save the map overlay: ${error.message}`,
         };
       }
+      // Same contract as getOverlay (see upload): the screen renders this
+      // record straight away, so the signed URL — not the raw path.
       return {
         ok: true,
         overlay: rowToOverlay(
           { ...row, ...changes } as SupabaseOverlayRow,
-          row.image_ref ?? "",
+          await signedImageUrl(row.image_ref ?? ""),
         ),
       };
     },
