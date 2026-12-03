@@ -112,14 +112,27 @@ function isOverlayShape(value: unknown): value is GroundworkMapOverlay {
     }
   }
 
-  function writeStored() {
-    if (storage === undefined) return;
+  /** Persist or report failure — a real device's localStorage has a ~5MB
+   * quota and a multi-MB map image's data URL can exceed it (probe finding,
+   * 2026-12-03): a failed write must refuse the operation with a message,
+   * never throw past the seam or leave a half-applied change. */
+  function writeStored(): boolean {
+    if (storage === undefined) return true;
     if (overlay === null) {
       storage.removeItem(STUB_OVERLAY_STORAGE_KEY);
-      return;
+      return true;
     }
-    storage.setItem(STUB_OVERLAY_STORAGE_KEY, JSON.stringify(overlay));
+    try {
+      storage.setItem(STUB_OVERLAY_STORAGE_KEY, JSON.stringify(overlay));
+      return true;
+    } catch {
+      return false;
+    }
   }
+
+  /** The refusal when the device cannot hold the overlay record. */
+  const OVERLAY_STORAGE_MESSAGE =
+    "The overlay could not be saved on this device — storage may be full";
 
   /** Fresh copy: callers never hold the shared state. */
   function copyOverlay(record: GroundworkMapOverlay): GroundworkMapOverlay {
@@ -171,8 +184,12 @@ function isOverlayShape(value: unknown): value is GroundworkMapOverlay {
         uploadedBy: normalizeIdentity(user.email),
         uploadedAt: now(),
       };
+      const previous = overlay;
       overlay = record;
-      writeStored();
+      if (!writeStored()) {
+        overlay = previous; // nothing half-applied: the device keeps the old overlay
+        return { ok: false, reason: "unavailable", message: OVERLAY_STORAGE_MESSAGE };
+      }
       return { ok: true, overlay: copyOverlay(overlay) };
     },
 
@@ -196,6 +213,7 @@ function isOverlayShape(value: unknown): value is GroundworkMapOverlay {
       if (!validated.ok) return invalid(validated.message);
       // §7.17 correct-forward: the edit overwrites the current fields; the
       // audit fields keep who changed what visible.
+      const previous = copyOverlay(overlay);
       if (validated.value.bounds !== undefined) {
         overlay.bounds = validated.value.bounds;
       }
@@ -207,7 +225,10 @@ function isOverlayShape(value: unknown): value is GroundworkMapOverlay {
       }
       overlay.editedBy = normalizeIdentity(user.email);
       overlay.editedAt = now();
-      writeStored();
+      if (!writeStored()) {
+        overlay = previous; // restore the pre-edit record: no half-applied edit
+        return { ok: false, reason: "unavailable", message: OVERLAY_STORAGE_MESSAGE };
+      }
       return { ok: true, overlay: copyOverlay(overlay) };
     },
   };

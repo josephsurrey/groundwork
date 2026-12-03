@@ -235,6 +235,51 @@ describe("stub overlays seam (F-047)", () => {
     });
   });
 
+  it("a storage write failure (e.g. the ~5MB localStorage quota hit by a real multi-MB map image's data URL) refuses the upload with a message instead of throwing past the seam", async () => {
+    const full: StubStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError: storage full");
+      },
+      removeItem: () => {},
+    };
+    const overlays = makeOverlays({ user: PM, storage: full });
+    const result = await overlays.uploadOverlay(UPLOAD);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message.length).toBeGreaterThan(0);
+    // The seam state is unchanged: a read still resolves no overlay.
+    await expect(overlays.getOverlay()).resolves.toEqual({
+      ok: true,
+      overlay: null,
+    });
+  });
+
+  it("an update whose storage write fails refuses with a message and leaves the record unedited", async () => {
+    let failWrites = false;
+    const flaky: StubStorage = {
+      getItem: () => null,
+      setItem: () => {
+        if (failWrites) throw new Error("QuotaExceededError: storage full");
+      },
+      removeItem: () => {},
+    };
+    const overlays = makeOverlays({ user: PM, storage: flaky });
+    const uploaded = await overlays.uploadOverlay(UPLOAD);
+    expect(uploaded.ok).toBe(true);
+    if (!uploaded.ok) return;
+    failWrites = true;
+    const result = await overlays.updateOverlay(uploaded.overlay.id, {
+      opacity: 0.2,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message.length).toBeGreaterThan(0);
+    // The in-memory record kept its pre-failure values: re-enabling the
+    // storage reads back the untouched overlay (no half-applied edit).
+    failWrites = false;
+    const reread = await overlays.getOverlay();
+    expect(reread.ok && reread.overlay?.opacity).toBe(0.7);
+  });
+
   it("reads hand out fresh copies: mutating a result never touches the seam state", async () => {
     const overlays = makeOverlays({ user: PM });
     const uploaded = await overlays.uploadOverlay(UPLOAD);
