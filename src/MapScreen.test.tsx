@@ -543,4 +543,66 @@ describe("MapScreen (F-046)", () => {
     const alert = await screen.findByTestId("map-error");
     expect(alert.textContent).toBe("Zones are offline right now");
   });
+
+  // --- gv-tester additions (F-046): boundaries, cancel paths, cleanup ----
+
+  it("keeps Save zone disabled while the name is empty or whitespace-only (boundary)", async () => {
+    const zones = zonesDouble();
+    render(<MapScreen session={pmSession()} zones={zones} />);
+    await waitFor(() => expect(screen.getByTestId("zone-list-empty")).toBeTruthy());
+
+    fireEvent.click(screen.getByText("Draw zone"));
+    tapMap(-37.81, 144.96);
+    tapMap(-37.82, 144.96);
+    tapMap(-37.82, 144.97);
+    fireEvent.click(screen.getByTestId("map-finish-draw"));
+
+    const save = screen.getByTestId("map-save-new") as HTMLButtonElement;
+    expect(save.disabled).toBe(true); // empty name
+    fireEvent.change(screen.getByTestId("map-name-input"), {
+      target: { value: "   " },
+    });
+    expect(save.disabled).toBe(true); // whitespace-only name never reaches the seam
+    expect(zones.created).toEqual([]);
+  });
+
+  it("keeps Finish pin disabled until a villa pin is placed (villa boundary)", async () => {
+    render(<MapScreen session={pmSession()} zones={zonesDouble()} />);
+    await waitFor(() => expect(screen.getByTestId("zone-list-empty")).toBeTruthy());
+
+    fireEvent.click(screen.getByText("Place villa"));
+    const finish = screen.getByTestId("map-finish-villa") as HTMLButtonElement;
+    expect(finish.disabled).toBe(true);
+    tapMap(-37.83, 144.98);
+    expect(finish.disabled).toBe(false);
+  });
+
+  it("cancelling the edit form returns to view mode without writing the seam", async () => {
+    const zones = zonesDouble([zoneFixture()]);
+    render(<MapScreen session={pmSession()} zones={zones} />);
+    await waitFor(() => expect(screen.getByTestId("zone-row-zone-0001")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("map-edit-zone-0001"));
+    fireEvent.change(screen.getByTestId("map-edit-name-input"), {
+      target: { value: "Discarded rename" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Back to view mode: the edit form is gone, the row keeps the old name,
+    // and the seam received no write (cancel must never persist).
+    expect(screen.queryByTestId("map-edit-form")).toBeNull();
+    expect(screen.getByTestId("zone-row-zone-0001").textContent).toContain("Rose garden");
+    expect(zones.updated).toEqual([]);
+    expect(zones.retired).toEqual([]);
+  });
+
+  it("removes the Leaflet map on unmount (no leaked map instance)", async () => {
+    const { unmount } = render(
+      <MapScreen session={pmSession()} zones={zonesDouble()} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("zone-list-empty")).toBeTruthy());
+    expect(latestMap().removed).toBe(false);
+    unmount();
+    expect(latestMap().removed).toBe(true);
+  });
 });
