@@ -417,6 +417,7 @@ describe("supabase adapter flush (F-035, stateful mock server)", () => {
               return { data: { path }, error: null };
             },
           ),
+          createSignedUrl: vi.fn(async () => ({ data: null, error: null })),
         }),
       },
     };

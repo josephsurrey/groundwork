@@ -118,7 +118,10 @@ function mockClient(
       Promise.resolve(eventsSelectResult).then(onFulfilled, onRejected),
   };
   const eventsSelect = vi.fn(() => eventsSelectQuery);
-  const storageFrom = vi.fn(() => ({ upload }));
+  const storageFrom = vi.fn(() => ({
+    upload,
+    createSignedUrl: vi.fn(async () => ({ data: null, error: null })),
+  }));
   // Table dispatch: task_events serves the events table, anything else the
   // tasks table (matches the adapter's overloaded from()).
   const from = vi.fn((table: string) =>

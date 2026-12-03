@@ -1,4 +1,8 @@
-import type { GroundworkTaskEventPayload, GroundworkZonePoint } from "./types";
+import type {
+  GroundworkOverlayBounds,
+  GroundworkTaskEventPayload,
+  GroundworkZonePoint,
+} from "./types";
 
 /**
  * The slice of supabase-js the adapter uses, declared structurally so tests
@@ -245,6 +249,77 @@ export interface SupabaseZonesTable {
   update(row: SupabaseZoneUpdate): SupabaseZonesUpdateQuery;
 }
 
+/**
+ * The map_overlays-table row this adapter writes and reads (F-047;
+ * migration 0005_map_overlays.sql). bounds is jsonb
+ * {south, west, north, east}; image_ref is the storage path in the
+ * map-overlays bucket (resolved to a signed URL on read, below).
+ */
+export interface SupabaseOverlayRow {
+  id: string;
+  village_key: string;
+  image_ref: string | null;
+  mime: string | null;
+  filename: string | null;
+  bounds: GroundworkOverlayBounds | null;
+  opacity: number | null;
+  visible: boolean | null;
+  uploaded_by: string | null;
+  uploaded_at: string | null;
+  edited_by: string | null;
+  edited_at: string | null;
+}
+
+/** The map_overlays-table row this adapter writes (migration 0005). */
+export interface SupabaseOverlayInsert {
+  id: string;
+  village_key: string;
+  image_ref: string;
+  mime: string;
+  filename: string;
+  bounds: GroundworkOverlayBounds;
+  opacity: number;
+  visible: boolean;
+  uploaded_by: string;
+  uploaded_at: string;
+  edited_by: string | null;
+  edited_at: string | null;
+}
+
+/** The map_overlays columns an overlay edit writes (F-047). */
+export type SupabaseOverlayUpdate = Partial<SupabaseOverlayInsert>;
+
+/** The map_overlays select-builder slice (F-047: getOverlay). */
+export interface SupabaseOverlaysSelectQuery
+  extends PromiseLike<{
+    data: SupabaseOverlayRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseOverlaysSelectQuery;
+  limit(count: number): SupabaseOverlaysSelectQuery;
+}
+
+/** The map_overlays update-builder slice (F-047: updateOverlay). */
+export interface SupabaseOverlaysUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabaseOverlaysUpdateQuery;
+}
+
+/**
+ * The map_overlays table slice: insert + select + update — there is
+ * deliberately NO delete anywhere in the adapter (§7.17: an upload replaces
+ * the previous record, never a row deletion).
+ */
+export interface SupabaseOverlaysTable {
+  insert(row: SupabaseOverlayInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseOverlaysSelectQuery;
+  update(row: SupabaseOverlayUpdate): SupabaseOverlaysUpdateQuery;
+}
+
 /** The slice of supabase-js Storage this adapter uses (photo upload, F-007). */
 export interface SupabaseStorageBucket {
   upload(
@@ -253,6 +328,18 @@ export interface SupabaseStorageBucket {
     options?: { contentType?: string; upsert?: boolean },
   ): Promise<{
     data: { path: string } | null;
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  /**
+   * Signed-URL read (F-047): the map-overlays bucket stays PRIVATE (it may
+   * show villa numbers), so the adapter resolves the stored path to a
+   * short-lived URL at read time; the seam record's imageRef carries it.
+   */
+  createSignedUrl(
+    path: string,
+    expiresIn: number,
+  ): Promise<{
+    data: { signedUrl: string } | null;
     error: SupabaseAuthErrorLike | null;
   }>;
 }
@@ -270,6 +357,7 @@ export interface SupabaseStorageClient {
 export interface SupabaseDataClient extends SupabaseAuthClient {
   from(table: "task_events"): SupabaseTaskEventsTable;
   from(table: "zones"): SupabaseZonesTable;
+  from(table: "map_overlays"): SupabaseOverlaysTable;
   from(table: string): SupabaseTasksTable;
   storage: SupabaseStorageClient;
 }

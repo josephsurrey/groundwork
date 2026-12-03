@@ -140,6 +140,23 @@ const EXPECTED_INDEX_EXPORTS = [
   "GroundworkListZonesResult",
   "GroundworkNewZone",
   "GroundworkRetireZoneResult",
+  // F-047 (2026-12-03): the map-overlay seam's types/constants/validators
+  // join the public barrel (the zone-types re-export precedent, F-045).
+  "GroundworkGetOverlayResult",
+  "GroundworkMapOverlay",
+  "GroundworkNewOverlay",
+  "GroundworkOverlayBounds",
+  "GroundworkOverlayUpdate",
+  "GroundworkOverlays",
+  "GroundworkUpdateOverlayResult",
+  "GroundworkUploadOverlayResult",
+  "OVERLAY_DEFAULT_OPACITY",
+  "OVERLAY_MIME_ALLOWLIST",
+  "OVERLAY_MIME_MESSAGE",
+  "OVERLAY_SCALE_STEP",
+  "OVERLAY_TRACING_OPACITY",
+  "validateNewOverlay",
+  "validateOverlayUpdate",
   "OfflineStore",
   "resolveDataProviderName",
   "TASK_DESCRIPTION_MAX_LENGTH",
@@ -227,8 +244,11 @@ describe("supabase seam split invariants (F-041, PROP-23)", () => {
       .filter((s) => s.startsWith("."));
     // F-045 (2026-12-03): "./zone-validation" joins task-validation as an
     // allowed shared-module import — the zones seam's validators are
-    // re-exported from the public barrel like the task ones.
+    // re-exported from the public barrel like the task ones. F-047
+    // (2026-12-03): "./overlay-validation" joins them for the map-overlay
+    // seam's validators (same pattern, same reasons).
     expect([...new Set(specifiers)].sort()).toEqual([
+      "./overlay-validation",
       "./stub",
       "./supabase",
       "./task-validation",

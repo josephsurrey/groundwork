@@ -3,17 +3,38 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { data } from "./data";
 import { ZONE_POLYGON_MIN_POINTS } from "./data/zone-validation";
+import {
+  OVERLAY_MIME_ALLOWLIST,
+  OVERLAY_MIME_MESSAGE,
+} from "./data/types";
+import MapOverlayControls from "./MapOverlayControls";
+import { useMapImageOverlay } from "./use-map-overlay";
+import {
+  buildInstructions,
+  copyPoints,
+  pointsEqual,
+  VIEW_MODE,
+} from "./map-mode";
+import type { MapMode } from "./map-mode";
 import type {
+  GroundworkMapOverlay,
+  GroundworkOverlayBounds,
+  GroundworkOverlayUpdate,
+  GroundworkOverlays,
   GroundworkSession,
   GroundworkZone,
   GroundworkZonePoint,
   GroundworkZones,
 } from "./data/types";
+import MapOverlayControls from "./MapOverlayControls";
+import { useMapImageOverlay } from "./use-map-overlay";
 
 interface MapScreenProps {
   session: GroundworkSession;
   /** Injectable for tests; defaults to the app's data layer. */
   zones?: GroundworkZones;
+  /** Injectable for tests; defaults to the app's data layer (F-047). */
+  overlays?: GroundworkOverlays;
 }
 
 /**
@@ -43,51 +64,9 @@ const MAP_ZOOM = 17;
 
 /**
  * Drawing/editing mode (deliverable 2): a small state machine whose every
- * state is DOM-assertable (instructions text, point counts, button sets) and
- * whose map input is tap coordinates (scripted input is allowed per the
- * spec).
+ * state is DOM-assertable — the type, its helpers, and the instructions
+ * copy live in map-mode.ts (the 700-line module budget, F-041).
  */
-type MapMode =
-  | { kind: "view" }
-  | {
-      kind: "draw-zone";
-      points: GroundworkZonePoint[];
-      naming: boolean;
-      name: string;
-    }
-  | {
-      kind: "place-villa";
-      point: GroundworkZonePoint | null;
-      naming: boolean;
-      name: string;
-    }
-  | {
-      kind: "edit-zone";
-      id: string;
-      name: string;
-      initialName: string;
-      points: GroundworkZonePoint[];
-      initialPoints: GroundworkZonePoint[];
-      /** Armed vertex for move-a-vertex editing; null until armed. */
-      moveIndex: number | null;
-    };
-
-const VIEW_MODE: MapMode = { kind: "view" };
-
-/** Copy of a point list: mode state never aliases seam records. */
-function copyPoints(points: GroundworkZonePoint[]): GroundworkZonePoint[] {
-  return points.map((point) => ({ ...point }));
-}
-
-function pointsEqual(
-  a: GroundworkZonePoint[],
-  b: GroundworkZonePoint[],
-): boolean {
-  return (
-    a.length === b.length &&
-    a.every((point, index) => point.lat === b[index].lat && point.lon === b[index].lon)
-  );
-}
 
 /** Result shape runSave normalizes the seam's discriminated unions to. */
 interface SaveOutcome {
@@ -104,10 +83,16 @@ interface SaveOutcome {
  * non-blocking fallback (deliverable 3); drawing works on the un-tiled
  * canvas. All CRUD runs through the seam online (zones are online-managed
  * per F-045) — there is deliberately no offline path here.
+ *
+ * F-047 adds the PM's marked-up map OVERLAY: image upload over the
+ * basemap, persisted opacity + visibility, trace mode, and plain
+ * repositioning. Non-PMs see the overlay (and its info line) but no
+ * controls.
  */
 export default function MapScreen({
   session,
   zones = data.zones,
+  overlays = data.overlays,
 }: MapScreenProps) {
   const isPM = session.user.role === "property-manager";
   const [zonesList, setZonesList] = useState<GroundworkZone[] | null>(null);
@@ -117,6 +102,8 @@ export default function MapScreen({
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<MapMode>(VIEW_MODE);
   const [tilesFailed, setTilesFailed] = useState(false);
+  const [overlay, setOverlay] = useState<GroundworkMapOverlay | null>(null);
+  const [traceMode, setTraceMode] = useState(false);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -155,6 +142,23 @@ export default function MapScreen({
     };
   }, [fetchZones, applyZones]);
 
+  // The village's overlay: one signed-in read per mount (F-047). Every
+  // role loads it — non-PMs see the overlay too (AC 4).
+  useEffect(() => {
+    let active = true;
+    void overlays.getOverlay().then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        setOverlay(result.overlay);
+      } else {
+        setActionError(result.message);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [overlays]);
+
   // Map init (once per mount): canvas + tile layer with failure tracking.
   // The attribution control is off — attribution renders in our own DOM.
   useEffect(() => {
@@ -183,6 +187,10 @@ export default function MapScreen({
       overlayRef.current = null;
     };
   }, []);
+
+  // The overlay image layer (F-047): rendered above the basemap, below the
+  // zone shapes, at the persisted (or tracing) opacity.
+  useMapImageOverlay(mapRef, overlay, traceMode);
 
   // Map taps feed the current mode (tap-to-add points, place a pin, move an
   // armed vertex). Re-armed every render so the closure is never stale.
@@ -379,6 +387,74 @@ export default function MapScreen({
     }
   }
 
+  /**
+   * The current map view as overlay bounds — the upload's starting
+   * position and the "center on current view" control's input (F-047
+   * deliverable 4). Null when the map is not up (guarded in tests).
+   */
+  function readView(): GroundworkOverlayBounds | null {
+    const map = mapRef.current;
+    const view = map?.getBounds?.();
+    if (view === undefined) return null;
+    return {
+      south: view.getSouth(),
+      west: view.getWest(),
+      north: view.getNorth(),
+      east: view.getEast(),
+    };
+  }
+
+  /** The screen-level file-type guard (F-047 deliverable 6): a non-image
+   * selection — including .pdf — is refused with the image-only message
+   * before any bytes are read. */
+  async function handleOverlayUpload(file: File) {
+    if (busy) return;
+    setActionError(null);
+    setConfirmation(null);
+    if (!OVERLAY_MIME_ALLOWLIST.includes(file.type)) {
+      setActionError(OVERLAY_MIME_MESSAGE);
+      return;
+    }
+    setBusy(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bounds = readView() ?? undefined;
+      const result = await overlays.uploadOverlay({
+        bytes,
+        filename: file.name,
+        mime: file.type,
+        ...(bounds === null ? {} : { bounds }),
+      });
+      if (!result.ok) {
+        setActionError(result.message);
+        return;
+      }
+      setOverlay(result.overlay);
+      setConfirmation("Map overlay uploaded");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Bounds/opacity/visibility edits (F-047 deliverables 2/4). Unlike
+   * runSave, an overlay edit never leaves the current draw mode — the PM
+   * adjusts the overlay while tracing (AC 3). */
+  async function updateOverlayRecord(update: GroundworkOverlayUpdate) {
+    if (busy || overlay === null) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const result = await overlays.updateOverlay(overlay.id, update);
+      if (!result.ok) {
+        setActionError(result.message);
+        return;
+      }
+      setOverlay(result.overlay);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const namingMode: MapMode | null =
     (mode.kind === "draw-zone" || mode.kind === "place-villa") && mode.naming
       ? mode
@@ -401,27 +477,7 @@ export default function MapScreen({
     (mode.name.trim() !== mode.initialName ||
       !pointsEqual(mode.points, mode.initialPoints));
 
-  const instructions = (() => {
-    if (mode.kind === "draw-zone") {
-      if (mode.naming) return "Name the zone, then save it.";
-      return `Tap the map to add polygon points. Points so far: ${mode.points.length}.`;
-    }
-    if (mode.kind === "place-villa") {
-      if (mode.naming) return "Name the villa, then save it.";
-      return mode.point === null
-        ? "Tap the map to place the villa pin."
-        : "Pin placed. Finish to name the villa.";
-    }
-    if (mode.kind === "edit-zone") {
-      if (mode.moveIndex !== null) {
-        return `Tap the map to move vertex ${mode.moveIndex + 1}.`;
-      }
-      return "Edit the name, move a vertex, or save your changes.";
-    }
-    return isPM
-      ? "Draw a zone, place a villa pin, or edit a zone from the list below."
-      : "Zones and villas are view-only for your role.";
-  })();
+  const instructions = buildInstructions(mode, isPM, traceMode);
 
   return (
     <section data-testid="map-screen" aria-labelledby="map-heading">
@@ -454,6 +510,16 @@ export default function MapScreen({
       />
       {/* Tile-provider attribution: a license requirement, always in DOM. */}
       <p data-testid="map-attribution">{MAP_ATTRIBUTION}</p>
+      {overlay !== null ? (
+        <p data-testid="overlay-info">
+          Overlay: {overlay.filename} —{" "}
+          {traceMode
+            ? "tracing opacity"
+            : `${Math.round(overlay.opacity * 100)}% opacity`}
+          , {overlay.visible ? "visible" : "hidden"} (S{" "}
+          {overlay.bounds.south.toFixed(5)} W {overlay.bounds.west.toFixed(5)})
+        </p>
+      ) : null}
       <p data-testid="map-instructions" aria-live="polite">
         {instructions}
       </p>
@@ -466,6 +532,23 @@ export default function MapScreen({
             Place villa
           </button>
         </p>
+      ) : null}
+      {/* PM-only overlay controls (F-047): upload, opacity, visibility,
+       * trace mode, repositioning. Non-PMs see the overlay on the map but
+       * never this panel (AC 4). Draw buttons stay available while trace
+       * mode is on (AC 3). */}
+      {isPM ? (
+        <MapOverlayControls
+          overlay={overlay}
+          traceMode={traceMode}
+          busy={busy}
+          onUpload={(file) => void handleOverlayUpload(file)}
+          onOpacity={(opacity) => void updateOverlayRecord({ opacity })}
+          onVisible={(visible) => void updateOverlayRecord({ visible })}
+          onTrace={setTraceMode}
+          onBounds={(bounds) => void updateOverlayRecord({ bounds })}
+          readView={readView}
+        />
       ) : null}
       {mode.kind === "draw-zone" && !mode.naming ? (
         <p data-testid="map-draw-progress">

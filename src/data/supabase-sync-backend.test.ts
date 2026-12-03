@@ -331,6 +331,7 @@ function syncMock(initial: {
             return { data: { path }, error: null };
           },
         ),
+        createSignedUrl: vi.fn(async () => ({ data: null, error: null })),
       }),
     },
   };
