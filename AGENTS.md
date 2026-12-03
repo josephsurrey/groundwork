@@ -180,4 +180,27 @@ enablement remains a human-credentialed step.
   doc, or CI path executes `./run.mjs` directly. Behavior-neutral one-line deletion in
   the file under change; none of AC 3's protected surfaces (verdict file formats,
   prompt text, breaker thresholds, `src/**`) touched. Flagged by gv-builder (F-044
-  build report); pending gv-pm review.
+  build report); ratified by gv-pm (PM verdict, F-044): mechanism change only —
+  approved.
+- **2026-12-03 — F-045 (M5 zones seam) PM ratifications.** The five flagged items in
+  the F-045 build report are ratified under the conservative-default policy: (1) §7.6's
+  "the PM or lead draws zones and villas" resolves to **PM-only gating** — the app
+  defines no lead role (§7.2 roles: property manager, gardening team, lawn team); a
+  lead role may be introduced later by a dated amendment if wanted. (2) Zones are
+  **online-managed**: §7.9's offline-op list is task creation, photos, status changes
+  and excludes zone CRUD, so both adapters refuse zone reads/writes offline with
+  `unavailable` up front — a deterministic refusal, not a doomed request, and nothing
+  zone-related rides the outbox. (3) Zone types live in `src/data/zone-types.ts` (the
+  700-line module budget, F-041), re-exported through `./types` so every import path
+  is unchanged — a file-layout mechanism change only. (4) Zones RLS (migration 0004)
+  follows the 0001/0002 precedent: authenticated select; insert with self-attribution
+  `created_by = auth.email()`; authenticated update — the PM-only rule is enforced at
+  the data seam, and there is deliberately NO delete policy (§7.17). An RLS role
+  predicate can be added later as defense-in-depth if wanted. (5) **Retired zones
+  remain editable** (name/geometry, audited `editedBy/At`): consistent with §7.6
+  "zones are editable ongoing" + §7.17 correct-forward; the contract is pinned by
+  `src/data/zones-guards.test.ts` — flip that guard test if the policy ever changes.
+  Also recorded: the **advisory** `pnpm coverage` run flakes under parallel workers on
+  this machine (pre-existing, not caused by F-045; serial runs are green with floors
+  met) — queued infra should run coverage with `--maxWorkers=1` or add a retry; the
+  five gates are unaffected. Ratified by gv-pm (PM verdict, F-045).

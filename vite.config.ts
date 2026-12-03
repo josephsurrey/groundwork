@@ -24,6 +24,15 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // F-045 rework (2026-12-03): stub-seam async tests do no real I/O, but
+    // under 49-file parallel fork load a starved worker can exceed the
+    // default 5000ms testTimeout — observed live: run-verdict-nudge-miss-guard
+    // .test.mjs timed out at 5094ms and failed the orchestrator's independent
+    // test-gate run, and the F-045 tester had already flagged the same
+    // timing-sensitive suites flaking under parallel coverage workers.
+    // 15s bounds a genuine hang while leaving load headroom; normal tests
+    // finish in <600ms. Vitest's own timeout-failure message names this knob.
+    testTimeout: 15_000,
     poolOptions: {
       // F-018 (2026-12-01): every test fork that touches `localStorage`
       // (Node's experimental global) emits an ExperimentalWarning block into

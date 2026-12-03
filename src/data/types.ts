@@ -12,6 +12,16 @@
  * history (F-021). Board UI lands with F-022/F-023.
  */
 
+import type {
+  GroundworkCreateZoneResult,
+  GroundworkGetZoneResult,
+  GroundworkListZonesResult,
+  GroundworkNewZone,
+  GroundworkRetireZoneResult,
+  GroundworkUpdateZoneResult,
+  GroundworkZoneUpdate,
+} from "./zone-types";
+
 /** Roles per design doc §7.2. */
 export type GroundworkRole = "property-manager" | "gardening-team" | "lawn-team";
 
@@ -577,10 +587,52 @@ export interface GroundworkFlushResult {
   deferred: number;
 }
 
+/**
+ * §7.6 zones/villas (F-045) live in zone-types.ts (the 700-line module
+ * budget, F-041) and are re-exported here so "./types" stays the one import
+ * path for every seam type.
+ */
+export type {
+  GroundworkCreateZoneResult,
+  GroundworkGetZoneResult,
+  GroundworkListZonesResult,
+  GroundworkNewZone,
+  GroundworkRetireZoneResult,
+  GroundworkUpdateZoneResult,
+  GroundworkZone,
+  GroundworkZoneKind,
+  GroundworkZonePoint,
+  GroundworkZoneUpdate,
+} from "./zone-types";
+export { GROUNDWORK_ZONE_KINDS } from "./zone-types";
+
+/**
+ * §7.6 zones/villas on the data seam (F-045): PM-gated create/edit/
+ * soft-retire; reads open to signed-in staff. Zones stay online-managed
+ * (§7.9 enumerates the offline ops; zone CRUD is not one of them).
+ */
+export interface GroundworkZones {
+  /** Active (non-retired) zones — pickers, suggestions, the map overlay. */
+  listActiveZones(): Promise<GroundworkListZonesResult>;
+  /** By-id lookup, including retired zones (§7.17 history by id). */
+  getZone(id: string): Promise<GroundworkGetZoneResult>;
+  /** PM-only: draw a new zone (polygon) or villa (pin). */
+  createZone(input: GroundworkNewZone): Promise<GroundworkCreateZoneResult>;
+  /** PM-only: correct a zone's name and/or geometry (§7.6/§7.17). */
+  updateZone(
+    id: string,
+    update: GroundworkZoneUpdate,
+  ): Promise<GroundworkUpdateZoneResult>;
+  /** PM-only: soft-retire — out of active lists, resolvable by id (§7.17). */
+  retireZone(id: string): Promise<GroundworkRetireZoneResult>;
+}
+
 export interface GroundworkData {
   auth: GroundworkAuth;
   accounts: GroundworkAccounts;
   tasks: GroundworkTasks;
+  /** M5 zones/villas seam (F-045, §7.6): PM-gated CRUD + soft-retire. */
+  zones: GroundworkZones;
   /** M4 offline seam (F-033, §7.9): connectivity + the durable outbox. */
   offline: GroundworkOffline;
 }
