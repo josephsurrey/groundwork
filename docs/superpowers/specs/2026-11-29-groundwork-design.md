@@ -526,3 +526,17 @@ enforces).
   within this feature's remit is the timeout headroom above; the queued
   infra recommendation (serial/advisory-coverage `--maxWorkers=1` or a
   retry, PM verdict 2026-12-03) stands for the coverage run.
+- **2026-12-03 â€” F-047 (M5 overlay tracing is image-only): PNG/JPEG/WebP
+  overlays; PDF support deferred.** Â§7.6 says the PM "draws zones and villas
+  over an image or PDF of the village map" and Â§10.2 lists the marked-up
+  map file as an open input; M5's delivered mechanism accepts image files
+  only (png/jpg/webp, `OVERLAY_MIME_ALLOWLIST`) and refuses everything else
+  â€” including a `.pdf` selection â€” with the visible image-only message
+  ("Overlays support PNG, JPEG, or WebP images only (PDF is not supported
+  yet)"). PDF support is deferred: it needs a rasterizing dependency (a
+  page-image step before upload) that does not belong in an M5 incremental
+  feature, and Â§7.6's "image/PDF" is narrowed for M5 to image-only. The
+  refusal is deliberately informative (deliverable 6), not silent.
+  Revisit when the village's actual map file is known â€” if it is PDF-only,
+  rasterization-on-upload becomes its own feature. Flagged by gv-builder
+  (F-047 build report, deliverable 5); pending gv-pm review.

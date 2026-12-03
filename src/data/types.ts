@@ -21,6 +21,7 @@ import type {
   GroundworkUpdateZoneResult,
   GroundworkZoneUpdate,
 } from "./zone-types";
+import type { GroundworkOverlays } from "./overlay-types";
 
 /** Roles per design doc §7.2. */
 export type GroundworkRole = "property-manager" | "gardening-team" | "lawn-team";
@@ -607,6 +608,29 @@ export type {
 export { GROUNDWORK_ZONE_KINDS } from "./zone-types";
 
 /**
+ * §7.6 map overlays (F-047) live in overlay-types.ts (the 700-line module
+ * budget, F-041) and are re-exported here so "./types" stays the one import
+ * path for every seam type.
+ */
+export type {
+  GroundworkGetOverlayResult,
+  GroundworkMapOverlay,
+  GroundworkNewOverlay,
+  GroundworkOverlayBounds,
+  GroundworkOverlayUpdate,
+  GroundworkOverlays,
+  GroundworkUpdateOverlayResult,
+  GroundworkUploadOverlayResult,
+} from "./overlay-types";
+export {
+  OVERLAY_DEFAULT_OPACITY,
+  OVERLAY_MIME_ALLOWLIST,
+  OVERLAY_MIME_MESSAGE,
+  OVERLAY_SCALE_STEP,
+  OVERLAY_TRACING_OPACITY,
+} from "./overlay-types";
+
+/**
  * §7.6 zones/villas on the data seam (F-045): PM-gated create/edit/
  * soft-retire; reads open to signed-in staff. Zones stay online-managed
  * (§7.9 enumerates the offline ops; zone CRUD is not one of them).
@@ -633,6 +657,8 @@ export interface GroundworkData {
   tasks: GroundworkTasks;
   /** M5 zones/villas seam (F-045, §7.6): PM-gated CRUD + soft-retire. */
   zones: GroundworkZones;
+  /** M5 map-overlay seam (F-047, §7.6): PM-gated upload + trace state. */
+  overlays: GroundworkOverlays;
   /** M4 offline seam (F-033, §7.9): connectivity + the durable outbox. */
   offline: GroundworkOffline;
 }

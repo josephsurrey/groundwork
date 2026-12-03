@@ -32,6 +32,7 @@ import { createSimulatedSyncBackend } from "./sim-backend";
 import type { SyncBackend } from "./sync";
 import { createSyncEngine } from "./sync";
 import { createStubZones } from "./stub-zones";
+import { createStubOverlays } from "./stub-overlays";
 import {
   TASK_LIFECYCLE_MESSAGES,
   TASK_OWNER_PERMISSION_MESSAGES,
@@ -649,6 +650,8 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
     },
 
     zones: createStubZones({ currentUser, now }),
+
+    overlays: createStubOverlays({ currentUser, now, storage }),
 
     tasks: {
       async createTask(input) {

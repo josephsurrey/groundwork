@@ -62,6 +62,24 @@ export function newZoneId(): string {
   return `zone-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
 
+/** Overlay ids are client-generated like task ids (F-047; migration 0005
+ * stores them as the map_overlays primary key — and their storage paths
+ * include them, the task-id precedent). */
+export function newOverlayId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `overlay-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+/** The private map-overlay bucket this adapter uploads to (F-047; migration
+ * 0005). Private because a marked-up village map can name villas — the
+ * photo bucket's privacy reasoning. */
+export const OVERLAY_BUCKET = "map-overlays";
+
 /** A row's lifecycle status; "new" fallback is unreachable while the
  * migration 0002 check constraint holds (same defensive pattern as
  * locationFromRow). */
