@@ -41,6 +41,7 @@ import {
   validateCompleteTask,
   validateNewTask,
   validateTaskTags,
+  validateTaskZoneId,
 } from "./task-validation";
 
 /**
@@ -675,16 +676,25 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           location: validated.value.location,
           status: "new",
           resident: validated.value.resident,
+          // F-048: the capture's optional zone/villa reference rides the
+          // task (shape-validated; existence is the server FK's job).
+          zoneId: validated.value.zoneId,
           createdBy: normalizeIdentity(user.email),
           createdAt: now(),
         };
         tasks.push({ seq: taskSequence, task });
         // §7.4: creation is recorded like every later transition (F-021).
+        // A capture with a zone records the initial reference in the
+        // created event's payload (F-048) — history's zone baseline.
+        const createdPayload: GroundworkTaskEventPayload = {
+          description: task.description,
+        };
+        if (task.zoneId !== undefined) createdPayload.zoneId = task.zoneId;
         const createdEvent = appendEvent({
           taskId: task.id,
           type: "created",
           actorId: normalizeIdentity(user.email),
-          payload: { description: task.description },
+          payload: createdPayload,
         });
         // §7.9 (F-033): the capture applies locally and queues durably —
         // the task is visible in the read model right away, and the record
@@ -967,6 +977,49 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         // §7.9 (F-033): the transition applies locally and queues durably.
         await persistLocally(record.task, [taggedEvent]);
         await enqueueTransition(taggedEvent, record.task);
+        return { ok: true, task: copyTask(record.task) };
+      },
+
+      /** F-048 zone correction: PM-only, any lifecycle stage (§7.17). */
+      async updateTaskZone(
+        id,
+        zoneId,
+      ): Promise<GroundworkTaskTransitionResult> {
+        await ensureModelLoaded();
+        const user = currentUser();
+        if (user === null) return signedOut("Sign in to change a task's zone");
+        if (user.role !== "property-manager") {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: TASK_LIFECYCLE_MESSAGES.zonePermission,
+          };
+        }
+        const validated = validateTaskZoneId(zoneId);
+        if (!validated.ok) {
+          return invalid(validated.message);
+        }
+        const record = findTask(id);
+        if (record === undefined) {
+          return {
+            ok: false,
+            reason: "not-found",
+            message: TASK_LIFECYCLE_MESSAGES.taskNotFound,
+          };
+        }
+        // §7.17 correct-forward: the reference overwrites (or clears) the
+        // current zone; the zoned event keeps prior value → new value
+        // visible through the history walk.
+        record.task.zoneId = validated.value;
+        const zonedEvent = appendEvent({
+          taskId: record.task.id,
+          type: "zoned",
+          actorId: normalizeIdentity(user.email),
+          payload: { zoneId: record.task.zoneId ?? null },
+        });
+        // §7.9 (F-033): the transition applies locally and queues durably.
+        await persistLocally(record.task, [zonedEvent]);
+        await enqueueTransition(zonedEvent, record.task);
         return { ok: true, task: copyTask(record.task) };
       },
 

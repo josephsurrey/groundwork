@@ -91,28 +91,61 @@ const formatTagList = (tags: readonly string[]): string =>
   tags.length === 0 ? "none" : tags.join(", ");
 
 /**
+ * How a zone-id resolver maps a zone id to display text (F-048): the
+ * caller supplies the seam's name lookups; null (cleared) formats as
+ * "none" without consulting the resolver.
+ */
+export type TaskEventZoneNameResolver = (zoneId: string) => string;
+
+const formatZone = (
+  zoneId: string | null,
+  resolveZoneName?: TaskEventZoneNameResolver,
+): string =>
+  zoneId === null
+    ? "none"
+    : resolveZoneName === undefined
+      ? zoneId
+      : resolveZoneName(zoneId);
+
+/**
  * One-line payload summaries for the history/evidence list (F-023, §7.4),
  * oldest → newest alongside the events. Pure: no seam, no browser APIs.
  *
  * Each event type summarizes only its documented payload keys (F-021):
- * created → description; claimed → owner; assigned → assignee; released →
- * previous owner; completed → note and photo count; tagged → the tag change
- * old → new, where the old value is the accumulated state of every earlier
- * event in the walk (a task starts untagged — §7.3 D4). An event whose
- * payload adds nothing visible (a claimed event without an owner, a no-op
- * tag record) summarizes as null; the type/actor/timestamp line still shows.
+ * created → description (plus the initial zone when the capture carried
+ * one, F-048); claimed → owner; assigned → assignee; released → previous
+ * owner; completed → note and photo count; tagged → the tag change old →
+ * new; zoned → the zone change old → new (F-048, §7.17 correct-forward) —
+ * where the old value is the accumulated state of every earlier event in
+ * the walk (a task starts zone-less). An event whose payload adds nothing
+ * visible (a claimed event without an owner, a no-op tag/zone record)
+ * summarizes as null or states its values; the type/actor/timestamp line
+ * still shows.
  */
 export function taskEventSummaries(
   events: readonly GroundworkTaskEvent[],
   resolveName: TaskEventNameResolver,
+  resolveZoneName?: TaskEventZoneNameResolver,
 ): Array<string | null> {
   let team: GroundworkTaskTeam | null = null;
   let specialty: string[] = [];
+  let zone: string | null = null;
   return events.map((event) => {
     const payload = event.payload;
     switch (event.type) {
-      case "created":
-        return payload.description ?? null;
+      case "created": {
+        // F-048: the capture's initial zone reference seeds the walk (and
+        // shows on the created line when present).
+        if (payload.zoneId !== undefined && payload.zoneId !== null) {
+          zone = payload.zoneId;
+        }
+        const description = payload.description ?? null;
+        return zone === null
+          ? description
+          : description === null
+            ? `Zone: ${formatZone(zone, resolveZoneName)}`
+            : `${description} — Zone: ${formatZone(zone, resolveZoneName)}`;
+      }
       case "claimed":
         return payload.ownerId === undefined
           ? null
@@ -161,6 +194,18 @@ export function taskEventSummaries(
           );
         }
         return parts.join("; ");
+      }
+      case "zoned": {
+        // F-048 (§7.17): prior value → corrected value; undefined keeps the
+        // walked state (the tagged precedent), null clears it.
+        const nextZone =
+          payload.zoneId === undefined ? zone : (payload.zoneId ?? null);
+        const summary =
+          nextZone === zone
+            ? `Zone: ${formatZone(zone, resolveZoneName)}`
+            : `Zone: ${formatZone(zone, resolveZoneName)} → ${formatZone(nextZone, resolveZoneName)}`;
+        zone = nextZone;
+        return summary;
       }
     }
   });

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { data } from "./data";
 import { TASK_PHOTO_MAX_COUNT } from "./data/task-validation";
@@ -8,7 +8,10 @@ import type {
   GroundworkOffline,
   GroundworkTaskResident,
   GroundworkTasks,
+  GroundworkZone,
+  GroundworkZones,
 } from "./data/types";
+import CaptureZoneMap from "./CaptureZoneMap";
 import { browserGeo, formatGeoFix, getCurrentFix } from "./geo";
 import type { GeoFix, GeoReader } from "./geo";
 import { browserCodec, compressPhoto } from "./photo";
@@ -20,12 +23,19 @@ import {
   OFFLINE_QUEUED_NOTICE,
 } from "./sync-status";
 import { formatLocationSummary } from "./task-summary";
+import { createZoneCache } from "./zone-cache";
+import type { ZoneCache } from "./zone-cache";
+import { resolveNearestZone } from "./zone-resolve";
 
 interface CaptureScreenProps {
   /** Injectable for tests; defaults to the app's data layer. */
   tasks?: GroundworkTasks;
   /** Injectable for tests; defaults to the app's data layer. */
   offline?: GroundworkOffline;
+  /** Injectable for tests; defaults to the app's data layer. */
+  zones?: GroundworkZones;
+  /** Injectable for tests; defaults to the localStorage-backed cache. */
+  zoneCache?: ZoneCache;
   /** Injectable for tests; defaults to the real browser canvas codec. */
   photoCodec?: PhotoCodec;
   /** Injectable for tests; defaults to the real browser geolocation. */
@@ -45,6 +55,8 @@ interface CaptureConfirmation {
   photoCount: number;
   /** The location as the seam stored it (note text, or the "GPS" marker). */
   locationSummary: string;
+  /** F-048: the zone name the task carries; null when zone-less. */
+  zoneSummary: string | null;
   /** F-036: records waiting to sync at submit time; 0 (no sync line) when
    * the submit went out online. */
   waitingToSync: number;
@@ -69,14 +81,24 @@ function formatBytes(bytes: number): string {
  * always available. GPS never gates submit — the flow stays sub-30s (§2).
  * Resident-request fields sit behind an explicit toggle, collapsed by
  * default (minimal-PII default, §7.7/§10.1); the requester's name is
- * optional per §7.7. The confirmation (F-011) is the persistence evidence:
- * after a successful submit it names the task's reference, the photo count,
- * and the location as the seam stored it, with a "Capture another" action
- * that keeps the form clean for the sub-30s repeat-capture loop (§2).
+ * optional per §7.7. Zone assignment (F-048, §7.6 — the F-010 amendment's
+ * deferral discharged): a zone picker lists the active zones (name,
+ * alphabetical; villas included) served from the zones seam online and from
+ * the last-known cache offline (F-045: zones are online-managed); a
+ * "Pick on map" affordance resolves a map tap to a zone through the pure
+ * resolver (point-in-polygon, villa-pin threshold); a GPS fix
+ * auto-suggests the nearest zone — dismissible, never forced. Selection is
+ * optional; capture without a zone stays valid. The confirmation (F-011)
+ * is the persistence evidence: after a successful submit it names the
+ * task's reference, the photo count, the zone, and the location as the
+ * seam stored it, with a "Capture another" action that keeps the form
+ * clean for the sub-30s repeat-capture loop (§2).
  */
 export default function CaptureScreen({
   tasks = data.tasks,
   offline = data.offline,
+  zones = data.zones,
+  zoneCache,
   photoCodec = browserCodec(),
   geo = browserGeo(),
 }: CaptureScreenProps) {
@@ -90,6 +112,24 @@ export default function CaptureScreen({
   const [error, setError] = useState<string | null>(null);
   const [geoFix, setGeoFix] = useState<GeoFix | null>(null);
   const [geoError, setGeoError] = useState<string | null>(null);
+  // F-048: the capture's zones — active zones from the seam online, the
+  // last-known cache offline; null until loaded (or unavailable, with a
+  // note). The picker's selected zone id ("" = no zone).
+  const [captureZones, setCaptureZones] = useState<GroundworkZone[] | null>(
+    null,
+  );
+  const [zonesNote, setZonesNote] = useState<string | null>(null);
+  const [zoneId, setZoneId] = useState("");
+  const [mapOpen, setMapOpen] = useState(false);
+  const [mapMessage, setMapMessage] = useState<string | null>(null);
+  // F-048: the GPS nearest-zone suggestion — set once both a fix and the
+  // zones list exist; dismissed per-fix (a new fix re-arms it).
+  const [suggestion, setSuggestion] = useState<GroundworkZone | null>(null);
+  // F-048: the cache identity must be stable across renders — a default
+  // parameter would mint a new cache every render and retrigger the
+  // zones-read effect below (Maximum update depth exceeded).
+  const stableCache = useMemo(() => zoneCache ?? createZoneCache(), [zoneCache]);
+  const [suggestionDismissed, setSuggestionDismissed] = useState(false);
   // True while a GPS fix is being read; the button is unavailable so a
   // second read can never start mid-flight (mirrors the compressing gate).
   const [locating, setLocating] = useState(false);
@@ -111,6 +151,85 @@ export default function CaptureScreen({
   const descriptionFilled = description.trim().length > 0;
   const photoSlots = TASK_PHOTO_MAX_COUNT - photos.length;
 
+  // F-048: the picker's zones, name-ordered (the seam's contract; the
+  // offline cache preserves insertion order, so the sort is re-applied).
+  const sortedZones = (captureZones ?? [])
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  function zoneNameOf(id: string): string | undefined {
+    return sortedZones.find((zone) => zone.id === id)?.name;
+  }
+
+  // F-048 (deliverable 5): one zones read per mount — the seam online, the
+  // last-known cache when the seam refuses (zones are online-managed,
+  // F-045). The refusal note shows only when nothing serves the picker (a
+  // cache hit is an available list — no stale marker is required for M5).
+  useEffect(() => {
+    let active = true;
+    void zones.listActiveZones().then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        stableCache.write(result.zones);
+        setCaptureZones(result.zones);
+        setZonesNote(null);
+        return;
+      }
+      const cached = stableCache.read();
+      if (cached !== null && cached.length > 0) {
+        setCaptureZones(cached);
+        // A cache hit means the list IS available: no refusal note.
+        setZonesNote(null);
+        return;
+      }
+      setCaptureZones(null);
+      setZonesNote(result.message);
+    });
+    return () => {
+      active = false;
+    };
+  }, [zones, stableCache]);
+
+  // F-048 (deliverable 4): the GPS nearest-zone suggestion — computed once
+  // both a fix and the zones list exist (containing polygon wins, else the
+  // nearest polygon/pin — the pure resolver's contract). Suggest, never
+  // force: dismissed stays dismissed until a NEW fix re-arms it.
+  useEffect(() => {
+    if (geoFix === null || captureZones === null || zoneId !== "") {
+      // A picked zone is a decision: no suggestion while one is set (the
+      // suggestion never overwrites or shadows a choice).
+      setSuggestion(null);
+      return;
+    }
+    if (suggestionDismissed) return;
+    setSuggestion(
+      resolveNearestZone({ lat: geoFix.lat, lon: geoFix.lon }, captureZones),
+    );
+  }, [geoFix, captureZones, suggestionDismissed, zoneId]);
+
+  /** F-048: accept the suggested zone (attaches it to the capture). */
+  function handleAcceptSuggestion() {
+    if (suggestion === null) return;
+    setZoneId(suggestion.id);
+    setSuggestion(null);
+  }
+
+  /** F-048: dismiss the suggestion; nothing changes. */
+  function handleDismissSuggestion() {
+    setSuggestion(null);
+    setSuggestionDismissed(true);
+  }
+
+  /** F-048: a map tap resolved to a zone (or nothing — no match). */
+  function handleMapResolve(zone: GroundworkZone | null) {
+    if (zone === null) {
+      setMapMessage("No zone at that point");
+      return;
+    }
+    setZoneId(zone.id);
+    setMapMessage(`Selected: ${zone.name}`);
+  }
+
   function handleUseLocation() {
     if (locating || submitting || compressing) return;
     setGeoError(null);
@@ -122,6 +241,8 @@ export default function CaptureScreen({
       if (result.ok) {
         setGeoFix(result.fix);
         setGeoError(null);
+        // F-048: a new fix re-arms the nearest-zone suggestion.
+        setSuggestionDismissed(false);
       } else {
         // Failure is visible but non-blocking: the note field and submit
         // stay fully available (§2 — capture never waits on GPS).
@@ -180,6 +301,13 @@ export default function CaptureScreen({
     setLocating(false);
     setGeoFix(null);
     setGeoError(null);
+    // F-048: the zone selection, suggestion, and map affordance reset with
+    // everything else; the zones list itself persists (no refetch needed).
+    setZoneId("");
+    setSuggestion(null);
+    setSuggestionDismissed(false);
+    setMapOpen(false);
+    setMapMessage(null);
   }
 
   /** F-011: dismiss the confirmation; the form is already clean. */
@@ -217,6 +345,11 @@ export default function CaptureScreen({
       } else if (note.length > 0) {
         input.location = { source: "manual", note };
       }
+      // F-048: the optional zone reference rides the task (the same
+      // task-creation outbox record offline — no new outbox kind).
+      if (zoneId !== "") {
+        input.zoneId = zoneId;
+      }
       if (residentOpen) {
         // Optional fields: trimmed, empty ones dropped (mirrors the seam).
         const resident: GroundworkTaskResident = {};
@@ -249,6 +382,12 @@ export default function CaptureScreen({
           reference: result.task.id,
           photoCount: photos.length,
           locationSummary: formatLocationSummary(result.task.location),
+          // F-048: the zone as the seam stored it (the id's current name;
+          // an unknown id shows verbatim — honest evidence either way).
+          zoneSummary:
+            result.task.zoneId === undefined
+              ? null
+              : (zoneNameOf(result.task.zoneId) ?? result.task.zoneId),
           waitingToSync,
         });
         resetForm();
@@ -276,6 +415,11 @@ export default function CaptureScreen({
           <p data-testid="capture-confirmation-location">
             Location: {confirmation.locationSummary}.
           </p>
+          {confirmation.zoneSummary === null ? null : (
+            <p data-testid="capture-confirmation-zone">
+              Zone: {confirmation.zoneSummary}.
+            </p>
+          )}
           {confirmation.waitingToSync === 0 ? null : (
             <p data-testid="capture-confirmation-sync">
               {OFFLINE_QUEUED_NOTICE}{" "}
@@ -332,6 +476,68 @@ export default function CaptureScreen({
             {geoError}
           </p>
         )}
+        {/* F-048: the GPS nearest-zone suggestion — dismissible, and only
+            offered while no zone is picked (never overwrites a choice). */}
+        {suggestion !== null && zoneId === "" ? (
+          <p role="status" data-testid="capture-zone-suggestion">
+            {`Suggested: ${suggestion.name}`}{" "}
+            <button
+              type="button"
+              onClick={handleAcceptSuggestion}
+              data-testid="capture-zone-suggest-accept"
+            >
+              Use suggestion
+            </button>{" "}
+            <button
+              type="button"
+              onClick={handleDismissSuggestion}
+              data-testid="capture-zone-suggest-dismiss"
+            >
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        {/* F-048: the zone picker — optional, alphabetical, villas
+            included; served from the seam online and the cache offline. */}
+        <label htmlFor="capture-zone-select">Zone (optional)</label>
+        <select
+          id="capture-zone-select"
+          name="zone"
+          data-testid="capture-zone-select"
+          value={zoneId}
+          onChange={(event) => setZoneId(event.target.value)}
+        >
+          <option value="">No zone</option>
+          {sortedZones.map((zone) => (
+            <option key={zone.id} value={zone.id}>
+              {zone.name}
+            </option>
+          ))}
+        </select>
+        {captureZones === null && zonesNote !== null ? (
+          <p role="status" data-testid="capture-zone-note">
+            {zonesNote}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          aria-expanded={mapOpen}
+          onClick={() => {
+            setMapOpen((open) => !open);
+            setMapMessage(null);
+          }}
+          data-testid="capture-map-toggle"
+        >
+          {mapOpen ? "Close map" : "Pick on map"}
+        </button>
+        {mapMessage === null ? null : (
+          <p role="status" data-testid="capture-map-message">
+            {mapMessage}
+          </p>
+        )}
+        {mapOpen ? (
+          <CaptureZoneMap zones={sortedZones} onResolve={handleMapResolve} />
+        ) : null}
         <input
           id="capture-resident-toggle"
           name="resident-toggle"

@@ -42,6 +42,8 @@ export const TASK_LIFECYCLE_MESSAGES = {
   assignNeedsPerson: "Choose a staff member to assign",
   tagsPermission: "Only the property manager can change task tags",
   tagsNothingToUpdate: "Choose a team or specialty tags to update",
+  zonePermission: "Only the property manager can change a task's zone",
+  zoneInvalid: "Choose a valid zone",
 } as const;
 
 /** One refusal per illegal transition, keyed by (method, from-status). */
@@ -78,16 +80,48 @@ export const TASK_LOCATION_SOURCES: readonly GroundworkTaskLocationSource[] = [
 ];
 
 /**
+ * Seam sanity cap for a zone reference id (F-048): zone ids are uuids
+ * client-side, so 200 characters (the zone-name bound's size) is generous;
+ * the cap keeps a malformed input from persisting unbounded text.
+ */
+export const TASK_ZONE_ID_MAX_LENGTH = 200;
+
+/**
+ * Validates a task's zone reference (F-048): shape only — the seam cannot
+ * verify existence client-side (the assignTask precedent); the Supabase
+ * adapter's migration 0006 foreign key enforces it server-side. `null`
+ * clears the reference (updateTaskZone); a capture simply omits zoneId.
+ */
+export function validateTaskZoneId(
+  zoneId: string | null,
+): { ok: true; value: string | undefined } | { ok: false; message: string } {
+  if (zoneId === null) return { ok: true, value: undefined };
+  if (typeof zoneId !== "string") {
+    return { ok: false, message: TASK_LIFECYCLE_MESSAGES.zoneInvalid };
+  }
+  const trimmed = zoneId.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: TASK_LIFECYCLE_MESSAGES.zoneInvalid };
+  }
+  if (trimmed.length > TASK_ZONE_ID_MAX_LENGTH) {
+    return { ok: false, message: TASK_LIFECYCLE_MESSAGES.zoneInvalid };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
  * The normalized input both adapters persist: description trimmed, photos
  * defaulted to [], location defaulted to { source: "none" } (so F-008's
  * text-only path can omit it), resident fields trimmed with empty ones
- * dropped.
+ * dropped, and the optional zone reference trimmed with empty dropped
+ * (F-048).
  */
 export interface ValidatedNewTask {
   description: string;
   photos: GroundworkNewTaskPhoto[];
   location: GroundworkTaskLocation;
   resident?: GroundworkTaskResident;
+  zoneId?: string;
 }
 
 export type ValidatedNewTaskResult =
@@ -232,6 +266,12 @@ export function validateNewTask(
   if (locationRefusalMessage !== null) {
     return { ok: false, message: locationRefusalMessage };
   }
+  let zoneId: string | undefined;
+  if (input.zoneId !== undefined) {
+    const zone = validateTaskZoneId(input.zoneId);
+    if (!zone.ok) return { ok: false, message: zone.message };
+    zoneId = zone.value;
+  }
   const resident = input.resident;
   if (resident !== undefined) {
     for (const [key, label] of [
@@ -258,6 +298,7 @@ export function validateNewTask(
       photos: photosResult.value,
       location: normalizeLocation(input.location),
       resident: normalizeResident(resident),
+      ...(zoneId === undefined ? {} : { zoneId }),
     },
   };
 }

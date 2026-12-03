@@ -236,6 +236,7 @@ function serverRow(id: string): SupabaseTaskRow {
     team: null,
     specialty_tags: [],
     owner_id: null,
+    zone_id: null,
     resident_unit: null,
     resident_lumin_ref: null,
     resident_requester_name: null,

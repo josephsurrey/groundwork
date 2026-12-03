@@ -44,6 +44,7 @@ function mockTasks(
     releaseTask: vi.fn(),
     completeTask: vi.fn(),
     updateTaskTags: vi.fn(),
+    updateTaskZone: vi.fn(),
     listTaskEvents: vi.fn(),
   };
 }
@@ -140,6 +141,7 @@ describe("RecentTasks (F-011)", () => {
       releaseTask: vi.fn(),
       completeTask: vi.fn(),
       updateTaskTags: vi.fn(),
+    updateTaskZone: vi.fn(),
       listTaskEvents: vi.fn(),
     };
     render(<RecentTasks tasks={tasks} />);
@@ -205,6 +207,7 @@ describe("RecentTasks (F-011)", () => {
       releaseTask: vi.fn(),
       completeTask: vi.fn(),
       updateTaskTags: vi.fn(),
+    updateTaskZone: vi.fn(),
       listTaskEvents: vi.fn(),
     };
     const fresh = mockTasks(

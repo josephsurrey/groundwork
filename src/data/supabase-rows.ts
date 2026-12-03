@@ -169,6 +169,11 @@ export function rowToTask(row: SupabaseTaskRow): GroundworkTask {
   if (row.owner_id !== null && row.owner_id.length > 0) {
     task.ownerId = row.owner_id;
   }
+  // F-048: the zone/villa reference (nullable, FK'd to zones — migration
+  // 0006); a stored empty string is treated as absent.
+  if (row.zone_id !== null && row.zone_id.length > 0) {
+    task.zoneId = row.zone_id;
+  }
   return task;
 }
 
@@ -214,6 +219,7 @@ export function taskToInsertRow(task: GroundworkTask): SupabaseTasksInsert {
     team: task.team ?? null,
     specialty_tags: task.specialtyTags ?? [],
     owner_id: task.ownerId ?? null,
+    zone_id: task.zoneId ?? null,
     resident_unit: task.resident?.unit ?? null,
     resident_lumin_ref: task.resident?.luminRef ?? null,
     resident_requester_name: task.resident?.requesterName ?? null,
@@ -242,6 +248,7 @@ export function lifecycleRefusal(
     case "completed":
       return status === "assigned" ? null : taskTransitionRefusal("complete", status);
     case "tagged":
+    case "zoned":
     case "created":
       return null;
   }
@@ -264,6 +271,9 @@ export function rowChangesForEvent(event: GroundworkTaskEvent): SupabaseTasksUpd
         team: payload.team ?? null,
         specialty_tags: payload.specialtyTags ?? [],
       };
+    case "zoned":
+      // F-048: the corrected (or cleared, null) zone reference.
+      return { zone_id: payload.zoneId ?? null };
     case "created":
       return {};
   }

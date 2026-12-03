@@ -15,12 +15,14 @@ import {
   TASK_RESIDENT_FIELD_MAX_LENGTH,
   TASK_SPECIALTY_TAG_MAX_COUNT,
   TASK_SPECIALTY_TAG_MAX_LENGTH,
+  TASK_ZONE_ID_MAX_LENGTH,
   normalizeIdentity,
   taskTransitionRefusal,
   validateCompleteTask,
   validateNewTask,
   validateTaskPhotos,
   validateTaskTags,
+  validateTaskZoneId,
   type ValidatedCompleteTask,
   type ValidatedCompleteTaskResult,
   type ValidatedNewTask,
@@ -76,6 +78,8 @@ describe("task-validation constants", () => {
       assignNeedsPerson: "Choose a staff member to assign",
       tagsPermission: "Only the property manager can change task tags",
       tagsNothingToUpdate: "Choose a team or specialty tags to update",
+      zonePermission: "Only the property manager can change a task's zone",
+      zoneInvalid: "Choose a valid zone",
     });
   });
 
@@ -627,5 +631,60 @@ describe("validateTaskTags (F-021, D3)", () => {
       ),
     });
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("validateTaskZoneId (F-048, gv-tester)", () => {
+  it("null clears: ok with an undefined value", () => {
+    expect(validateTaskZoneId(null)).toEqual({ ok: true, value: undefined });
+  });
+
+  it("a well-formed id passes through trimmed", () => {
+    const result = validateTaskZoneId("  zone-alpha  ");
+    expect(result).toEqual({ ok: true, value: "zone-alpha" });
+  });
+
+  it("refuses a non-string (defensive shape check)", () => {
+    // The signature says string | null; a JS caller can still pass anything.
+    const result = validateTaskZoneId(42 as unknown as string);
+    expect(result).toEqual({
+      ok: false,
+      message: TASK_LIFECYCLE_MESSAGES.zoneInvalid,
+    });
+  });
+
+  it("refuses empty and whitespace-only ids", () => {
+    for (const bad of ["", "   ", "\t\n"]) {
+      expect(validateTaskZoneId(bad)).toMatchObject({
+        ok: false,
+        message: TASK_LIFECYCLE_MESSAGES.zoneInvalid,
+      });
+    }
+  });
+
+  it("accepts an id at the 200-character cap, refuses one over", () => {
+    const atCap = "z".repeat(TASK_ZONE_ID_MAX_LENGTH);
+    expect(validateTaskZoneId(atCap)).toMatchObject({ ok: true, value: atCap });
+    const over = "z".repeat(TASK_ZONE_ID_MAX_LENGTH + 1);
+    expect(validateTaskZoneId(over)).toMatchObject({
+      ok: false,
+      message: TASK_LIFECYCLE_MESSAGES.zoneInvalid,
+    });
+  });
+
+  it("validateNewTask normalizes the zone: trimmed in, whitespace refused", () => {
+    const ok = validateNewTask({ description: "Rake", zoneId: " zone-9 " });
+    expect(ok).toMatchObject({ ok: true, value: { zoneId: "zone-9" } });
+    const refused = validateNewTask({ description: "Rake", zoneId: "   " });
+    expect(refused).toMatchObject({
+      ok: false,
+      message: TASK_LIFECYCLE_MESSAGES.zoneInvalid,
+    });
+  });
+
+  it("validateNewTask omits the zone key entirely when no zone was picked", () => {
+    const result = validateNewTask({ description: "Rake" });
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect("zoneId" in result.value).toBe(false);
   });
 });

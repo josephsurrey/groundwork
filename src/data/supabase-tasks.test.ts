@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createInMemoryOfflineStore, createManualConnectivity } from "./offline";
 import type {
   SupabaseDataClient,
   SupabaseAuthSession,
@@ -197,6 +198,7 @@ function taskRow(overrides: Partial<SupabaseTaskRow> = {}): SupabaseTaskRow {
     team: null,
     specialty_tags: [],
     owner_id: null,
+    zone_id: null,
     resident_unit: "Villa 4",
     resident_lumin_ref: null,
     resident_requester_name: null,
@@ -1305,6 +1307,202 @@ describe("supabase identity normalization adversarial checks (F-025, gv-tester)"
         actor_id: GARDENER,
       }),
     );
+  });
+});
+
+describe("supabase task zone correction (F-048, gv-tester)", () => {
+  const TASK_ID = "11111111-1111-1111-1111-111111111111";
+  const GARDENER = "gardener@groundwork.test";
+
+  function sessionFor(role: string, email = GARDENER): SupabaseAuthSession {
+    return {
+      user: {
+        email,
+        user_metadata: { display_name: "Staff", role },
+      },
+    };
+  }
+
+  function zoneLayerFor(
+    role: string,
+    taskOptions: MockTaskOptions = {},
+    email = GARDENER,
+  ) {
+    const mock = mockClient({
+      getSession: { data: { session: sessionFor(role, email) }, error: null },
+      tasks: taskOptions,
+    });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    return { layer, mock };
+  }
+
+  it("the PM corrects online: zoned event first, then the zone_id row update", async () => {
+    const { layer, mock } = zoneLayerFor(
+      "property-manager",
+      { rows: [taskRow({ zone_id: "zone-old" })] },
+      "pm@groundwork.test",
+    );
+    const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, zoneId: "zone-new" },
+    });
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task_id: TASK_ID,
+        type: "zoned",
+        actor_id: "pm@groundwork.test",
+        payload: { zoneId: "zone-new" },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({ zone_id: "zone-new" });
+    expect(mock.updateQuery.eq).toHaveBeenCalledWith("id", TASK_ID);
+    expect(mock.updateQuery.eq).toHaveBeenCalledWith("village_key", "default");
+    // Event-first (§7.4, the F-021 pattern): the event lands before the row.
+    expect(mock.eventInsert.mock.invocationCallOrder[0]).toBeLessThan(
+      mock.update.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("clearing the zone sends zone_id null in both the event payload and the row update", async () => {
+    const { layer, mock } = zoneLayerFor("property-manager", {
+      rows: [taskRow({ zone_id: "zone-old" })],
+    });
+    const result = await layer.tasks.updateTaskZone(TASK_ID, null);
+    expect(result).toMatchObject({ ok: true, task: { id: TASK_ID } });
+    if (!result.ok) throw new Error("updateTaskZone refused a valid clear");
+    // Absent or undefined — either way no zone reference remains.
+    expect(result.task.zoneId).toBeUndefined();
+    expect(mock.eventInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "zoned",
+        payload: { zoneId: null },
+      }),
+    );
+    expect(mock.update).toHaveBeenCalledWith({ zone_id: null });
+  });
+
+  it("refuses non-PM roles before any call (gardening and lawn)", async () => {
+    for (const role of ["gardening-team", "lawn-team"]) {
+      const { layer, mock } = zoneLayerFor(role, { rows: [taskRow()] });
+      const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "unauthorized",
+        message: "Only the property manager can change a task's zone",
+      });
+      expect(mock.from).not.toHaveBeenCalled();
+      expect(mock.eventInsert).not.toHaveBeenCalled();
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses invalid zone input before any call (whitespace; over the id cap)", async () => {
+    for (const badZoneId of ["   ", "z".repeat(201)]) {
+      const { layer, mock } = zoneLayerFor("property-manager", {
+        rows: [taskRow()],
+      });
+      const result = await layer.tasks.updateTaskZone(TASK_ID, badZoneId);
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "invalid-input",
+        message: "Choose a valid zone",
+      });
+      expect(mock.from).not.toHaveBeenCalled();
+      expect(mock.eventInsert).not.toHaveBeenCalled();
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses a signed-out caller before any network call", async () => {
+    const mock = mockClient({ getSession: { data: { session: null }, error: null } });
+    const layer = createSupabaseData(CONFIG, { createClient: mock.createClient });
+    const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+    expect(result).toMatchObject({ ok: false, reason: "unauthorized" });
+    expect(mock.from).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown task with not-found before any write", async () => {
+    const { layer, mock } = zoneLayerFor("property-manager", { rows: [] });
+    const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+    expect(result).toMatchObject({ ok: false, reason: "not-found" });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.eventInsert).not.toHaveBeenCalled();
+  });
+
+  it("an event-insert failure queues a failed record (retry flush) and returns unavailable", async () => {
+    const { layer, mock } = zoneLayerFor("property-manager", {
+      rows: [taskRow({ zone_id: "zone-old" })],
+      eventInsertError: { message: "events rls denied" },
+    });
+    const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not save the task event: events rls denied",
+    });
+    // The failed record waits for the retry flush (§7.9, F-033).
+    const records = await layer.offline.listRecords();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ state: "failed", attempts: 1 });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it("a row-update failure after the landed event also queues failed (repairable)", async () => {
+    const { layer } = zoneLayerFor("property-manager", {
+      rows: [taskRow({ zone_id: "zone-old" })],
+      updateError: { message: "row boom" },
+    });
+    const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "Could not update the task: row boom",
+    });
+    const records = await layer.offline.listRecords();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ state: "failed", attempts: 1 });
+  });
+
+  it("offline: the zone correction applies locally and queues a lifecycle-event record; the network is never touched", async () => {
+    const connectivity = createManualConnectivity(true);
+    const mock = mockClient({
+      getSession: {
+        data: { session: sessionFor("property-manager", "pm@groundwork.test") },
+        error: null,
+      },
+      tasks: { rows: [taskRow({ zone_id: "zone-old" })] },
+    });
+    const layer = createSupabaseData(CONFIG, {
+      createClient: mock.createClient,
+      connectivity,
+      offlineStore: createInMemoryOfflineStore(),
+    });
+    // Hydrate: the online read feeds the local model (the hydration
+    // precedent in offline-outbox.test.ts) — an offline transition applies
+    // against the local read model.
+    const listed = await layer.tasks.listRecentTasks(10);
+    if (!listed.ok) throw new Error("listRecentTasks refused a valid read");
+    const callsBefore = mock.from.mock.calls.length;
+    connectivity.setOnline(false);
+    const result = await layer.tasks.updateTaskZone(TASK_ID, "zone-new");
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, zoneId: "zone-new", status: "new" },
+    });
+    // No network traffic left the device after the connectivity cut.
+    expect(mock.from.mock.calls.length).toBe(callsBefore);
+    const records = await layer.offline.listRecords();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ kind: "lifecycle-event", state: "pending" });
+    if (!("event" in records[0].payload)) {
+      throw new Error("expected a lifecycle-event payload");
+    }
+    expect(records[0].payload.event).toMatchObject({
+      type: "zoned",
+      payload: { zoneId: "zone-new" },
+    });
+    expect(records[0].payload.taskAfter).toMatchObject({ zoneId: "zone-new" });
   });
 });
 
