@@ -183,6 +183,11 @@ export interface GroundworkTask {
   /** §7.3 optional specialty tags (e.g. irrigation). */
   specialtyTags?: string[];
   /**
+   * §7.6 zone/villa reference (F-048); absent = no zone attached
+   * (selection is optional). Shape-validated; existence is the FK's (0006).
+   */
+  zoneId?: string;
+  /**
    * §7.3/§7.4 current owner (claimer or PM assignee) — the email identity
    * key, same as createdBy. Absent while the task is "new" (including after
    * a release, D3).
@@ -212,6 +217,8 @@ export interface GroundworkNewTask {
   photos?: GroundworkNewTaskPhoto[];
   location?: GroundworkTaskLocation;
   resident?: GroundworkTaskResident;
+  /** §7.6 optional zone/villa reference (F-048); absent = no zone. */
+  zoneId?: string;
 }
 
 export type GroundworkCreateTaskResult =
@@ -266,7 +273,8 @@ export type GroundworkTaskEventType =
   | "assigned"
   | "released"
   | "completed"
-  | "tagged";
+  | "tagged"
+  | "zoned";
 
 export const GROUNDWORK_TASK_EVENT_TYPES: readonly GroundworkTaskEventType[] = [
   "created",
@@ -275,14 +283,16 @@ export const GROUNDWORK_TASK_EVENT_TYPES: readonly GroundworkTaskEventType[] = [
   "released",
   "completed",
   "tagged",
+  "zoned",
 ];
 
 /**
  * Per-type event payloads (F-021). Each event type sets only its documented
- * keys: created → description; claimed/assigned → ownerId; released →
- * previousOwnerId; completed → note?/photoRefs; tagged → team (null when
- * untagged)/specialtyTags. The open shape is deliberate: M4's offline outbox
- * replays these events (§7.9) and may extend payloads without a seam break.
+ * keys: created → description (+ zoneId when the capture carried a zone,
+ * F-048); claimed/assigned → ownerId; released → previousOwnerId; completed
+ * → note?/photoRefs; tagged → team (null when untagged)/specialtyTags; zoned
+ * → zoneId (null when cleared — §7.17 correct-forward, F-048). Open shape:
+ * M4's offline outbox replays these events (§7.9) and may extend payloads.
  */
 export interface GroundworkTaskEventPayload {
   description?: string;
@@ -292,6 +302,7 @@ export interface GroundworkTaskEventPayload {
   photoRefs?: string[];
   team?: GroundworkTaskTeam | null;
   specialtyTags?: string[];
+  zoneId?: string | null;
 }
 
 /**
@@ -385,6 +396,15 @@ export interface GroundworkTasks {
   updateTaskTags(
     id: string,
     update: GroundworkTaskTagUpdate,
+  ): Promise<GroundworkTaskTransitionResult>;
+  /**
+   * F-048 zone correction: PM-only, any lifecycle stage (§7.6/§7.17
+   * correct-forward). `zoneId: null` clears it; appends a `zoned` event
+   * (history shows prior → corrected with actor + timestamp).
+   */
+  updateTaskZone(
+    id: string,
+    zoneId: string | null,
   ): Promise<GroundworkTaskTransitionResult>;
   /** Full append-only event history for one task, oldest → newest (§7.4). */
   listTaskEvents(id: string): Promise<GroundworkListTaskEventsResult>;

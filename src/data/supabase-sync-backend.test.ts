@@ -98,6 +98,7 @@ function rowFrom(task: GroundworkTask): SupabaseTaskRow {
     team: task.team ?? null,
     specialty_tags: task.specialtyTags ?? [],
     owner_id: task.ownerId ?? null,
+    zone_id: task.zoneId ?? null,
     resident_unit: task.resident?.unit ?? null,
     resident_lumin_ref: task.resident?.luminRef ?? null,
     resident_requester_name: task.resident?.requesterName ?? null,
@@ -658,6 +659,40 @@ describe("supabase sync backend: lifecycle-event replay (F-042)", () => {
       state: "refused",
       lastError: "Claim or assign the task before completing it",
     });
+  });
+
+  it("replays a zoned event: the row's zone_id updates (F-048, gv-tester)", async () => {
+    // An offline PM zone correction queued as a zoned lifecycle event: the
+    // flush replays it through rowChangesForEvent → the row's zone_id.
+    const mock = syncMock({ taskRows: [rowFrom(buildTask({ zoneId: "zone-old" }))] });
+    const { result, records, store } = await layerWithFlush(
+      mock,
+      lifecycleRecord(
+        buildEvent({ id: "event-zone", type: "zoned", payload: { zoneId: "zone-new" } }),
+        buildTask({ status: "new", zoneId: "zone-new" }),
+      ),
+    );
+
+    expect(result).toEqual({ ran: true, synced: 1, refused: 0, failed: 0, deferred: 0 });
+    expect(records.map((r) => r.state)).toEqual(["synced"]);
+    expect(mock.taskRows.get("task-0001")?.zone_id).toBe("zone-new");
+    // The applied result converged the local read model too.
+    expect((await store.listTasks())[0].task.zoneId).toBe("zone-new");
+  });
+
+  it("replays a zoned clear: the row's zone_id is nulled (F-048, gv-tester)", async () => {
+    const mock = syncMock({ taskRows: [rowFrom(buildTask({ zoneId: "zone-old" }))] });
+    const { result, store } = await layerWithFlush(
+      mock,
+      lifecycleRecord(
+        buildEvent({ id: "event-zone-clear", type: "zoned", payload: { zoneId: null } }),
+        buildTask({ status: "new", zoneId: undefined }),
+      ),
+    );
+
+    expect(result.synced).toBe(1);
+    expect(mock.taskRows.get("task-0001")?.zone_id).toBeNull();
+    expect((await store.listTasks())[0].task.zoneId).toBeUndefined();
   });
 
   it("fails a completion whose queued photo bytes are missing (the event never points at a missing object)", async () => {

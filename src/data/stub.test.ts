@@ -1613,6 +1613,7 @@ describe("stub task lifecycle (F-021)", () => {
       "listTaskEvents",
       "releaseTask",
       "updateTaskTags",
+      "updateTaskZone",
     ]);
     for (const method of Object.keys(layer.tasks)) {
       expect(method).not.toMatch(/delete|remove|destroy/i);
@@ -1824,5 +1825,143 @@ describe("stub identity normalization adversarial checks (F-025, gv-tester)", ()
       actorId: PM,
       payload: { ownerId: GARDENER },
     });
+  });
+});
+
+describe("stub tasks - zone assignment (F-048)", () => {
+  let storage: ReturnType<typeof fakeStorage>;
+
+  beforeEach(() => {
+    storage = fakeStorage();
+  });
+
+  async function layerWithClock() {
+    let tick = 0;
+    const layer = createStubData({
+      storage,
+      now: () => `2026-12-04T09:${String(tick++).padStart(2, "0")}:00.000Z`,
+    });
+    return layer;
+  }
+
+  async function signInAs(
+    layer: Awaited<ReturnType<typeof layerWithClock>>,
+    email: string,
+  ) {
+    const signedIn = await layer.auth.signIn(email, STUB_FIXTURE_PASSWORD);
+    if (!signedIn.ok) throw new Error(`fixture ${email} sign-in failed`);
+    return layer;
+  }
+
+  async function capturedTaskId(
+    layer: Awaited<ReturnType<typeof layerWithClock>>,
+    zoneId?: string,
+  ) {
+    const created = await layer.tasks.createTask(
+      zoneId === undefined
+        ? { description: "Trim the hedge by villa 4" }
+        : { description: "Trim the hedge by villa 4", zoneId },
+    );
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    return created.task.id;
+  }
+
+  const PM = "pm@groundwork.test";
+  const GARDENER = "gardener@groundwork.test";
+
+  it("a capture may carry a zone reference; the created event records it", async () => {
+    const layer = await signInAs(await layerWithClock(), GARDENER);
+    const id = await capturedTaskId(layer, "zone-alpha");
+    const created = await layer.tasks.listRecentTasks(10);
+    if (!created.ok) throw new Error("listRecentTasks refused a valid read");
+    const task = created.tasks.find((t) => t.id === id);
+    expect(task?.zoneId).toBe("zone-alpha");
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events[0]).toMatchObject({
+      type: "created",
+      payload: { description: "Trim the hedge by villa 4", zoneId: "zone-alpha" },
+    });
+  });
+
+  it("a capture without a zone stays zone-less (M2 regression guard)", async () => {
+    const layer = await signInAs(await layerWithClock(), GARDENER);
+    const id = await capturedTaskId(layer);
+    const created = await layer.tasks.listRecentTasks(10);
+    if (!created.ok) throw new Error("listRecentTasks refused a valid read");
+    const task = created.tasks.find((t) => t.id === id);
+    expect(task?.zoneId).toBeUndefined();
+  });
+
+  it("refuses a blank zone reference at capture", async () => {
+    const layer = await signInAs(await layerWithClock(), GARDENER);
+    const created = await layer.tasks.createTask({
+      description: "Trim the hedge by villa 4",
+      zoneId: "   ",
+    });
+    expect(created).toMatchObject({ ok: false, reason: "invalid-input" });
+  });
+
+  it("a non-PM cannot correct a task's zone (role gating)", async () => {
+    const layer = await signInAs(await layerWithClock(), GARDENER);
+    const id = await capturedTaskId(layer);
+    const zoned = await layer.tasks.updateTaskZone(id, "zone-alpha");
+    expect(zoned).toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can change a task's zone",
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events.map((event) => event.type)).toEqual(["created"]);
+  });
+
+  it("the PM corrects the zone; the zoned event appends (history untouched)", async () => {
+    const layer = await signInAs(await layerWithClock(), GARDENER);
+    const id = await capturedTaskId(layer, "zone-alpha");
+    // Same layer instance (stub tasks are in-memory per instance): the PM
+    // signs in over the gardener's session. The created event's actor
+    // stays the gardener; the zoned event's actor is the PM.
+    const pmSignIn = await layer.auth.signIn(PM, STUB_FIXTURE_PASSWORD);
+    if (!pmSignIn.ok) throw new Error("fixture PM sign-in failed");
+    const zoned = await layer.tasks.updateTaskZone(id, "zone-beta");
+    expect(zoned).toMatchObject({ ok: true, task: { zoneId: "zone-beta" } });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events.map((event) => event.type)).toEqual([
+      "created",
+      "zoned",
+    ]);
+    expect(listed.events[1]).toMatchObject({
+      actorId: PM,
+      payload: { zoneId: "zone-beta" },
+    });
+  });
+
+  it("clearing the zone (null) records a zoned event with a null payload", async () => {
+    const layer = await signInAs(await layerWithClock(), PM);
+    const id = await capturedTaskId(layer, "zone-alpha");
+    const cleared = await layer.tasks.updateTaskZone(id, null);
+    expect(cleared).toMatchObject({
+      ok: true,
+      task: { zoneId: undefined },
+    });
+    const listed = await layer.tasks.listTaskEvents(id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events[1]).toMatchObject({
+      type: "zoned",
+      payload: { zoneId: null },
+    });
+  });
+
+  it("correct-forward: a done task may still be re-zoned (7.17)", async () => {
+    const layer = await signInAs(await layerWithClock(), PM);
+    const id = await capturedTaskId(layer);
+    const claimed = await layer.tasks.claimTask(id);
+    if (!claimed.ok) throw new Error("claimTask refused a valid claim");
+    const done = await layer.tasks.completeTask(id, { note: "done" });
+    if (!done.ok) throw new Error("completeTask refused a valid completion");
+    const zoned = await layer.tasks.updateTaskZone(id, "zone-beta");
+    expect(zoned).toMatchObject({ ok: true, task: { status: "done", zoneId: "zone-beta" } });
   });
 });

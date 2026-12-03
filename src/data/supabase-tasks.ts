@@ -102,7 +102,12 @@ export function createSupabaseTasks(
         type: "created",
         actorId,
         at: new Date().toISOString(),
-        payload: { description: value.description },
+        // F-048: a capture with a zone records the initial reference in the
+        // created event's payload — history's zone baseline.
+        payload: {
+          description: value.description,
+          ...(value.zoneId === undefined ? {} : { zoneId: value.zoneId }),
+        },
       };
       const buildTask = (photoRefs: string[]): GroundworkTask => ({
         id,
@@ -112,6 +117,7 @@ export function createSupabaseTasks(
         location: value.location,
         status: "new",
         resident: value.resident,
+        zoneId: value.zoneId,
         createdBy: actorId,
         createdAt,
       });
@@ -164,6 +170,7 @@ export function createSupabaseTasks(
         team: null,
         specialty_tags: [],
         owner_id: null,
+        zone_id: value.zoneId ?? null,
         resident_unit: value.resident?.unit ?? null,
         resident_lumin_ref: value.resident?.luminRef ?? null,
         resident_requester_name: value.resident?.requesterName ?? null,

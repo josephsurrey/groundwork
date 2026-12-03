@@ -130,6 +130,7 @@ function mockTasks(result: GroundworkCreateTaskResult): GroundworkTasks {
     releaseTask: vi.fn(),
     completeTask: vi.fn(),
     updateTaskTags: vi.fn(),
+    updateTaskZone: vi.fn(),
     listTaskEvents: vi.fn(),
   };
 }

@@ -562,3 +562,107 @@ describe("task detail screen (F-023)", () => {
     expect(screen.queryByTestId("task-detail-description")).toBeNull();
   });
 });
+
+describe("task detail zone display + PM correction (F-048)", () => {
+  const ZONE_POINTS = [
+    { lat: -37.8136, lon: 144.9631 },
+    { lat: -37.813, lon: 144.9631 },
+    { lat: -37.813, lon: 144.964 },
+  ];
+
+  /** Seeds one active zone as the PM and returns its id. */
+  async function seedZone(stub: Stub, name: string): Promise<string> {
+    const pmSession = await makeSession(stub, "pm@groundwork.test");
+    void pmSession;
+    const created = await stub.zones.createZone({
+      kind: "zone",
+      name,
+      points: ZONE_POINTS,
+    });
+    if (!created.ok) throw new Error(`stub zone creation failed: ${created.message}`);
+    return created.zone.id;
+  }
+
+  async function openDetailWithZones(
+    stub: Stub,
+    session: GroundworkSession,
+    taskId: string,
+  ) {
+    render(
+      <TaskDetailScreen
+        session={session}
+        taskId={taskId}
+        tasks={stub.tasks}
+        accounts={stub.accounts}
+        zones={stub.zones}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    await screen.findByTestId("task-detail-description");
+  }
+
+  it("detail shows the task's zone by name", async () => {
+    const stub = createStubData();
+    const zoneId = await seedZone(stub, "Alpha Park");
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    const created = await stub.tasks.createTask({
+      description: "Rake the gravel path",
+      zoneId,
+    });
+    if (!created.ok) throw new Error("stub task creation failed");
+    await openDetailWithZones(stub, session, created.task.id);
+    expect(screen.getByTestId("task-detail-zone").textContent).toBe(
+      "Zone: Alpha Park",
+    );
+  });
+
+  it("the PM corrects the zone; history shows prior → corrected", async () => {
+    const stub = createStubData();
+    const zoneId = await seedZone(stub, "Alpha Park");
+    const zoneId2 = await seedZone(stub, "Beta Green");
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const created = await stub.tasks.createTask({
+      description: "Rake the gravel path",
+      zoneId,
+    });
+    if (!created.ok) throw new Error("stub task creation failed");
+    await openDetailWithZones(stub, session, created.task.id);
+    const form = screen.getByTestId("task-detail-zone-form");
+    expect(form).toBeTruthy();
+    const select = screen.getByTestId("task-detail-zone-select");
+    fireEvent.change(select, { target: { value: zoneId2 } });
+    fireEvent.submit(form);
+    await waitFor(() => {
+      expect(screen.getByTestId("task-detail-zone").textContent).toBe(
+        "Zone: Beta Green",
+      );
+    });
+    const listed = await stub.tasks.listTaskEvents(created.task.id);
+    if (!listed.ok) throw new Error("listTaskEvents refused a valid task");
+    expect(listed.events.map((event) => event.type)).toEqual([
+      "created",
+      "zoned",
+    ]);
+    // §7.17: the correction is visible in the history walk.
+    expect(screen.getByTestId("task-detail-history").textContent).toContain(
+      "Zone: Alpha Park → Beta Green",
+    );
+  });
+
+  it("a non-PM gets no zone-correction form (role gating in the UI)", async () => {
+    const stub = createStubData();
+    const zoneId = await seedZone(stub, "Alpha Park");
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    const created = await stub.tasks.createTask({
+      description: "Rake the gravel path",
+      zoneId,
+    });
+    if (!created.ok) throw new Error("stub task creation failed");
+    await openDetailWithZones(stub, session, created.task.id);
+    // The zone is still displayed; only the correction is PM-gated.
+    expect(screen.getByTestId("task-detail-zone").textContent).toBe(
+      "Zone: Alpha Park",
+    );
+    expect(screen.queryByTestId("task-detail-zone-form")).toBeNull();
+  });
+});

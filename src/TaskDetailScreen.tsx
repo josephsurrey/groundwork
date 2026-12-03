@@ -12,6 +12,8 @@ import type {
   GroundworkTaskTransitionResult,
   GroundworkTasks,
   GroundworkUser,
+  GroundworkZone,
+  GroundworkZones,
 } from "./data/types";
 import { browserCodec, compressPhoto } from "./photo";
 import type { PhotoCodec, PhotoSize } from "./photo";
@@ -29,6 +31,8 @@ interface TaskDetailScreenProps {
   /** Injectable for tests; defaults to the app's data layer. */
   tasks?: GroundworkTasks;
   accounts?: GroundworkAccounts;
+  /** Injectable for tests; defaults to the app's data layer. */
+  zones?: GroundworkZones;
   /** Injectable for tests; defaults to the real browser canvas codec. */
   photoCodec?: PhotoCodec;
 }
@@ -66,6 +70,7 @@ export default function TaskDetailScreen({
   taskId,
   tasks = data.tasks,
   accounts = data.accounts,
+  zones = data.zones,
   photoCodec = browserCodec(),
 }: TaskDetailScreenProps) {
   const [task, setTask] = useState<GroundworkTask | null>(null);
@@ -86,6 +91,10 @@ export default function TaskDetailScreen({
     "untagged",
   );
   const [tagSpecialty, setTagSpecialty] = useState("");
+  // F-048: zone names (id → name); activeZones feeds the correction select.
+  const [zoneNames, setZoneNames] = useState<Map<string, string>>(new Map());
+  const [activeZones, setActiveZones] = useState<GroundworkZone[]>([]);
+  const [zoneChoice, setZoneChoice] = useState("");
 
   const isPM = session.user.role === "property-manager";
   const myEmail = session.user.email;
@@ -164,21 +173,90 @@ export default function TaskDetailScreen({
     [myEmail, session, staff],
   );
 
-  // Payload summaries walk the events chronologically (tag old → new); they
-  // recompute when the history changes or a name resolution does.
-  const summaries = useMemo(
-    () => (events === null ? null : taskEventSummaries(events, resolveName)),
-    [events, resolveName],
-  );
-
   // Tag form starts from the task's current tags on every refetch.
   useEffect(() => {
     if (task !== null) {
       setTagTeam(task.team ?? "untagged");
       setTagSpecialty((task.specialtyTags ?? []).join(", "));
+      // F-048: the zone-correction select starts from the current zone.
+      setZoneChoice(task.zoneId ?? "");
     }
   }, [task]);
 
+  // F-048: one active-zones read per mount (names + the correction
+  // select's options; open to every signed-in role, F-045).
+  useEffect(() => {
+    let active = true;
+    void zones.listActiveZones().then((result) => {
+      if (!active || !result.ok) return;
+      setActiveZones(result.zones);
+      setZoneNames((current) => {
+        const next = new Map(current);
+        for (const zone of result.zones) next.set(zone.id, zone.name);
+        return next;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [zones]);
+
+  // F-048: zone ids referenced by task/history but missing from the active
+  // list (a retired zone) resolve via getZone — retired rows stay readable.
+  const unresolvedZoneIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (task?.zoneId !== undefined) ids.add(task.zoneId);
+    for (const event of events ?? []) {
+      if (typeof event.payload.zoneId === "string" && event.payload.zoneId.length > 0) {
+        ids.add(event.payload.zoneId);
+      }
+    }
+    return [...ids].filter((id) => !zoneNames.has(id));
+  }, [task, events, zoneNames]);
+
+  useEffect(() => {
+    if (unresolvedZoneIds.length === 0) return;
+    let active = true;
+    void Promise.all(
+      unresolvedZoneIds.map(async (id) => ({ id, result: await zones.getZone(id) })),
+    ).then((entries) => {
+      if (!active) return;
+      setZoneNames((current) => {
+        const next = new Map(current);
+        for (const { id, result } of entries) {
+          if (result.ok) next.set(id, result.zone.name);
+        }
+        return next;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [unresolvedZoneIds, zones]);
+
+  /** F-048: a zone id's display name (the id itself when unknown). */
+  const resolveZoneName = useCallback(
+    (zoneId: string): string => zoneNames.get(zoneId) ?? zoneId,
+    [zoneNames],
+  );
+
+  // Payload summaries walk the events chronologically (tag/zone old → new);
+  // they recompute when the history changes or a name resolution does.
+  const summaries = useMemo(
+    () =>
+      events === null
+        ? null
+        : taskEventSummaries(events, resolveName, resolveZoneName),
+    [events, resolveName, resolveZoneName],
+  );
+
+  async function handleZoneSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (busy) return;
+    await runTransition(() =>
+      tasks.updateTaskZone(taskId, zoneChoice === "" ? null : zoneChoice),
+    );
+  }
   /** Runs one lifecycle action, then refetches so the history shows it now. */
   async function runTransition(
     action: () => Promise<GroundworkTaskTransitionResult>,
@@ -335,6 +413,10 @@ export default function TaskDetailScreen({
             Location: {formatLocationSummary(task.location)}
             {coordinates !== null ? ` — ${coordinates}` : ""}
           </p>
+          {/* F-048: the task's zone, name-resolved (raw id when unknown). */}
+          {task.zoneId !== undefined ? (
+            <p data-testid="task-detail-zone">Zone: {resolveZoneName(task.zoneId)}</p>
+          ) : null}
           {task.resident !== undefined ? (
             <div data-testid="task-detail-resident">
               {task.resident.unit !== undefined ? (
@@ -465,6 +547,42 @@ export default function TaskDetailScreen({
                     disabled={busy}
                   >
                     Update tags
+                  </button>
+                </form>
+              ) : null}
+              {isPM ? (
+                <form
+                  onSubmit={handleZoneSubmit}
+                  data-testid="task-detail-zone-form"
+                >
+                  <label htmlFor="task-detail-zone-select">Zone</label>
+                  <select
+                    id="task-detail-zone-select"
+                    data-testid="task-detail-zone-select"
+                    value={zoneChoice}
+                    onChange={(e) => setZoneChoice(e.target.value)}
+                  >
+                    <option value="">No zone</option>
+                    {activeZones.map((zone) => (
+                      <option key={zone.id} value={zone.id}>
+                        {zone.name}
+                      </option>
+                    ))}
+                    {/* §7.17: a retired current zone stays selectable so a
+                        save round-trips it instead of silently clearing. */}
+                    {zoneChoice !== "" &&
+                    !activeZones.some((zone) => zone.id === zoneChoice) ? (
+                      <option value={zoneChoice}>
+                        {resolveZoneName(zoneChoice)}
+                      </option>
+                    ) : null}
+                  </select>
+                  <button
+                    type="submit"
+                    data-testid="task-detail-zone-submit"
+                    disabled={busy}
+                  >
+                    Update zone
                   </button>
                 </form>
               ) : null}

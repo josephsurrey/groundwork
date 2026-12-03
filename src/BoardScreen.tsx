@@ -10,6 +10,7 @@ import type {
   GroundworkTaskTransitionResult,
   GroundworkTasks,
   GroundworkUser,
+  GroundworkZones,
 } from "./data/types";
 
 interface BoardScreenProps {
@@ -17,6 +18,8 @@ interface BoardScreenProps {
   /** Injectable for tests; defaults to the app's data layer. */
   tasks?: GroundworkTasks;
   accounts?: GroundworkAccounts;
+  /** Injectable for tests; defaults to the app's data layer (F-048). */
+  zones?: GroundworkZones;
 }
 
 /**
@@ -57,8 +60,12 @@ export default function BoardScreen({
   session,
   tasks = data.tasks,
   accounts = data.accounts,
+  zones = data.zones,
 }: BoardScreenProps) {
   const [queues, setQueues] = useState<QueueMap | null>(null);
+  // F-048: zone names for the rows' zone line (name-or-hide — a board row
+  // with an unresolved id stays clean rather than showing a bare uuid).
+  const [zoneNames, setZoneNames] = useState<Map<string, string>>(new Map());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
@@ -67,6 +74,20 @@ export default function BoardScreen({
   const [specialtyTag, setSpecialtyTag] = useState("");
   const [staff, setStaff] = useState<GroundworkUser[] | null>(null);
   const [staffError, setStaffError] = useState<string | null>(null);
+
+  // F-048: one active-zones read per mount — the board shows each task's
+  // zone by name (deliverable 6); a refused/unavailable read leaves rows
+  // zone-line-less (name-or-hide) rather than showing raw ids.
+  useEffect(() => {
+    let active = true;
+    void zones.listActiveZones().then((result) => {
+      if (!active || !result.ok) return;
+      setZoneNames(new Map(result.zones.map((zone) => [zone.id, zone.name])));
+    });
+    return () => {
+      active = false;
+    };
+  }, [zones]);
 
   const isPM = session.user.role === "property-manager";
   const myEmail = session.user.email;
@@ -248,6 +269,7 @@ export default function BoardScreen({
               session={session}
               isPM={isPM}
               staff={staff}
+              zoneNames={zoneNames}
               busyTaskId={busyTaskId}
               onClaim={(id) => runAction(id, (taskId) => tasks.claimTask(taskId))}
               onComplete={(id) =>
@@ -274,6 +296,7 @@ interface BoardQueueSectionProps {
   session: GroundworkSession;
   isPM: boolean;
   staff: GroundworkUser[] | null;
+  zoneNames: Map<string, string>;
   busyTaskId: string | null;
   onClaim(id: string): Promise<void>;
   onComplete(id: string): Promise<void>;
@@ -290,6 +313,7 @@ function BoardQueueSection({
   session,
   isPM,
   staff,
+  zoneNames,
   busyTaskId,
   onClaim,
   onComplete,
@@ -316,6 +340,7 @@ function BoardQueueSection({
               session={session}
               isPM={isPM}
               staff={staff}
+              zoneNames={zoneNames}
               busy={busyTaskId === task.id}
               anyBusy={busyTaskId !== null}
               onClaim={onClaim}
@@ -335,6 +360,7 @@ interface BoardTaskRowProps {
   session: GroundworkSession;
   isPM: boolean;
   staff: GroundworkUser[] | null;
+  zoneNames: Map<string, string>;
   busy: boolean;
   anyBusy: boolean;
   onClaim(id: string): Promise<void>;
@@ -355,6 +381,7 @@ function BoardTaskRow({
   session,
   isPM,
   staff,
+  zoneNames,
   busy,
   anyBusy,
   onClaim,
@@ -399,6 +426,12 @@ function BoardTaskRow({
         <p data-testid="board-task-tags">
           Specialty: {task.specialtyTags.join(", ")}
         </p>
+      ) : null}
+      {/* F-048 (deliverable 6): the row's zone, name-resolved; hidden when
+          the name is unresolved (offline reads refuse zones, F-045) rather
+          than showing a bare uuid. */}
+      {task.zoneId !== undefined && zoneNames.has(task.zoneId) ? (
+        <p data-testid="board-task-zone">Zone: {zoneNames.get(task.zoneId)}</p>
       ) : null}
       {task.status === "new" || task.status === "assigned" ? (
         <p data-testid="board-task-actions">

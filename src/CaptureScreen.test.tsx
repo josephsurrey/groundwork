@@ -9,10 +9,15 @@ import {
 } from "@testing-library/react";
 import CaptureScreen from "./CaptureScreen";
 import { createStubData, STUB_FIXTURE_PASSWORD } from "./data/stub";
+import { createZoneCache } from "./zone-cache";
 import type {
   GroundworkCreateTaskResult,
+  GroundworkListZonesResult,
+  GroundworkNewTask,
   GroundworkTask,
   GroundworkTasks,
+  GroundworkZone,
+  GroundworkZones,
 } from "./data/types";
 import type { GeoReader } from "./geo";
 import type { PhotoCodec, PhotoSize } from "./photo";
@@ -62,6 +67,7 @@ function unusedLifecycleMethods() {
     releaseTask: vi.fn(),
     completeTask: vi.fn(),
     updateTaskTags: vi.fn(),
+    updateTaskZone: vi.fn(),
     listTaskEvents: vi.fn(),
   };
 }
@@ -1133,5 +1139,302 @@ describe("CaptureScreen location (F-010)", () => {
       // the error readout is asserted as one OF the status regions.
       expect(screen.getAllByRole("status")).toContain(readout);
     });
+  });
+});
+
+describe("CaptureScreen zone assignment (F-048)", () => {
+  const ZONE_A: GroundworkZone = {
+    id: "zone-alpha",
+    villageKey: "default",
+    kind: "zone",
+    name: "Alpha Park",
+    points: [
+      { lat: -37.8136, lon: 144.9631 },
+      { lat: -37.813, lon: 144.9631 },
+      { lat: -37.813, lon: 144.964 },
+    ],
+    createdBy: "pm@groundwork.test",
+    createdAt: "2026-12-04T09:00:00.000Z",
+    retired: false,
+  };
+  const VILLA_12: GroundworkZone = {
+    ...ZONE_A,
+    id: "zone-villa-12",
+    kind: "villa",
+    name: "Villa 12",
+    points: [{ lat: -37.8128, lon: 144.9635 }],
+  };
+
+  function mockZones(zones: GroundworkZone[]): GroundworkZones {
+    return {
+      listActiveZones: vi.fn(
+        async (): Promise<GroundworkListZonesResult> => ({ ok: true, zones }),
+      ),
+      getZone: vi.fn(),
+      createZone: vi.fn(),
+      updateZone: vi.fn(),
+      retireZone: vi.fn(),
+    };
+  }
+
+  /** Refused zones read (the offline F-045 refusal, no cache). */
+  function refusedZones(): GroundworkZones {
+    return {
+      listActiveZones: vi.fn(async () => ({
+        ok: false as const,
+        reason: "unavailable" as const,
+        message: "Zones need a connection",
+      })),
+      getZone: vi.fn(),
+      createZone: vi.fn(),
+      updateZone: vi.fn(),
+      retireZone: vi.fn(),
+    };
+  }
+
+  /** GeoReader double: resolves immediately with the given fix. */
+  function fakeGeo(lat: number, lon: number): GeoReader {
+    return {
+      getCurrentPosition(success) {
+        success({
+          coords: { latitude: lat, longitude: lon, accuracy: 5 },
+          timestamp: Date.now(),
+        } as GeolocationPosition);
+      },
+    };
+  }
+
+  it("the zone picker lists active zones (name-ordered) with a No zone option", async () => {
+    render(
+      <CaptureScreen
+        tasks={mockTasks(okResult())}
+        zones={mockZones([VILLA_12, ZONE_A])}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    const picker = await screen.findByTestId("capture-zone-select");
+    const options = Array.from(picker.querySelectorAll("option")).map(
+      (option) => option.textContent,
+    );
+    expect(options).toEqual(["No zone", "Alpha Park", "Villa 12"]);
+  });
+
+  it("selecting a zone attaches it to the submitted task; the confirmation names it", async () => {
+    const tasks = mockTasks({
+      ok: true,
+      // The real adapters echo the stored task back with its zone (both
+      // seam paths set task.zoneId); the double mirrors that contract.
+      task: { ...okTask(), zoneId: "zone-alpha" },
+    });
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={mockZones([ZONE_A, VILLA_12])}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    await screen.findByTestId("capture-zone-select");
+    fireEvent.change(screen.getByTestId("capture-zone-select"), {
+      target: { value: "zone-alpha" },
+    });
+    fillDescription("Clear the drains");
+    await attachPhoto(photoFile());
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+    expect(tasks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ zoneId: "zone-alpha" }),
+    );
+    expect(screen.getByTestId("capture-confirmation-zone").textContent).toBe(
+      "Zone: Alpha Park.",
+    );
+  });
+
+  it("capture without a zone omits the reference (M2 regression guard)", async () => {
+    const tasks = mockTasks(okResult());
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={mockZones([ZONE_A])}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    await screen.findByTestId("capture-zone-select");
+    fillDescription("Log the fallen branch");
+    await attachPhoto(photoFile());
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+    const call = vi.mocked(tasks.createTask).mock.calls[0][0] as GroundworkNewTask;
+    expect(call.zoneId).toBeUndefined();
+    expect(screen.queryByTestId("capture-confirmation-zone")).toBeNull();
+  });
+
+  it("an offline zones refusal with no cache shows the note, capture still works", async () => {
+    const tasks = mockTasks(okResult());
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={refusedZones()}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    const note = await screen.findByTestId("capture-zone-note");
+    expect(note.textContent).toContain("Zones need a connection");
+    // The picker still renders (No zone only); capture proceeds.
+    const picker = screen.getByTestId("capture-zone-select");
+    expect(picker.querySelectorAll("option")).toHaveLength(1);
+    fillDescription("Log the fallen branch");
+    await attachPhoto(photoFile());
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+    expect(tasks.createTask).toHaveBeenCalled();
+  });
+
+  it("a GPS fix inside a zone polygon suggests it; accept attaches, dismiss keeps", async () => {
+    const tasks = mockTasks(okResult());
+    // Fix inside ZONE_A's triangle (point-in-polygon verified in zone-resolve.test.ts).
+    const first = render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={mockZones([ZONE_A, VILLA_12])}
+        photoCodec={fakeCodec()}
+        geo={fakeGeo(-37.8132, 144.9635)}
+      />,
+    );
+    // A fix only exists after the user asks for one (F-010's explicit
+    // "Use my location" tap — the app never auto-requests on mount).
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    const suggestion = await screen.findByTestId("capture-zone-suggestion");
+    expect(suggestion.textContent).toContain("Suggested: Alpha Park");
+    // Dismiss: nothing attaches; the suggestion row leaves the DOM.
+    fireEvent.click(screen.getByTestId("capture-zone-suggest-dismiss"));
+    expect(screen.queryByTestId("capture-zone-suggestion")).toBeNull();
+    expect(screen.getByTestId("capture-zone-select")).toHaveProperty(
+      "value",
+      "",
+    );
+    fillDescription("Clear the drains");
+    await attachPhoto(photoFile());
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+    const dismissedCall = vi.mocked(tasks.createTask).mock.calls[0][0] as GroundworkNewTask;
+    expect(dismissedCall.zoneId).toBeUndefined();
+    first.unmount();
+
+    // Accept (fresh render): the picker takes the suggested zone.
+    const tasks2 = mockTasks(okResult());
+    render(
+      <CaptureScreen
+        tasks={tasks2}
+        zones={mockZones([ZONE_A, VILLA_12])}
+        photoCodec={fakeCodec()}
+        geo={fakeGeo(-37.8132, 144.9635)}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    await screen.findByTestId("capture-zone-suggestion");
+    fireEvent.click(screen.getByTestId("capture-zone-suggest-accept"));
+    expect(screen.queryByTestId("capture-zone-suggestion")).toBeNull();
+    expect(screen.getByTestId("capture-zone-select")).toHaveProperty(
+      "value",
+      "zone-alpha",
+    );
+  });
+
+  it("an offline refusal with a seeded cache serves the cached zones (deliverable 5)", async () => {
+    const tasks = mockTasks(okResult());
+    // Seed the last-known cache directly (the online mount's write path is
+    // exercised by every other test here via the seam's ok read).
+    const map = new Map<string, string>();
+    const storage: Storage = {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (key) => map.get(key) ?? null,
+      key: () => null,
+      removeItem: (key) => void map.delete(key),
+      setItem: (key, value) => void map.set(key, value),
+    };
+    createZoneCache(storage).write([ZONE_A]);
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={refusedZones()}
+        zoneCache={createZoneCache(storage)}
+        photoCodec={fakeCodec()}
+      />,
+    );
+    const picker = await screen.findByTestId("capture-zone-select");
+    const options = Array.from(picker.querySelectorAll("option")).map(
+      (option) => option.textContent,
+    );
+    expect(options).toEqual(["No zone", "Alpha Park"]);
+    // A cache hit is not a refusal: no note shows.
+    expect(screen.queryByTestId("capture-zone-note")).toBeNull();
+  });
+
+  it("a GPS fix never suggests once a zone is already picked (never overwrites a choice)", async () => {
+    const tasks = mockTasks(okResult());
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={mockZones([ZONE_A, VILLA_12])}
+        photoCodec={fakeCodec()}
+        geo={fakeGeo(-37.8132, 144.9635)}
+      />,
+    );
+    await screen.findByTestId("capture-zone-select");
+    // A fix only exists after the user asks for one (F-010's tap; the
+    // fakeGeo double resolves it immediately).
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    // The fix arrives immediately (fakeGeo resolves synchronously), so the
+    // suggestion shows first; the user then picks a DIFFERENT zone manually.
+    await screen.findByTestId("capture-zone-suggestion");
+    fireEvent.change(screen.getByTestId("capture-zone-select"), {
+      target: { value: "zone-villa-12" },
+    });
+    // The suggestion leaves the DOM — the manual choice wins.
+    expect(screen.queryByTestId("capture-zone-suggestion")).toBeNull();
+    fillDescription("Clear the drains");
+    await attachPhoto(photoFile());
+    fireEvent.click(submitButton());
+    await screen.findByTestId("capture-confirmation");
+    const call = vi.mocked(tasks.createTask).mock.calls[0][0] as GroundworkNewTask;
+    expect(call.zoneId).toBe("zone-villa-12");
+  });
+
+  it("a new GPS fix re-arms a dismissed suggestion (per-fix dismiss)", async () => {
+    const tasks = mockTasks(okResult());
+    let fixLat = -37.8132;
+    const movingGeo: GeoReader = {
+      getCurrentPosition(success) {
+        success({
+          coords: { latitude: fixLat, longitude: 144.9635, accuracy: 5 },
+          timestamp: Date.now(),
+        } as GeolocationPosition);
+      },
+    };
+    render(
+      <CaptureScreen
+        tasks={tasks}
+        zones={mockZones([ZONE_A, VILLA_12])}
+        photoCodec={fakeCodec()}
+        geo={movingGeo}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    await screen.findByTestId("capture-zone-suggestion");
+    fireEvent.click(screen.getByTestId("capture-zone-suggest-dismiss"));
+    expect(screen.queryByTestId("capture-zone-suggestion")).toBeNull();
+    // A NEW fix re-arms the suggestion (the dismissed flag is per-fix).
+    fixLat = -37.8131;
+    fireEvent.click(screen.getByRole("button", { name: "Use my location" }));
+    await screen.findByTestId("capture-zone-suggestion");
+    // Accept on the re-armed suggestion.
+    fireEvent.click(screen.getByTestId("capture-zone-suggest-accept"));
+    expect(screen.getByTestId("capture-zone-select")).toHaveProperty(
+      "value",
+      "zone-alpha",
+    );
   });
 });

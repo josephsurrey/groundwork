@@ -7,6 +7,7 @@ import {
   taskTransitionRefusal,
   validateCompleteTask,
   validateTaskTags,
+  validateTaskZoneId,
 } from "./task-validation";
 import type {
   GroundworkCompleteTaskInput,
@@ -20,7 +21,10 @@ import type {
   GroundworkTasks,
   GroundworkUser,
 } from "./types";
-import type { SupabaseDataClient } from "./supabase-client";
+import type {
+  SupabaseDataClient,
+  SupabaseTasksUpdate,
+} from "./supabase-client";
 import { signedOut } from "./supabase-client";
 import {
   TASK_PHOTO_BUCKET,
@@ -58,7 +62,12 @@ export function createSupabaseTaskTransitions(
   deps: SupabaseTaskTransitionsDeps,
 ): Pick<
   GroundworkTasks,
-  "claimTask" | "assignTask" | "releaseTask" | "completeTask" | "updateTaskTags"
+  | "claimTask"
+  | "assignTask"
+  | "releaseTask"
+  | "completeTask"
+  | "updateTaskTags"
+  | "updateTaskZone"
 > {
   const { client, connectivity, outbox, currentUser, localModel } = deps;
   const {
@@ -74,6 +83,40 @@ export function createSupabaseTaskTransitions(
     ({ ok: false, reason: "invalid-input", message }) as const;
 
   /**
+   * The online transition tail (§7.9, F-033): event insert first, then the
+   * row update; a refusal queues for retry, success applies + marks synced.
+   */
+  async function commitOnlineTransition(
+    id: string,
+    event: GroundworkTaskEvent,
+    taskAfter: GroundworkTask,
+    changes: SupabaseTasksUpdate,
+  ): Promise<GroundworkTaskTransitionResult> {
+    const inserted = await insertTaskEvent(client, event);
+    if (!inserted.ok) {
+      return await queueFailedRecord(
+        { kind: "lifecycle-event", payload: { event, taskAfter } },
+        inserted.message,
+      );
+    }
+    const updated = await updateTaskRow(client, id, changes);
+    if (!updated.ok) {
+      return await queueFailedRecord(
+        { kind: "lifecycle-event", payload: { event, taskAfter } },
+        updated.message,
+      );
+    }
+    // §7.9 (F-033): optimistic local apply, then the synced outbox record.
+    await applyLocally(taskAfter, event);
+    const record = await outbox.enqueue({
+      kind: "lifecycle-event",
+      payload: { event, taskAfter },
+    });
+    await outbox.markSynced(record.id);
+    return { ok: true, task: taskAfter };
+  }
+
+  /**
    * §7.9 (F-033): offline transitions apply to the local read model and
    * queue; the network is never attempted. The rules mirror the online
    * path's checks exactly (status legality, permissions, validation) so an
@@ -83,8 +126,8 @@ export function createSupabaseTaskTransitions(
    */
   async function applyOfflineTransition(
     id: string,
-    kind: "claim" | "assign" | "release" | "complete" | "tags",
-    argument: string | GroundworkCompleteTaskInput | GroundworkTaskTagUpdate | undefined,
+    kind: "claim" | "assign" | "release" | "complete" | "tags" | "zone",
+    argument: string | null | GroundworkCompleteTaskInput | GroundworkTaskTagUpdate | undefined,
     actor: GroundworkUser,
   ): Promise<GroundworkTaskTransitionResult> {
     const task = findLocalTask(id);
@@ -218,6 +261,21 @@ export function createSupabaseTaskTransitions(
               team: task.team ?? null,
               specialtyTags: task.specialtyTags ?? [],
             },
+          }),
+        );
+      }
+      case "zone": {
+        // F-048: the same shape check the online path applies.
+        const validated = validateTaskZoneId((argument ?? null) as string | null);
+        if (!validated.ok) return invalidInput(validated.message);
+        task.zoneId = validated.value;
+        return commitOfflineTransition(
+          task,
+          buildLifecycleEvent({
+            taskId: task.id,
+            type: "zoned",
+            actorId: normalizeIdentity(actor.email),
+            payload: { zoneId: task.zoneId ?? null },
           }),
         );
       }
@@ -539,28 +597,9 @@ export function createSupabaseTaskTransitions(
         actorId: normalizeIdentity(user.email),
         payload: completedPayload(photoRefs),
       });
-      const inserted = await insertTaskEvent(client, event);
-      if (!inserted.ok) {
-        return await queueFailedRecord(
-          { kind: "lifecycle-event", payload: { event, taskAfter } },
-          inserted.message,
-        );
-      }
-      const updated = await updateTaskRow(client, task.row.id, { status: "done" });
-      if (!updated.ok) {
-        return await queueFailedRecord(
-          { kind: "lifecycle-event", payload: { event, taskAfter } },
-          updated.message,
-        );
-      }
-      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
-      await applyLocally(taskAfter, event);
-      const record = await outbox.enqueue({
-        kind: "lifecycle-event",
-        payload: { event, taskAfter },
+      return commitOnlineTransition(task.row.id, event, taskAfter, {
+        status: "done",
       });
-      await outbox.markSynced(record.id);
-      return { ok: true, task: taskAfter };
     },
 
     /** D3 tag correction: PM-only, any lifecycle stage (§7.17). */
@@ -613,31 +652,48 @@ export function createSupabaseTaskTransitions(
         actorId: normalizeIdentity(user.email),
         payload: { team, specialtyTags },
       });
-      const inserted = await insertTaskEvent(client, event);
-      if (!inserted.ok) {
-        return await queueFailedRecord(
-          { kind: "lifecycle-event", payload: { event, taskAfter } },
-          inserted.message,
-        );
-      }
-      const updated = await updateTaskRow(client, task.row.id, {
+      return commitOnlineTransition(task.row.id, event, taskAfter, {
         team,
         specialty_tags: specialtyTags,
       });
-      if (!updated.ok) {
-        return await queueFailedRecord(
-          { kind: "lifecycle-event", payload: { event, taskAfter } },
-          updated.message,
-        );
+    },
+
+    /** F-048 zone correction: PM-only, any stage (§7.17); shape-only
+     * validation — existence is the server FK's job (0006). */
+    async updateTaskZone(id, zoneId): Promise<GroundworkTaskTransitionResult> {
+      await ensureModelLoaded();
+      const user = await currentUser();
+      if (user === null) return signedOut("Sign in to change a task's zone");
+      if (user.role !== "property-manager") {
+        return {
+          ok: false,
+          reason: "unauthorized",
+          message: TASK_LIFECYCLE_MESSAGES.zonePermission,
+        };
       }
-      // §7.9 (F-033): optimistic local apply, then the synced outbox record.
-      await applyLocally(taskAfter, event);
-      const record = await outbox.enqueue({
-        kind: "lifecycle-event",
-        payload: { event, taskAfter },
+      const validated = validateTaskZoneId(zoneId);
+      if (!validated.ok) {
+        return invalidInput(validated.message);
+      }
+      if (!connectivity.online) {
+        // §7.9 (F-033): offline transitions apply locally and queue.
+        return applyOfflineTransition(id, "zone", zoneId, user);
+      }
+      const task = await readTaskRow(client, id);
+      if (!task.ok) return task;
+      const taskAfter = rowToTask({
+        ...task.row,
+        zone_id: validated.value ?? null,
       });
-      await outbox.markSynced(record.id);
-      return { ok: true, task: taskAfter };
+      const event = buildLifecycleEvent({
+        taskId: task.row.id,
+        type: "zoned",
+        actorId: normalizeIdentity(user.email),
+        payload: { zoneId: validated.value ?? null },
+      });
+      return commitOnlineTransition(task.row.id, event, taskAfter, {
+        zone_id: validated.value ?? null,
+      });
     },
   };
 }

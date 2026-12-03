@@ -115,6 +115,7 @@ describe("task seam (F-021)", () => {
         "listTaskEvents",
         "releaseTask",
         "updateTaskTags",
+        "updateTaskZone",
       ]);
       for (const method of Object.keys(layer.tasks)) {
         expect(method).not.toMatch(/delete|remove|destroy/i);

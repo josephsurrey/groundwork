@@ -191,3 +191,79 @@ describe("taskEventSummaries (F-023)", () => {
     expect(summaries).toEqual([null, null, null]);
   });
 });
+
+describe("taskEventSummaries - zone walk (F-048)", () => {
+  const resolveName = (id: string) => (id === "a@x" ? "Ann" : id);
+  /** F-048: the zone-name resolver (id → display name). */
+  const resolveZoneName = (zoneId: string) =>
+    zoneId === "zone-alpha" ? "Alpha Park" : zoneId;
+  const event = (
+    id: string,
+    type: GroundworkTaskEventType,
+    payload: GroundworkTaskEventPayload,
+  ): GroundworkTaskEvent => ({
+    id,
+    taskId: "task-0001",
+    type,
+    actorId: "a@x",
+    at: "2026-11-30T14:05:00.000Z",
+    payload,
+  });
+
+  it("a created event with a zone seeds the walk and shows on the line", () => {
+    const summaries = taskEventSummaries(
+      [event("e1", "created", { description: "Rake the path", zoneId: "zone-alpha" })],
+      resolveName,
+      resolveZoneName,
+    );
+    expect(summaries).toEqual(["Rake the path — Zone: Alpha Park"]);
+  });
+
+  it("a zone-less capture's created line omits the zone", () => {
+    const summaries = taskEventSummaries(
+      [event("e1", "created", { description: "Rake the path" })],
+      resolveName,
+      resolveZoneName,
+    );
+    expect(summaries).toEqual(["Rake the path"]);
+  });
+
+  it("a zoned event shows prior value → corrected value", () => {
+    const summaries = taskEventSummaries(
+      [
+        event("e1", "created", { description: "Rake the path" }),
+        event("e2", "zoned", { zoneId: "zone-alpha" }),
+      ],
+      resolveName,
+      resolveZoneName,
+    );
+    expect(summaries).toEqual(["Rake the path", "Zone: none → Alpha Park"]);
+  });
+
+  it("a second correction walks from the accumulated state", () => {
+    const summaries = taskEventSummaries(
+      [
+        event("e1", "created", { description: "Rake", zoneId: "zone-alpha" }),
+        event("e2", "zoned", { zoneId: "zone-beta" }),
+        event("e3", "zoned", { zoneId: null }),
+      ],
+      resolveName,
+      resolveZoneName,
+    );
+    // zone-beta has no resolver entry: the id itself is the honest fallback.
+    expect(summaries).toEqual([
+      "Rake — Zone: Alpha Park",
+      "Zone: Alpha Park → zone-beta",
+      "Zone: zone-beta → none",
+    ]);
+  });
+
+  it("an unknown zone id resolves through the resolver's fallback", () => {
+    const summaries = taskEventSummaries(
+      [event("e1", "created", { zoneId: "zone-retired" })],
+      resolveName,
+      resolveZoneName,
+    );
+    expect(summaries).toEqual(["Zone: zone-retired"]);
+  });
+});

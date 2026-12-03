@@ -70,6 +70,7 @@ export interface SupabaseTaskRow {
   team: string | null;
   specialty_tags: string[] | null;
   owner_id: string | null;
+  zone_id: string | null;
   resident_unit: string | null;
   resident_lumin_ref: string | null;
   resident_requester_name: string | null;
@@ -92,6 +93,7 @@ export interface SupabaseTasksInsert {
   team: string | null;
   specialty_tags: string[];
   owner_id: string | null;
+  zone_id: string | null;
   resident_unit: string | null;
   resident_lumin_ref: string | null;
   resident_requester_name: string | null;
