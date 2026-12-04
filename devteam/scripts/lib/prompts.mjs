@@ -181,10 +181,20 @@ End your reply with exactly: PM_VERDICT_WRITTEN
 The verdict file IS your deliverable: your turn is NOT complete until ${join(dir, "pm-verdict.json")} exists on disk with the exact JSON shape above. Write it as your FINAL action, before the closing reply. If your turn ends without the file, the orchestrator must run an entire extra turn just to recover it — that has happened on most features so far and wastes real time and tokens on every one. Before ending, verify the file is written (you may re-check with a quick read).`;
 }
 
-export function nudgeVerdict(config, feature, kind, filePath, shape) {
+export function nudgeVerdict(config, feature, kind, filePath, shape, ratificationTurn = 1) {
+  // F-057 (PROP-36): from the 2nd turn of a multi-turn ratification on, the
+  // nudge carries the verdict-draft checkpoint — per-flag partial
+  // dispositions on disk, so each retry resumes from ~1 page instead of
+  // re-deriving all flags from the full reports. Scoped to gv-pm
+  // (ratifications); the draft is scratch and is never parsed — the verdict
+  // file below stays the only deliverable the orchestrator reads.
+  const draftBlock =
+    kind === "pm" && ratificationTurn >= 2
+      ? `\n\nThis ratification is multi-turn (turn ${ratificationTurn}). Before ending, write your per-flag partial dispositions to ${config.workspace}\\features\\${feature.id}\\verdict-draft.md — one line per flag: decided or open, with a one-line reason. If the file already exists, update it and resume from it instead of re-deriving earlier flags from the full reports. The draft is scratch: the orchestrator never reads it — the verdict file below is still the only deliverable.`
+      : "";
   return `You did not write the required verdict file ${filePath}. Write that file NOW with exactly this JSON shape and no other content changes:
 
-${shape}
+${shape}${draftBlock}
 
 Then end your reply with exactly: ${kind === "test" ? "TEST_REPORT_WRITTEN" : "PM_VERDICT_WRITTEN"}`;
 }
