@@ -71,6 +71,10 @@ export interface SupabaseTaskRow {
   specialty_tags: string[] | null;
   owner_id: string | null;
   zone_id: string | null;
+  // F-062: generated-task provenance (nullable; null = captured task).
+  schedule_id: string | null;
+  generation_run_id: string | null;
+  scheduled_for: string | null;
   resident_unit: string | null;
   resident_lumin_ref: string | null;
   resident_requester_name: string | null;
@@ -94,6 +98,10 @@ export interface SupabaseTasksInsert {
   specialty_tags: string[];
   owner_id: string | null;
   zone_id: string | null;
+  // F-062: generated-task provenance (null for captured tasks).
+  schedule_id: string | null;
+  generation_run_id: string | null;
+  scheduled_for: string | null;
   resident_unit: string | null;
   resident_lumin_ref: string | null;
   resident_requester_name: string | null;
@@ -252,6 +260,86 @@ export interface SupabaseZonesTable {
 }
 
 /**
+ * The schedules-table row this adapter writes and reads (F-062; migration
+ * 0007_schedules.sql). weekdays is the ISO-numbered smallint array (1 =
+ * Monday … 7 = Sunday); season/interval/weekday rules are enforced at the
+ * seam (schedule-validation, F-062) and pinned by the table checks.
+ */
+export interface SupabaseScheduleRow {
+  id: string;
+  village_key: string;
+  title: string | null;
+  team: string | null;
+  specialty_tags: string[] | null;
+  zone_id: string | null;
+  season_start: string | null;
+  season_end: string | null;
+  interval_weeks: number | null;
+  weekdays: number[] | null;
+  created_by: string | null;
+  created_at: string | null;
+  edited_by: string | null;
+  edited_at: string | null;
+  retired: boolean | null;
+}
+
+/** The schedules-table row this adapter writes (migration 0007). */
+export interface SupabaseScheduleInsert {
+  id: string;
+  village_key: string;
+  title: string;
+  team: string | null;
+  specialty_tags: string[];
+  zone_id: string | null;
+  season_start: string;
+  season_end: string;
+  interval_weeks: number;
+  weekdays: number[];
+  created_by: string;
+  created_at: string;
+  edited_by: string | null;
+  edited_at: string | null;
+  retired: boolean;
+}
+
+/** The schedules-table columns an edit or soft-retire writes (F-062). */
+export type SupabaseScheduleUpdate = Partial<SupabaseScheduleInsert>;
+
+/** The schedules select-builder slice (F-062: listSchedules/getSchedule). */
+export interface SupabaseSchedulesSelectQuery
+  extends PromiseLike<{
+    data: SupabaseScheduleRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string | boolean): SupabaseSchedulesSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseSchedulesSelectQuery;
+}
+
+/** The schedules update-builder slice (F-062: updateSchedule/retireSchedule). */
+export interface SupabaseSchedulesUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string | boolean): SupabaseSchedulesUpdateQuery;
+}
+
+/**
+ * The schedules table slice: insert + select + update — there is
+ * deliberately NO delete anywhere in the adapter (§7.17: soft-retire,
+ * never delete).
+ */
+export interface SupabaseSchedulesTable {
+  insert(row: SupabaseScheduleInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseSchedulesSelectQuery;
+  update(row: SupabaseScheduleUpdate): SupabaseSchedulesUpdateQuery;
+}
+
+/**
  * The map_overlays-table row this adapter writes and reads (F-047;
  * migration 0005_map_overlays.sql). bounds is jsonb
  * {south, west, north, east}; image_ref is the storage path in the
@@ -359,6 +447,7 @@ export interface SupabaseStorageClient {
 export interface SupabaseDataClient extends SupabaseAuthClient {
   from(table: "task_events"): SupabaseTaskEventsTable;
   from(table: "zones"): SupabaseZonesTable;
+  from(table: "schedules"): SupabaseSchedulesTable;
   from(table: "map_overlays"): SupabaseOverlaysTable;
   from(table: string): SupabaseTasksTable;
   storage: SupabaseStorageClient;

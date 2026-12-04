@@ -268,17 +268,34 @@ export function createStubTasks(deps: StubTasksDeps): GroundworkTasks {
         // F-048: the capture's optional zone/villa reference rides the
         // task (shape-validated; existence is the server FK's job).
         zoneId: validated.value.zoneId,
+        // F-062: a GENERATED task starts with the schedule's routing tags
+        // and provenance (captures leave these absent, F-021).
+        team: validated.value.team,
+        specialtyTags: validated.value.specialtyTags,
+        scheduleId: validated.value.scheduleId,
+        generationRunId: validated.value.generationRunId,
+        scheduledFor: validated.value.scheduledFor,
         createdBy: normalizeIdentity(user.email),
         createdAt: now(),
       };
       tasks.push({ seq: taskSequence, task });
       // §7.4: creation is recorded like every later transition (F-021).
       // A capture with a zone records the initial reference in the
-      // created event's payload (F-048) — history's zone baseline.
+      // created event's payload (F-048) — history's zone baseline. A
+      // GENERATED task's created event carries its provenance (F-062).
       const createdPayload: GroundworkTaskEventPayload = {
         description: task.description,
       };
       if (task.zoneId !== undefined) createdPayload.zoneId = task.zoneId;
+      if (task.scheduleId !== undefined) {
+        createdPayload.scheduleId = task.scheduleId;
+      }
+      if (task.generationRunId !== undefined) {
+        createdPayload.generationRunId = task.generationRunId;
+      }
+      if (task.scheduledFor !== undefined) {
+        createdPayload.scheduledFor = task.scheduledFor;
+      }
       const createdEvent = appendEvent({
         taskId: task.id,
         type: "created",

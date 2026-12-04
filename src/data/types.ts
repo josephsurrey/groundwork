@@ -12,15 +12,8 @@
  * history (F-021). Board UI lands with F-022/F-023.
  */
 
-import type {
-  GroundworkCreateZoneResult,
-  GroundworkGetZoneResult,
-  GroundworkListZonesResult,
-  GroundworkNewZone,
-  GroundworkRetireZoneResult,
-  GroundworkUpdateZoneResult,
-  GroundworkZoneUpdate,
-} from "./zone-types";
+import type { GroundworkZones } from "./zone-types";
+import type { GroundworkSchedules } from "./schedule-types";
 import type { GroundworkOverlays } from "./overlay-types";
 
 /** Roles per design doc §7.2. */
@@ -187,6 +180,10 @@ export interface GroundworkTask {
    * (selection is optional). Shape-validated; existence is the FK's (0006).
    */
   zoneId?: string;
+  /** F-062 provenance (generated tasks): schedule, run id, occurrence date. */
+  scheduleId?: string;
+  generationRunId?: string;
+  scheduledFor?: string;
   /**
    * §7.3/§7.4 current owner (claimer or PM assignee) — the email identity
    * key, same as createdBy. Absent while the task is "new" (including after
@@ -219,6 +216,13 @@ export interface GroundworkNewTask {
   resident?: GroundworkTaskResident;
   /** §7.6 optional zone/villa reference (F-048); absent = no zone. */
   zoneId?: string;
+  /** F-062 (generated tasks only): the routing tags and provenance a
+   * GENERATED task is created with — captures leave these absent. */
+  team?: GroundworkTaskTeam;
+  specialtyTags?: string[];
+  scheduleId?: string;
+  generationRunId?: string;
+  scheduledFor?: string;
 }
 
 export type GroundworkCreateTaskResult =
@@ -303,6 +307,9 @@ export interface GroundworkTaskEventPayload {
   team?: GroundworkTaskTeam | null;
   specialtyTags?: string[];
   zoneId?: string | null;
+  scheduleId?: string;
+  generationRunId?: string;
+  scheduledFor?: string;
 }
 
 /**
@@ -609,25 +616,6 @@ export interface GroundworkFlushResult {
 }
 
 /**
- * §7.6 zones/villas (F-045) live in zone-types.ts (the 700-line module
- * budget, F-041) and are re-exported here so "./types" stays the one import
- * path for every seam type.
- */
-export type {
-  GroundworkCreateZoneResult,
-  GroundworkGetZoneResult,
-  GroundworkListZonesResult,
-  GroundworkNewZone,
-  GroundworkRetireZoneResult,
-  GroundworkUpdateZoneResult,
-  GroundworkZone,
-  GroundworkZoneKind,
-  GroundworkZonePoint,
-  GroundworkZoneUpdate,
-} from "./zone-types";
-export { GROUNDWORK_ZONE_KINDS } from "./zone-types";
-
-/**
  * §7.6 map overlays (F-047) live in overlay-types.ts (the 700-line module
  * budget, F-041) and are re-exported here so "./types" stays the one import
  * path for every seam type.
@@ -651,25 +639,24 @@ export {
 } from "./overlay-types";
 
 /**
- * §7.6 zones/villas on the data seam (F-045): PM-gated create/edit/
- * soft-retire; reads open to signed-in staff. Zones stay online-managed
- * (§7.9 enumerates the offline ops; zone CRUD is not one of them).
+ * §7.6 zones/villas (F-045) live in zone-types.ts (the 700-line module
+ * budget, F-041) and are re-exported here so "./types" stays the one import
+ * path for every seam type.
  */
-export interface GroundworkZones {
-  /** Active (non-retired) zones — pickers, suggestions, the map overlay. */
-  listActiveZones(): Promise<GroundworkListZonesResult>;
-  /** By-id lookup, including retired zones (§7.17 history by id). */
-  getZone(id: string): Promise<GroundworkGetZoneResult>;
-  /** PM-only: draw a new zone (polygon) or villa (pin). */
-  createZone(input: GroundworkNewZone): Promise<GroundworkCreateZoneResult>;
-  /** PM-only: correct a zone's name and/or geometry (§7.6/§7.17). */
-  updateZone(
-    id: string,
-    update: GroundworkZoneUpdate,
-  ): Promise<GroundworkUpdateZoneResult>;
-  /** PM-only: soft-retire — out of active lists, resolvable by id (§7.17). */
-  retireZone(id: string): Promise<GroundworkRetireZoneResult>;
-}
+export type {
+  GroundworkCreateZoneResult,
+  GroundworkGetZoneResult,
+  GroundworkListZonesResult,
+  GroundworkNewZone,
+  GroundworkRetireZoneResult,
+  GroundworkUpdateZoneResult,
+  GroundworkZone,
+  GroundworkZoneKind,
+  GroundworkZonePoint,
+  GroundworkZoneUpdate,
+  GroundworkZones,
+} from "./zone-types";
+export { GROUNDWORK_ZONE_KINDS } from "./zone-types";
 
 export interface GroundworkData {
   auth: GroundworkAuth;
@@ -679,6 +666,8 @@ export interface GroundworkData {
   zones: GroundworkZones;
   /** M5 map-overlay seam (F-047, §7.6): PM-gated upload + trace state. */
   overlays: GroundworkOverlays;
+  /** M6 schedules seam (F-062, §8): PM-gated CRUD + generation runs. */
+  schedules: GroundworkSchedules;
   /** M4 offline seam (F-033, §7.9): connectivity + the durable outbox. */
   offline: GroundworkOffline;
 }
