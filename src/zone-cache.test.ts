@@ -164,4 +164,31 @@ describe("zone-cache failure paths (F-060, PROP-33)", () => {
       scope.window = previous;
     }
   });
+
+  it("a cached record with non-object point elements never throws on read (gv-tester, F-060)", () => {
+    // Validation depth is field-level only: `points` is checked for
+    // array-ness, not its elements. The invariant that matters is the
+    // cache's own contract: read() never throws on tampered storage, and
+    // the result is null or a list of zones whose points are still arrays —
+    // pinned durably so a future validation tightening (serving null
+    // instead) stays green.
+    const storage = fakeStorage();
+    storage.setItem(
+      ZONE_CACHE_KEY,
+      JSON.stringify([{ ...PARK, points: [42, "north bed", null] }]),
+    );
+    const outcome = ((): GroundworkZone[] | null | "threw" => {
+      try {
+        return createZoneCache(storage).read();
+      } catch {
+        return "threw";
+      }
+    })();
+    expect(outcome).not.toBe("threw");
+    expect(
+      outcome === null ||
+        (Array.isArray(outcome) &&
+          outcome.every((zone) => Array.isArray(zone.points))),
+    ).toBe(true);
+  });
 });

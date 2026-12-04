@@ -319,6 +319,45 @@ describe("CaptureZoneMap (F-060, PROP-33)", () => {
     expect(onResolve).toHaveBeenLastCalledWith(null);
   });
 
+  it("a changed list re-fits the view (gv-tester, F-060)", () => {
+    // The fit effect tracks [zones]: when the list arrives from the seam or
+    // the cache after mount, the view re-fits to the new bounds.
+    const { rerender } = render(
+      <CaptureZoneMap zones={[zoneFixture()]} onResolve={vi.fn()} />,
+    );
+    expect(latestMap().fitted).toHaveLength(1);
+    rerender(
+      <CaptureZoneMap zones={[villaFixture()]} onResolve={vi.fn()} />,
+    );
+    const fitted = latestMap().fitted;
+    expect(fitted).toHaveLength(2);
+    expect(fitted[1]?.bounds).toEqual([
+      [51.51, -0.14],
+      [51.51, -0.14],
+    ]);
+  });
+
+  it("a villa with no points draws no pin and never crashes (gv-tester, F-060)", () => {
+    // The empty-points guard sits before the kind branch, so the villa path
+    // (circleMarker) must be skipped the same way the polygon path is.
+    render(
+      <CaptureZoneMap
+        zones={[
+          zoneFixture(),
+          zoneFixture({
+            id: "zone-villa-12",
+            kind: "villa",
+            name: "Villa 12",
+            points: [],
+          }),
+        ]}
+        onResolve={vi.fn()}
+      />,
+    );
+    expect(leafletState.pins).toHaveLength(0);
+    expect(leafletState.polygons).toHaveLength(1);
+  });
+
   it("a zone with no points is skipped when drawing, never crashes", () => {
     render(
       <CaptureZoneMap
