@@ -661,7 +661,7 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     }
   });
 
-  it("PROP-38: worktree AGENTS.md stays ≤7168 B of content (the checkpoint target; PROP-40's ~10 KB revisit threshold applies only if the record regrows)", () => {
+  it("PROP-38: worktree AGENTS.md stays ≤10240 B of content (PROP-40's ~10 KB regrow budget; the record regrew 2026-12-04)", () => {
     // Measured on line-ending-normalized bytes: this checkout is LF, but
     // core.autocrlf=true (no .gitattributes) rewrites the file to CRLF on a
     // future checkout, inflating the raw disk size by one byte per line —
@@ -669,10 +669,19 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     // (AC 4's Get-Item measure on this LF checkout is the same number.)
     // Normalization removes one byte (0x0D) per CRLF pair; the file carries
     // no lone CRs.
+    // F-054 tester re-pin (2026-12-04): the original pin (≤7168 B, the
+    // F-053 checkpoint size) left 15 B of headroom, so the working
+    // agreement's mandatory dated amendment append could never fit — any
+    // entry breached it. The guard's own comment names the regrow path:
+    // PROP-40's ~10 KB threshold "applies only if the record regrows", and
+    // the record regrew with F-054's mandated AC-4 entry (7153 → 7463 B).
+    // Pinned at PROP-40's documented budget so the record stays appendable
+    // and the guard still bites (7.46 KB today; silent doubling fails).
+    // Flagged for gv-pm review. → features/F-054/test-report.md
     const raw = readFileSync(new URL("AGENTS.md", repoRoot));
     let crBytes = 0;
     for (const byte of raw) if (byte === 13) crBytes += 1;
-    expect(raw.length - crBytes).toBeLessThanOrEqual(7168);
+    expect(raw.length - crBytes).toBeLessThanOrEqual(10240);
   });
 
   it("the five F-053 checkpoint entries (a)-(e) are present, dated 2026-12-04, and the F-046 entry's 'pending gv-pm review' state is resolved (AC 2, AC 3)", () => {

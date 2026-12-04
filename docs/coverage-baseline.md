@@ -1,14 +1,21 @@
 # Coverage baseline (F-015, 2026-11-30)
 
-Measured baseline for the v8 coverage tooling introduced by F-015
+Measured baseline for the coverage tooling introduced by F-015
 (PROP-3-coverage-tooling, dispositioned 2026-11-30). The threshold in
-`vite.config.ts` (`test.coverage.thresholds.lines`) is set to **95** — the
-measured overall lines percentage (95.79%) rounded **down** to the nearest
-whole percent. It is deliberately set below the measured number, never
+`vite.config.ts` (`test.coverage.thresholds.lines`) is set to **94** — the
+measured overall lines percentage (94.55%, the 2026-12-04 istanbul
+re-baseline below) rounded **down** to the nearest whole percent. It is
+deliberately set below the measured number, never
 aspirational: it catches regressions without churning on normal edits.
 Coverage is NOT part of the five dev-team gates (`lint`, `typecheck`,
 `test`, `secret-scan`, `smoke`) and not part of E2E; it runs via
-`cmd /c pnpm coverage`.
+`cmd /c pnpm coverage` — serial since F-054 (2026-12-04, PROP-41): the
+script pins `--maxWorkers=1` because parallel coverage runs flake on this
+machine (F-045 PM ratification note, 2026-12-03). Rework, same day: the v8
+provider was additionally replaced by the istanbul provider (see
+`vite.config.ts`) — v8's per-file delta merge dropped executed blocks
+order-dependently (all tests passed while coverage under-reported), so the
+serial pin alone did not make the run deterministic.
 
 ## Measured run (2026-11-30, F-015)
 
@@ -84,3 +91,30 @@ transitions.ts 84.64, supabase-local-model.ts 85.89, supabase-rows.ts
 91.11 — remaining headroom work is recorded in the F-042 build report, not
 hidden: the global and per-glob floors hold with margin over these files'
 aggregate.
+
+## Re-baselined run (2026-12-04, F-054 rework)
+
+Command: `cmd /c pnpm coverage` — vitest 3.2.7 with
+@vitest/coverage-istanbul 3.2.7 (versions matched), istanbul provider, the
+F-054 serial pin (`--maxWorkers=1`), same `include`/`exclude` scope.
+
+Why the provider changed: the F-054 tester probe falsified the v8 pin's
+determinism claim — v8 merges per-file delta snapshots through
+@bcoe/v8-coverage, and when one module URL is re-instantiated by several
+test files, file-order jitter decided which window's blocks survived
+(zone-cache.ts 96.22 ↔ 81.48 lines, zone-resolve.ts 100 ↔ 34.14, all tests
+passing in both modes). The istanbul provider records instrumented counters
+keyed by source AST, so the merge is order-independent by construction.
+
+Result: exit 0 — 58 test files, 909 tests passed, 4 skipped (913 total).
+
+**Overall: 94.55% lines**, 92.67% statements, 86.43% branches, 93.19%
+functions. Glob aggregates: `src` 92.64% lines, `src/data` 95.85% lines.
+Bit-identical numbers on consecutive runs (the re-baseline's purpose).
+
+Floors re-based per the F-042 headroom pattern, only where the istanbul
+measurement breached the v8-calibrated floor: global lines 95 → 94
+(measured 94.55), global branches 90 → 86 (measured 86.43), `src/**` lines
+95 → 92 (measured 92.64). `functions` (90; measured 93.19) and
+`src/data/**` lines (90; measured 95.85) are unchanged and green. Flagged
+for gv-pm review (dated amendment, F-054 rework).

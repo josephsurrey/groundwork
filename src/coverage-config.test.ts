@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parseCLI } from "vitest/node";
 
 // F-015 verification guards: the coverage tooling's cross-checkable claims,
 // pinned as permanent checks (the same pattern as the F-005 doc guards and
@@ -7,7 +8,7 @@ import { describe, expect, it } from "vitest";
 // coverage block must agree — spec acceptance criterion 2 is explicitly
 // cross-checkable ("doc number == config number") — the coverage script and
 // devDependency must exist, the config must keep its measured-floor shape,
-// vitest must stay version-matched with @vitest/coverage-v8, and the
+// vitest must stay version-matched with @vitest/coverage-istanbul, and the
 // baseline doc must carry the dated note and the honest-interpretation
 // notes the spec requires. If any of these drift, the suite fails instead
 // of the baseline silently rotting.
@@ -50,30 +51,48 @@ function docMeasuredLines(): number {
 }
 
 describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
-  it("package.json has the coverage script and the @vitest/coverage-v8 devDependency", () => {
+  it("package.json has the coverage script and the @vitest/coverage-istanbul devDependency", () => {
     const raw = read("package.json");
     const pkg = JSON.parse(raw) as {
       scripts: Record<string, string>;
       devDependencies: Record<string, string>;
     };
-    expect(pkg.scripts.coverage).toBe("vitest run --coverage");
-    expect(pkg.devDependencies["@vitest/coverage-v8"]).toBeDefined();
+    // F-054 (PROP-41): the script pins --maxWorkers=1 — serial coverage runs
+    // are deterministic on this machine (parallel runs flake, F-045 note).
+    expect(pkg.scripts.coverage).toBe("vitest run --coverage --maxWorkers=1");
+    expect(pkg.devDependencies["@vitest/coverage-istanbul"]).toBeDefined();
   });
 
-  it("the lockfile resolves vitest and @vitest/coverage-v8 to the SAME version (matched, no mixed-versions warning)", () => {
+  it("the pinned coverage script parses to a serial run (maxWorkers=1) via vitest's own CLI parser (F-054)", () => {
+    // The exact-text guard above pins the string, not its validity: a typo'd
+    // or ignored flag would still pass `toBe` while coverage silently ran
+    // parallel again (the F-045 flake re-armed). This guard asks vitest's
+    // own CLI parser what the pinned script means.
+    const pkg = JSON.parse(read("package.json")) as {
+      scripts: Record<string, string>;
+    };
+    const script = pkg.scripts.coverage;
+    expect(script.startsWith("vitest ")).toBe(true);
+    const parsed = parseCLI(`vitest ${script.slice("vitest ".length)}`);
+    expect(parsed.options.maxWorkers).toBe(1);
+  });
+
+  it("the lockfile resolves vitest and @vitest/coverage-istanbul to the SAME version (matched, no mixed-versions warning)", () => {
     const lock = read("pnpm-lock.yaml");
     const vitest = lock.match(/^  vitest@(\d+\.\d+\.\d+):/m);
-    const coverageV8 = lock.match(/^  '@vitest\/coverage-v8@(\d+\.\d+\.\d+)':/m);
+    const coverageIstanbul = lock.match(
+      /^  '@vitest\/coverage-istanbul@(\d+\.\d+\.\d+)':/m,
+    );
     expect(vitest, "lockfile vitest package entry").not.toBeNull();
-    expect(coverageV8, "lockfile @vitest/coverage-v8 package entry").not.toBeNull();
-    expect(coverageV8![1]).toBe(vitest![1]);
+    expect(coverageIstanbul, "lockfile @vitest/coverage-istanbul package entry").not.toBeNull();
+    expect(coverageIstanbul![1]).toBe(vitest![1]);
   });
 });
 
 describe("coverage config shape (F-015 deliverable 2)", () => {
-  it("vite.config.ts uses the v8 provider with text + html reporters", () => {
+  it("vite.config.ts uses the istanbul provider with text + html reporters", () => {
     const config = read("vite.config.ts");
-    expect(config).toMatch(/provider:\s*"v8"/);
+    expect(config).toMatch(/provider:\s*"istanbul"/);
     expect(config).toMatch(/reporter:\s*\[\s*"text",\s*"html"\s*\]/);
   });
 
@@ -87,8 +106,9 @@ describe("coverage config shape (F-015 deliverable 2)", () => {
 
   it("reports to a gitignored directory so the v8 HTML reporter's PNG assets never enter the repo tree", () => {
     const config = read("vite.config.ts");
-    // The v8 HTML reporter always emits favicon.png / sort-arrow-sprite.png
-    // next to the report; reportsDirectory must live under node_modules/
+    // The istanbul HTML reporter always emits favicon.png /
+    // sort-arrow-sprite.png next to the report; reportsDirectory must live
+    // under node_modules/
     // (gitignored, and skipped by the F-005 text-only repo guard's walk) so
     // the generated assets never land in the scanned repo tree or in git.
     expect(config).toMatch(/reportsDirectory:\s*"node_modules\/\.coverage"/);
@@ -132,5 +152,41 @@ describe("coverage baseline doc and threshold (F-015 deliverables 3–5, AC2)", 
   it("the doc records the HTML report path", () => {
     const doc = read("docs/coverage-baseline.md");
     expect(doc).toMatch(/node_modules\/\.coverage\//);
+  });
+
+  it("the re-baseline doc's floors match the config thresholds and provider (F-054 rework)", () => {
+    // The v8→istanbul rework re-based the breached floors by measurement
+    // (flagged, dated amendment). The F-015 "doc number == config number"
+    // pattern must survive the re-baseline: the doc's re-based floor numbers
+    // and the config's thresholds must agree, and both must name istanbul.
+    const doc = read("docs/coverage-baseline.md");
+    const config = read("vite.config.ts");
+    const docLines = doc.match(/global lines \d+ → (\d+)/);
+    const docBranches = doc.match(/global branches \d+ → (\d+)/);
+    const docSrc = doc.match(/`src\/\*\*` lines\s+\d+\s*→\s*(\d+)/);
+    expect(docLines, "doc records the re-based global lines floor").not.toBeNull();
+    expect(docBranches, "doc records the re-based global branches floor").not.toBeNull();
+    expect(docSrc, "doc records the re-based src/** lines floor").not.toBeNull();
+    expect(config).toMatch(new RegExp(`lines:\\s*${docLines![1]},`));
+    expect(config).toMatch(new RegExp(`branches:\\s*${docBranches![1]},`));
+    expect(config).toMatch(new RegExp(`"src\\/\\*\\*":\\s*\\{\\s*lines:\\s*${docSrc![1]}`));
+    expect(config).toMatch(/provider:\s*"istanbul"/);
+    expect(doc).toMatch(/replaced by the istanbul provider/);
+  });
+
+  it("the doc's F-054 serial-pin note names the same flag the script pins (doc↔script, F-054 deliverable 2)", () => {
+    // The "runs via" sentence is the instructive occurrence the F-054 spec
+    // required updated; the dated `Command:` lines are historical records and
+    // stay untouched. If the script's pin ever changes, this note must change
+    // with it — pinned here so the doc cannot silently rot (F-015 pattern:
+    // doc number == config number).
+    const doc = read("docs/coverage-baseline.md");
+    expect(doc).toMatch(/serial since F-054 \(2026-12-04, PROP-41\)/);
+    const docFlag = doc.match(/`(--[\w-]+=\d+)`/)?.[1];
+    expect(docFlag, "the doc's serial note names a backticked --flag=value").toBeDefined();
+    const pkg = JSON.parse(read("package.json")) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts.coverage).toContain(docFlag!);
   });
 });
