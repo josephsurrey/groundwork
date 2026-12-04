@@ -253,3 +253,118 @@ describe("mergeApprovedFeature rides the stamp in the merge commit (PROP-32: rea
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
   });
 });
+
+// gv-tester adversarial pins (F-058): the paths the feature pins above leave
+// open. Two real-repo merge paths (a branch that edits AGENTS.md itself —
+// the F-053-checkpoint shape — and both failure aborts under the new
+// --no-commit flags) plus three pure-transform boundaries.
+describe("gv-tester adversarial pins (F-058)", () => {
+  const dirs = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function initRepo(agentsText) {
+    const repo = mkdtempSync(join(tmpdir(), "gw-agents-adv-"));
+    dirs.push(repo);
+    expect(gitCmd(repo, ["init"]).ok).toBe(true);
+    gitCmd(repo, ["config", "user.name", "gw-test"]);
+    gitCmd(repo, ["config", "user.email", "gw-test@example.invalid"]);
+    writeFileSync(join(repo, "AGENTS.md"), agentsText, "utf8");
+    writeFileSync(join(repo, "app.txt"), "v1\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    expect(gitCmd(repo, ["commit", "-m", "init"]).ok).toBe(true);
+    gitCmd(repo, ["checkout", "-b", "devteam/main"]);
+    gitCmd(repo, ["checkout", "-b", "devteam/F-058"]);
+    return repo;
+  }
+
+  it("a feature branch that ALSO edits AGENTS.md prose merges cleanly with exactly one stamp AFTER the (merged) prose", () => {
+    const repo = initRepo(SCRATCH_CRLF);
+    // The checkpoint-feature shape: the branch rewrites the State-as-of prose.
+    const branchAgents = SCRATCH_CRLF.replace("State as of 2026-12-04", "State as of 2026-12-06");
+    writeFileSync(join(repo, "AGENTS.md"), branchAgents, "utf8");
+    writeFileSync(join(repo, "app.txt"), "v2\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    expect(gitCmd(repo, ["commit", "-m", "feat: checkpoint prose"]).ok).toBe(true);
+    const tip = gitCmd(repo, ["rev-parse", "--short", "devteam/F-058"]).out.trim();
+
+    const merge = mergeApprovedFeature({ tree: repo }, { id: "F-058", title: "prose + stamp" }, () => {});
+    expect(merge.ok).toBe(true);
+    expect(merge.stamped).toBe(true);
+
+    const agents = gitCmd(repo, ["show", "devteam/main:AGENTS.md"]).out;
+    expect(agents).toContain("State as of 2026-12-06"); // the branch's prose landed
+    expect(stampCount(agents)).toBe(1);
+    expect(agents).toContain(agentsStampLine({ featureId: "F-058", shortHash: tip, date: new Date().toISOString().slice(0, 10) }));
+    // The F-016/F-053 first-line guard still holds on the merged file.
+    const state = agents.slice(agents.indexOf("## Current state"));
+    const firstNonBlank = state.split("\n").slice(1).find((line) => line.trim().length > 0);
+    expect(firstNonBlank.trim()).toMatch(/^State as of 2026-12-06/);
+    expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
+  });
+
+  it("a merge CONFLICT aborts cleanly under the new --no-commit flags (no stamp, tree restored)", () => {
+    const repo = initRepo(SCRATCH_CRLF);
+    writeFileSync(join(repo, "app.txt"), "branch\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    expect(gitCmd(repo, ["commit", "-m", "feat: branch edit"]).ok).toBe(true);
+    gitCmd(repo, ["checkout", "devteam/main"]);
+    writeFileSync(join(repo, "app.txt"), "main\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    expect(gitCmd(repo, ["commit", "-m", "main edit"]).ok).toBe(true);
+
+    const merge = mergeApprovedFeature({ tree: repo }, { id: "F-058", title: "conflict probe" }, () => {});
+    expect(merge.ok).toBe(false);
+    expect(merge.error).toContain("Merge conflict (aborted)");
+    expect(gitCmd(repo, ["show", "devteam/main:app.txt"]).out).toBe("main"); // pre-merge content
+    expect(gitCmd(repo, ["show", "devteam/main:AGENTS.md"]).out).not.toContain(STAMP_PREFIX);
+    expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
+  });
+
+  it("a commit FAILURE after a clean merge aborts the merge (ok:false, HEAD restored, no stamp)", () => {
+    const repo = initRepo(SCRATCH_CRLF);
+    writeFileSync(join(repo, "app.txt"), "v2\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    expect(gitCmd(repo, ["commit", "-m", "feat: work"]).ok).toBe(true);
+    // Deterministic commit failure: a failing pre-commit hook, with the hooks
+    // dir OUTSIDE the repo (an untracked dir inside would trip the dirty-
+    // worktree refusal — verified separately, that refusal is correct).
+    const hooksDir = mkdtempSync(join(tmpdir(), "gw-agents-hooks-"));
+    dirs.push(hooksDir);
+    writeFileSync(join(hooksDir, "pre-commit"), "#!/bin/sh\nexit 1\n", "utf8");
+    gitCmd(repo, ["config", "core.hooksPath", hooksDir.replace(/\\/g, "/")]);
+
+    const logs = [];
+    const merge = mergeApprovedFeature({ tree: repo }, { id: "F-058", title: "commit failure" }, (line) => logs.push(line));
+    expect(merge.ok).toBe(false);
+    expect(merge.error).toContain("Merge commit failed");
+    expect(gitCmd(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).out.trim()).toBe("devteam/main");
+    expect(gitCmd(repo, ["show", "devteam/main:app.txt"]).out).toBe("v1");
+    expect(gitCmd(repo, ["show", "devteam/main:AGENTS.md"]).out).not.toContain(STAMP_PREFIX);
+    expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
+  });
+
+  it("an empty-string stageReview is omitted, not invented (deliverable 1 boundary)", () => {
+    expect(agentsStampLine({ featureId: "F-058", shortHash: "1a2b3c4", date: "2026-12-05", stageReview: "" })).toBe(STAMP);
+  });
+
+  it("a > Last merge:-prefixed line in ANOTHER section neither suppresses the insert nor gets touched (bounded search)", () => {
+    const outside = "# T\r\n\r\n## Current state\r\n\r\nState as of X.\r\n\r\n## Working agreement\r\n\r\n> Last merge: FAKE @x 1\r\n";
+    const res = upsertAgentsStamp(outside, STAMP);
+    expect(res.ok).toBe(true);
+    const working = res.text.slice(res.text.indexOf("## Working agreement"));
+    expect(working).toContain("> Last merge: FAKE @x 1"); // untouched
+    expect(working).not.toContain(STAMP); // no insert landed there
+    expect(stampCount(res.text)).toBe(2); // FAKE + exactly one real stamp
+    expect(res.text.slice(res.text.indexOf("## Current state"), res.text.indexOf("## Working agreement"))).toContain(STAMP);
+  });
+
+  it("a ### subsection inside Current state does NOT end the section bounds (stamp lands after it, inside)", () => {
+    const sub = "# T\n\n## Current state\n\nState as of X.\n\n### Detail\n\nmore.\n";
+    const res = upsertAgentsStamp(sub, STAMP);
+    expect(res.ok).toBe(true);
+    expect(res.text.indexOf(STAMP)).toBeGreaterThan(res.text.indexOf("### Detail"));
+    expect(stampCount(res.text)).toBe(1);
+  });
+});
