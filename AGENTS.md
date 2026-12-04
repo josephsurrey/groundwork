@@ -237,3 +237,34 @@ enablement remains a human-credentialed step.
   new nav link required `flex-wrap` on the primary nav (in scope — F-046 deliverable
   5, the 360px check is AC-of-record via F-017's pattern). Flagged by gv-builder
   (F-046 build report); pending gv-pm review.
+- **2026-12-04 — F-051 (PROP-29) PM ratifications.** Three flagged items, per the
+  F-032/F-041/F-044 precedent. (1) **Spec-premise correction: the spec context's `run.mjs`
+  line refs (L1047 compact per-agent/per-turn table; L280/L392) describe the EXECUTING copy
+  outside the worktree, not the worktree copy.** The executing copy has the compact table (at
+  its ~L1116) but predates the F-032 breaker entirely (PROP-24 outstanding — the staleness
+  this feature's detector exists to surface); the WORKTREE copy is the stale one and contains
+  no pre-existing per-agent/per-turn token table, so deliverable 2's intent — wire the rollup
+  into the MORNING-REVIEW generation path as a clearly titled section — is delivered as a
+  fresh section with no pre-existing table modified. (2) **Tester verification fixes ratified
+  (commit `54750c0`, red-first evidence):** (a) `buildTokenReport` gained an `agentToRole`
+  (agent-name→role) bridge used for the threshold lookup AND firing matching —
+  tokenLog.agent is the agent NAME (`recordTurnTokens` stores `config.agents[role] ?? role`;
+  live state shows gv-builder/gv-tester/gv-pm) while `sessionInputBreaker` and breaker-note
+  firings are keyed by ROLE, so without the bridge the PROP-24 staleness detector was dead on
+  arrival (real-data proof: 0 → 26 flagged crossings in the real 50-turn window); (b)
+  `Number.isFinite` in the entry filter so NaN/Infinity inputs are skipped ("malformed rather
+  than mis-summed") instead of poisoning the window sums. Both are defect fixes within
+  deliverable 1's scope, not scope changes. (3) **Interpretation choices recorded** (the spec
+  left these open; pinned by the colocated tests): day delta = latest day's input minus the
+  most recent earlier day WITH data per feature (null when single-day); a nudge's "its phase
+  turn" = the closest earlier same-agent/same-feature turn of the base phase, not flagged
+  when absent; "recorded breaker firing" = an `-input-breaker.md` review-note record matching
+  agent(role)+phase at or before the turn's end within 6h (a firing lands mid-turn while a
+  tokenLog `at` is the turn's end). Also accepted (tester MINOR, cosmetic): the
+  threshold-defect line renders the agent NAME with the role's threshold value — 1:1 mapping,
+  value correct. Coverage note: `parseBreakerFirings` has never met a real input-breaker note
+  (none exists until the breaker goes live at the PROP-24 re-sync); writer/reader verified
+  against each other's source; the first real MORNING-REVIEW render at re-sync is the routine
+  PROP-24-lane glance (expected: ~26 flagged crossings with the current window). Nothing acts
+  on the defect list automatically (the planner reads it at queue time). Ratified by gv-pm
+  (PM verdict, F-051).
