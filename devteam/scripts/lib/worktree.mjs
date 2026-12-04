@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { agentsStampLine, stampWorktreeAgentsMd } from "./agents-stamp.mjs";
+
 function git(repoPath, args, timeoutMs = 120_000) {
   const r = spawnSync("git", args, {
     cwd: repoPath,
@@ -127,13 +129,38 @@ export function mergeApprovedFeature(config, feature, log) {
     log(`Branch ${branch} already merged.`);
     return { ok: true, alreadyMerged: true };
   }
-  const merged = git(tree, ["merge", "--no-ff", branch, "-m", `Merge ${feature.id}: ${feature.title}`]);
+  // PROP-32 (F-058): the one-line AGENTS.md state stamp rides the merge
+  // commit itself — the merge is created with --no-commit, the stamp is
+  // upserted in the worktree copy, then the merge commit completes with both.
+  // The stamp hash is the merged feature-branch tip (a merge commit cannot
+  // contain its own hash); stage-review status is not tracked at merge time,
+  // so it is omitted rather than invented (F-058 deliverable 1). A stamp
+  // failure is logged and never fails the merge — the merge is the
+  // pipeline-critical operation; the stamp is auxiliary state.
+  const tip = git(tree, ["rev-parse", "--short", branch]);
+  const stampLine = agentsStampLine({
+    featureId: feature.id,
+    shortHash: tip.ok ? tip.out.trim() : "unknown",
+    date: new Date().toISOString().slice(0, 10),
+  });
+  const merged = git(tree, ["merge", "--no-ff", "--no-commit", branch]);
   if (!merged.ok) {
     git(tree, ["merge", "--abort"]);
     return { ok: false, error: `Merge conflict (aborted): ${merged.out}` };
   }
+  const stamped = stampWorktreeAgentsMd(tree, stampLine);
+  if (stamped.ok) {
+    if (stamped.changed) git(tree, ["add", "AGENTS.md"]);
+  } else {
+    log(`  AGENTS.md state stamp not written: ${stamped.error}`);
+  }
+  const commit = git(tree, ["commit", "-m", `Merge ${feature.id}: ${feature.title}`]);
+  if (!commit.ok) {
+    git(tree, ["merge", "--abort"]);
+    return { ok: false, error: `Merge commit failed: ${commit.out}` };
+  }
   log(`Merged ${branch} into devteam/main.`);
-  return { ok: true };
+  return { ok: true, stamped: stamped.ok };
 }
 
 /**
