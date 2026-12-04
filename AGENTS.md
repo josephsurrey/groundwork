@@ -268,3 +268,25 @@ enablement remains a human-credentialed step.
   PROP-24-lane glance (expected: ~26 flagged crossings with the current window). Nothing acts
   on the defect list automatically (the planner reads it at queue time). Ratified by gv-pm
   (PM verdict, F-051).
+- **2026-12-04 — F-052 (PROP-30) PM ratifications.** Two flagged items, per the
+  F-032/F-041/F-044/F-051 precedent. (1) **`src/node-builtins.d.ts` extended (additive,
+  test-support only) despite AC 5's literal "diff confined to `scripts/gate-all.mjs` + its
+  tests".** The gate-overlap sandbox test needs mkdtempSync/mkdirSync/rmSync/writeFileSync,
+  `node:os` tmpdir, `node:path` delimiter, widened spawnSync options, and a minimal ambient
+  `process.env`; the repo deliberately ships no @types/node, and this file is the single
+  ambient-declarations charter for exactly that surface. Change is purely additive (no
+  existing declaration altered), unreachable from app code (typecheck confirms), and was
+  flagged by the builder and verified additive-only by the tester. Ratified: AC 5 read for
+  its enforceable intent — no app code touched — and the d.ts is test support, not app code.
+  (2) **Deliverable 2's "PASS lines emitted in GATES array order" read as: the trio's PASS
+  lines keep their GATES-relative order (lint, typecheck, secret-scan) once the trio
+  settles, then test/smoke follow.** The literal full-array reading is self-contradictory
+  with deliverable 1 (test sits at GATES index 2 but runs after the whole trio), so the
+  trio-relative schedule is the only self-consistent reading; pinned by the pass scenario.
+  Also recorded (tester note, non-semantic): gates-last.json's `gates` object key order is
+  now run-schedule order (lint, typecheck, secret-scan, test, smoke) instead of GATES-array
+  order because results are pushed per execution stage; every consumer reads
+  treeHead/dirty/gates[name] by name and the new sandbox test pins set-membership via
+  sorted keys — F-031's write-only-on-full-pass semantics are unchanged (verified on the
+  real tree with byte-identical SHA256 on a failing run). Ratified by gv-pm
+  (PM verdict, F-052).
