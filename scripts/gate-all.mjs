@@ -1,7 +1,12 @@
-// Aggregate gate runner: runs lint → typecheck → test → secret-scan → smoke
-// in sequence, via the existing package.json scripts (no gate logic duplicated
-// here). On PASS: exactly one `PASS <gate> <time>` line per gate plus the
-// vitest totals line and the SMOKE:{...} JSON line, exit 0 — and the result is
+// Aggregate gate runner: runs the five dev-team gates via the existing
+// package.json scripts (no gate logic duplicated here). lint, typecheck and
+// secret-scan overlap (PROP-30: independent, fast and artifact-free); test
+// then smoke run in sequence after the trio settles — both compile/serve, and
+// CPU contention is a plausible flake source for the timing-sensitive
+// sync-race guard suite. PASS lines emit in GATES array order after the trio
+// settles, so the output ordering is stable despite concurrent execution.
+// On PASS: exactly one `PASS <gate> <time>` line per gate plus the vitest
+// totals line and the SMOKE:{...} JSON line, exit 0 — and the result is
 // cached to <workspace>/gates-last.json (PROP-3) so a later stage facing the
 // exact same clean tree may cite it instead of re-running. On FAIL: prints the
 // failing gate's last ~30 lines and exits non-zero; later gates do not run and
@@ -14,6 +19,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const GATES = ["lint", "typecheck", "test", "secret-scan", "smoke"];
+// PROP-30: the fast, artifact-free trio runs concurrently; the rest (test,
+// smoke) stay serial, and PASS lines keep GATES array order either way.
+const OVERLAPPED = ["lint", "typecheck", "secret-scan"];
+const SERIAL_GATES = GATES.filter((gate) => !OVERLAPPED.includes(gate));
 const FAIL_TAIL_LINES = 30;
 const TREE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -108,17 +117,17 @@ function writeGateCache(results) {
 }
 
 const results = [];
-for (const gate of GATES) {
-  const { code, seconds, output, bytes } = await runGate(gate);
-  if (code !== 0) {
-    // Failure: print the tail and exit — write NOTHING, so a cache left over
-    // from an older passing tree stays stale and fails the treeHead match.
-    console.error(`FAIL ${gate} ${seconds}s`);
-    const lines = output.split(/\r?\n/);
-    console.error(`--- last ${FAIL_TAIL_LINES} line(s) of ${gate} output ---`);
-    console.error(lines.slice(-FAIL_TAIL_LINES).map((line) => line.replace(ANSI, "")).join("\n"));
-    process.exit(1);
-  }
+
+// On a gate failure: print the tail and exit — write NOTHING, so a cache left
+// over from an older passing tree stays stale and fails the treeHead match.
+function printFailTail(gate, seconds, output) {
+  console.error(`FAIL ${gate} ${seconds}s`);
+  const lines = output.split(/\r?\n/);
+  console.error(`--- last ${FAIL_TAIL_LINES} line(s) of ${gate} output ---`);
+  console.error(lines.slice(-FAIL_TAIL_LINES).map((line) => line.replace(ANSI, "")).join("\n"));
+}
+
+function emitPass(gate, { code, seconds, output, bytes }) {
   console.log(`PASS ${gate} ${seconds}s`);
   if (gate === "test") {
     for (const line of vitestTotals(output)) console.log(line.trim());
@@ -129,4 +138,28 @@ for (const gate of GATES) {
   }
   results.push({ name: gate, code, seconds, bytes });
 }
+
+// runGate never rejects, so Promise.all always settles the whole overlapped
+// trio before any pass/fail decision below — a trio member's failure must not
+// hang on its siblings, and the skip decision happens once all three are in.
+const trioSettled = await Promise.all(OVERLAPPED.map((gate) => runGate(gate)));
+for (let i = 0; i < OVERLAPPED.length; i++) {
+  const gate = OVERLAPPED[i];
+  const { code, seconds, output, bytes } = trioSettled[i];
+  if (code !== 0) {
+    printFailTail(gate, seconds, output);
+    process.exit(1);
+  }
+  emitPass(gate, { code, seconds, output, bytes });
+}
+
+for (const gate of SERIAL_GATES) {
+  const { code, seconds, output, bytes } = await runGate(gate);
+  if (code !== 0) {
+    printFailTail(gate, seconds, output);
+    process.exit(1);
+  }
+  emitPass(gate, { code, seconds, output, bytes });
+}
+
 writeGateCache(results);
