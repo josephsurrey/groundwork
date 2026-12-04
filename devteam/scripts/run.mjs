@@ -53,6 +53,7 @@ import {
 import { runAgentTurn, backoffMs, killAllChildren, sessionTokens } from "./lib/opencode.mjs";
 import { ensureKeepAwake, stopKeepAwake } from "./lib/keepawake.mjs";
 import { runGates, gatesSummary, allGatesOk } from "./lib/gates.mjs";
+import { buildTokenReport, parseBreakerFirings, renderTokenReportSection } from "./lib/token-report.mjs";
 import { ensureWorktree, mergeApprovedFeature, pushOriginMain } from "./lib/worktree.mjs";
 import {
   plannerPrompt,
@@ -277,6 +278,42 @@ function latestReviewNote(kind) {
 }
 
 
+/**
+ * F-051 (PROP-29): the MORNING-REVIEW "Token cost rollup" section lines.
+ * Reads the state's capped tokenLog (<=50 entries) plus every recorded
+ * input-breaker review note (the firing evidence the PROP-24 staleness
+ * detector needs), then renders the pure rollup from ./lib/token-report.mjs.
+ * Read-only and best-effort: a rollup failure must never break
+ * MORNING-REVIEW generation, so any error degrades to a one-line apology
+ * (same pattern as writeReviewNote's failure path).
+ */
+function tokenRollupSection(state) {
+  try {
+    const notesDir = join(config.workspace, "review-notes");
+    let noteTexts = [];
+    try {
+      noteTexts = readdirSync(notesDir)
+        .filter((f) => f.endsWith("-input-breaker.md"))
+        .map((f) => readFileSync(join(notesDir, f), "utf8"));
+    } catch {
+      /* no review-notes dir yet -- no recorded firings */
+    }
+    const report = buildTokenReport(state?.tokenLog ?? [], {
+      thresholds: config.sessionInputBreaker,
+      // tokenLog.agent is the agent NAME (recordTurnTokens stores agentId =
+      // config.agents[role] ?? role); thresholds and breaker-note firings are
+      // keyed by ROLE. Bridge the namespaces or the PROP-24 detector is dead.
+      agentToRole: Object.fromEntries(
+        Object.entries(config.agents ?? {}).map(([role, name]) => [name, role]),
+      ),
+      breakerFirings: parseBreakerFirings(noteTexts),
+    });
+    return renderTokenReportSection(report);
+  } catch (err) {
+    return ["", "## Token cost rollup (PROP-29, F-051)", "", `- (unavailable: ${err?.message ?? err})`];
+  }
+}
+
 /** Regenerate MORNING-REVIEW.md in the devteam root after every milestone of progress. */
 function writeMorningReview(state, extraNote) {
   const q = loadQueue();
@@ -327,6 +364,8 @@ function writeMorningReview(state, extraNote) {
   } catch {
     /* no notes yet */
   }
+  // F-051 (PROP-29): token cost accounting rollup over the capped tokenLog.
+  lines.push(...tokenRollupSection(state));
   lines.push("");
   lines.push("## Promote reviewed work into your repo");
   lines.push("```cmd");
