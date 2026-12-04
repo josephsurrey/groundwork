@@ -116,26 +116,37 @@ describe("recordTurnTokens (F-055 recording)", () => {
     cachedInput: 900_000,
   };
 
+  // Capturing harness (tester-revised F-055): writeReviewNote RECORDS its
+  // calls instead of throwing. The original throwing guard was vacuous — the
+  // default SESSION_TOKENS input (3M) is AT/ABOVE the 2.5M
+  // config.tokenHeavyTurnInput threshold, so the note fired and the throw was
+  // swallowed by recordTurnTokens' own best-effort catch (silently skipping
+  // the trailing log line) — the guard could never fail. Capturing pins the
+  // actual note behavior in both directions instead.
   function harness(state, usage = SESSION_TOKENS) {
     const saved = [];
+    const notes = [];
+    const logs = [];
     return {
       saved,
+      notes,
+      logs,
       context: {
         sessionTokens: () => usage,
         loadState: () => state,
         saveState: (s) => saved.push(s),
-        writeReviewNote: () => {
-          throw new Error("writeReviewNote must not fire below the heavy threshold");
+        writeReviewNote: (title, message, detail) => {
+          notes.push({ title, message, detail });
         },
-        log: () => {},
+        log: (msg) => logs.push(msg),
       },
     };
   }
 
-  it("records the new fields onto the tokenLog entry", () => {
+  it("records the new fields onto the tokenLog entry (3M input is at/above the 2.5M heavy threshold: the token-heavy note also fires)", () => {
     const legacy = { at: "2026-12-03T09:00:00.000Z", agent: "gv-builder", feature: "F-054", phase: "build", input: 1_000, output: 10 };
     const state = { tokenLog: [legacy] };
-    const { saved, context } = harness(state);
+    const { saved, notes, logs, context } = harness(state);
     recordTurnTokens("gv-builder", "F-055", "build", "ses_x", context);
     expect(saved).toHaveLength(1);
     const entry = saved[0].tokenLog.at(-1);
@@ -149,6 +160,24 @@ describe("recordTurnTokens (F-055 recording)", () => {
       cachedInput: 900_000,
     });
     expect(typeof entry.at).toBe("string");
+    // The heavy note DID fire (3M >= 2.5M) with the F-032 message shape, and
+    // recording completed around it: save, note, log all happened.
+    expect(notes).toHaveLength(1);
+    expect(notes[0].title).toBe("token-heavy");
+    expect(notes[0].message).toBe("gv-builder/F-055 build session reached 3.0M input tokens");
+    expect(notes[0].detail).toContain("consumed 3000000 input / 40000 output tokens");
+    expect(logs).toEqual(["  tokens (gv-builder/build, session cumulative): in 3000000, out 40000, 5 req"]);
+  });
+
+  it("below the heavy threshold no token-heavy note fires and the log line carries the request count", () => {
+    const state = { tokenLog: [], tokensSinceOptimizer: 0 };
+    const { saved, notes, logs, context } = harness(state, {
+      input: 2_400_000, output: 30_000, reasoning: 9_000, requestCount: 3, maxRequestInput: 1_100_000, cachedInput: 0,
+    });
+    recordTurnTokens("gv-builder", "F-055", "build", "ses_w", context);
+    expect(notes).toEqual([]);
+    expect(logs).toEqual(["  tokens (gv-builder/build, session cumulative): in 2400000, out 30000, 3 req"]);
+    expect(saved[0].tokensSinceOptimizer).toBe(2_430_000);
   });
 
   it("legacy tokenLog entries pass through the cap-and-append unbroken", () => {
@@ -161,18 +190,21 @@ describe("recordTurnTokens (F-055 recording)", () => {
       output: 1_000,
     }));
     const state = { tokenLog: legacyEntries };
-    const { saved, context } = harness(state);
+    const { saved, notes, context } = harness(state, {
+      input: 2_400_000, output: 30_000, reasoning: 9_000, requestCount: 3, maxRequestInput: 1_100_000, cachedInput: 0,
+    });
     recordTurnTokens("gv-tester", "F-055", "test", "ses_y", context);
+    expect(notes).toEqual([]); // below the heavy threshold: recording only
     const log = saved[0].tokenLog;
     expect(log).toHaveLength(50); // cap held: oldest legacy entry dropped, none broken
     expect(log[0].input).toBe(100_001); // the 50 legacy entries survived in order...
     expect(log.slice(0, 49).every((e) => e.requestCount === undefined && e.cachedInput === undefined)).toBe(true); // ...without new fields
-    expect(log.at(-1).requestCount).toBe(5); // the new entry carries them
+    expect(log.at(-1).requestCount).toBe(3); // the new entry carries them
   });
 
   it("a legacy-shaped usage (no new fields) records unbroken with the fields absent", () => {
     const state = { tokenLog: [], tokensSinceOptimizer: 0 };
-    const { saved, context } = harness(state, { input: 1_200_000, output: 20_000, reasoning: 5_000 });
+    const { saved, notes, logs, context } = harness(state, { input: 1_200_000, output: 20_000, reasoning: 5_000 });
     recordTurnTokens("gv-pm", "F-055", "pm", "ses_z", context);
     const entry = saved[0].tokenLog.at(-1);
     expect(entry.input).toBe(1_200_000);
@@ -180,5 +212,19 @@ describe("recordTurnTokens (F-055 recording)", () => {
     expect(entry.maxRequestInput).toBeUndefined();
     expect(entry.cachedInput).toBeUndefined();
     expect(saved[0].tokensSinceOptimizer).toBe(1_220_000);
+    expect(notes).toEqual([]);
+    // No requestCount in the usage -> the log line keeps its pre-F-055 shape.
+    expect(logs).toEqual(["  tokens (gv-pm/pm, session cumulative): in 1200000, out 20000"]);
+  });
+
+  it("a zero-sum usage (empty session: requestCount 0) still records an entry the rollup must skip", () => {
+    const state = { tokenLog: [], tokensSinceOptimizer: 0 };
+    const { saved, context } = harness(state, {
+      input: 0, output: 0, reasoning: 0, requestCount: 0, maxRequestInput: 0, cachedInput: 0,
+    });
+    recordTurnTokens("gv-tester", "F-055", "test", "ses_empty", context);
+    const entry = saved[0].tokenLog.at(-1);
+    expect(entry).toMatchObject({ input: 0, requestCount: 0, maxRequestInput: 0, cachedInput: 0 });
+    expect(saved[0].tokensSinceOptimizer).toBe(0);
   });
 });

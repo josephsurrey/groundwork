@@ -459,4 +459,51 @@ describe("per-request + cachedInput rollup (F-055, PROP-31/37)", () => {
     expect(text).toContain("| builder | build | 6 | 2.15M |");
     expect(text).toContain("input > 2.00M: 2 turn(s)");
   });
+
+  // ------------------------------------------------------------------
+  // Tester additions (F-055 verification): boundary probes the extended
+  // window does not reach. Same oracle: numeric assertions over synthetic
+  // windows, no real state touched.
+  // ------------------------------------------------------------------
+  it("tester probe: requestCount 0 entries (empty sessions) are skipped, never averaged as 0/0 = NaN", () => {
+    // recordTurnTokens appends a zero-sum entry (input 0, requestCount 0) for
+    // a session with no assistant messages; the rc < 1 guard is load-bearing:
+    // without it input/requestCount would be NaN in the percentile samples.
+    const r = buildTokenReport([
+      { at: "2026-12-04T09:00:00.000Z", agent: "gv-tester", feature: "F-055", phase: "test", input: 0, output: 0, requestCount: 0, maxRequestInput: 0, cachedInput: 0 },
+    ]);
+    expect(r.perRequest).toEqual({ present: false, agents: [] });
+    // The turn still counts in the window/agents rollups (it has finite input).
+    expect(r.window.turns).toBe(1);
+    expect(r.agents).toEqual([{ agent: "gv-tester", phase: "test", turns: 1, avgInput: 0 }]);
+  });
+
+  it("tester probe: a legacy >2M turn lands in defects.overLine but never in perRequest (decomposition loses no defect)", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-04T09:00:00.000Z", agent: "gv-pm", feature: "F-055", phase: "pm", input: 3_100_000, output: 10_000 },
+      { at: "2026-12-04T10:00:00.000Z", agent: "gv-pm", feature: "F-055", phase: "pm", input: 2_200_000, output: 10_000, requestCount: 2, maxRequestInput: 1_500_000, cachedInput: 0 },
+    ]);
+    expect(r.defects.overLine.map((t) => t.input)).toEqual([3_100_000, 2_200_000]);
+    expect(r.perRequest.agents).toEqual([
+      {
+        agent: "gv-pm",
+        requests: 2,
+        turns: 1,
+        p50: 1_100_000,
+        p95: 1_100_000,
+        max: 1_500_000,
+        overLine: [{ input: 2_200_000, requests: 2 }],
+      },
+    ]);
+  });
+
+  it("tester probe: cachedInput present on a window whose input sums to 0 renders a 0% hit rate, never NaN", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-04T09:00:00.000Z", agent: "gv-tester", feature: "F-055", phase: "test", input: 0, output: 0, requestCount: 1, maxRequestInput: 0, cachedInput: 500 },
+    ]);
+    expect(r.cached).toEqual({ populated: true, total: 500, turns: 1, hitRatePct: 0 });
+    expect(renderTokenReportSection(r).join("\n")).toContain(
+      "- cachedInput (PROP-37): 0.00M cached-input token(s) on 1 turn(s) with the field — hit rate 0% of window input",
+    );
+  });
 });
