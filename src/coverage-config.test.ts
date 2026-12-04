@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parseCLI } from "vitest/node";
 
 // F-015 verification guards: the coverage tooling's cross-checkable claims,
 // pinned as permanent checks (the same pattern as the F-005 doc guards and
@@ -60,6 +61,20 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
     // are deterministic on this machine (parallel runs flake, F-045 note).
     expect(pkg.scripts.coverage).toBe("vitest run --coverage --maxWorkers=1");
     expect(pkg.devDependencies["@vitest/coverage-v8"]).toBeDefined();
+  });
+
+  it("the pinned coverage script parses to a serial run (maxWorkers=1) via vitest's own CLI parser (F-054)", () => {
+    // The exact-text guard above pins the string, not its validity: a typo'd
+    // or ignored flag would still pass `toBe` while coverage silently ran
+    // parallel again (the F-045 flake re-armed). This guard asks vitest's
+    // own CLI parser what the pinned script means.
+    const pkg = JSON.parse(read("package.json")) as {
+      scripts: Record<string, string>;
+    };
+    const script = pkg.scripts.coverage;
+    expect(script.startsWith("vitest ")).toBe(true);
+    const parsed = parseCLI(`vitest ${script.slice("vitest ".length)}`);
+    expect(parsed.options.maxWorkers).toBe(1);
   });
 
   it("the lockfile resolves vitest and @vitest/coverage-v8 to the SAME version (matched, no mixed-versions warning)", () => {
@@ -134,5 +149,21 @@ describe("coverage baseline doc and threshold (F-015 deliverables 3–5, AC2)", 
   it("the doc records the HTML report path", () => {
     const doc = read("docs/coverage-baseline.md");
     expect(doc).toMatch(/node_modules\/\.coverage\//);
+  });
+
+  it("the doc's F-054 serial-pin note names the same flag the script pins (doc↔script, F-054 deliverable 2)", () => {
+    // The "runs via" sentence is the instructive occurrence the F-054 spec
+    // required updated; the dated `Command:` lines are historical records and
+    // stay untouched. If the script's pin ever changes, this note must change
+    // with it — pinned here so the doc cannot silently rot (F-015 pattern:
+    // doc number == config number).
+    const doc = read("docs/coverage-baseline.md");
+    expect(doc).toMatch(/serial since F-054 \(2026-12-04, PROP-41\)/);
+    const docFlag = doc.match(/`(--[\w-]+=\d+)`/)?.[1];
+    expect(docFlag, "the doc's serial note names a backticked --flag=value").toBeDefined();
+    const pkg = JSON.parse(read("package.json")) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts.coverage).toContain(docFlag!);
   });
 });
