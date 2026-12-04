@@ -198,4 +198,71 @@ describe("gate-all.mjs overlapped fast trio (F-052, PROP-30)", () => {
     },
     TIMEOUT_MS,
   );
+
+  it(
+    "a serial-stage failure (test) emits the trio's PASS lines, then the tail, and skips smoke",
+    () => {
+      const sandbox = buildSandbox(
+        "serial-fail",
+        { lint: "start:typecheck", "secret-scan": "end:lint" },
+        ["test"],
+      );
+      const result = runGateAll(sandbox);
+      expect(result.status).toBe(1);
+      const stdout = (result.stdout ?? "").replace(/\r\n/g, "\n");
+      const stderr = (result.stderr ?? "").replace(/\r\n/g, "\n");
+      // The settled trio still prints all three PASS lines before the serial
+      // stage's failure — the schedule is unchanged by a later gate failing.
+      expect(stdout.indexOf("PASS lint ")).toBeGreaterThan(-1);
+      expect(stdout.indexOf("PASS typecheck ")).toBeGreaterThan(stdout.indexOf("PASS lint "));
+      expect(stdout.indexOf("PASS secret-scan ")).toBeGreaterThan(
+        stdout.indexOf("PASS typecheck "),
+      );
+      expect(stderr).toContain("FAIL test");
+      expect(stderr).toContain("--- last 30 line(s) of test output ---");
+      expect(stderr).toContain("line-40-of-test");
+      // A failed test gate must not pass through vitest totals (emitPass never
+      // ran for it).
+      expect(stdout).not.toContain("Tests");
+      // smoke is the remaining gate: skipped, and no cache write.
+      const log = readFileSync(join(sandbox.out, "stub-log.txt"), "utf8");
+      expect(log).not.toContain("start:smoke");
+      expect(existsSync(join(sandbox.out, "gates-last.json"))).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "two failing trio members: the first failure in GATES order is reported, settled siblings still print PASS",
+    () => {
+      const sandbox = buildSandbox(
+        "multi-fail",
+        { typecheck: "end:secret-scan" },
+        ["secret-scan"],
+      );
+      const result = runGateAll(sandbox);
+      expect(result.status).toBe(1);
+      const stdout = (result.stdout ?? "").replace(/\r\n/g, "\n");
+      const stderr = (result.stderr ?? "").replace(/\r\n/g, "\n");
+      // secret-scan fails fast while typecheck (still passing) waits for its
+      // end marker — completion order would report secret-scan BEFORE
+      // typecheck's PASS; the GATES-order loop emits PASS typecheck anyway.
+      expect(stdout).toContain("PASS lint ");
+      expect(stdout).toContain("PASS typecheck ");
+      expect(stderr).toContain("FAIL secret-scan");
+      expect(stderr).toContain("--- last 30 line(s) of secret-scan output ---");
+      expect(stderr).toContain("line-40-of-secret-scan");
+      // The other member never gets a FAIL line (first failure wins, exit 1).
+      expect(stderr).not.toContain("FAIL typecheck");
+      expect(stderr).not.toContain("FAIL lint");
+      // Whole trio settled (no hang), serial gates never started, no cache.
+      const log = readFileSync(join(sandbox.out, "stub-log.txt"), "utf8");
+      expect(log).toContain("end:typecheck");
+      expect(log).toContain("end:secret-scan");
+      expect(log).not.toContain("start:test");
+      expect(log).not.toContain("start:smoke");
+      expect(existsSync(join(sandbox.out, "gates-last.json"))).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
 });
