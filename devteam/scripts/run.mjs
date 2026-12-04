@@ -1005,6 +1005,71 @@ export function recordVerdictMiss(agent, featureId, flags, context = {}) {
   return record;
 }
 
+/**
+ * F-057 (PROP-36): the per-verdict turn cap. N=4 — the window's non-storm
+ * maximum is 2 turns per feature (the PROP-36 control group); 4 gives 2×
+ * headroom before a multi-turn ratification reads as a loop.
+ */
+export const VERDICT_LOOP_PARK_TURNS = 4;
+
+/**
+ * F-057 (PROP-36): count the trailing consecutive same-phase turns for one
+ * feature's verdict flow in tokenLog (agent/feature/phase are already
+ * recorded per turn, so the pressure is readable without new state). The
+ * phase family is the verdict kind plus its nudges ("pm" + "pm-nudge") —
+ * the F-045 ratification loop alternated both, so only the family counts
+ * pressure. Pure scan: a landed verdict always produces a turn of another
+ * phase (rework build/test turns, planning) or ends the flow, so the broken
+ * run IS the reset — no tracked state to clear.
+ */
+export function consecutiveVerdictTurns(tokenLog, featureId, kind) {
+  const family = [kind, `${kind}-nudge`];
+  let count = 0;
+  for (let i = (tokenLog ?? []).length - 1; i >= 0; i--) {
+    const t = tokenLog[i];
+    if (t?.feature !== featureId || !family.includes(t?.phase)) break;
+    count++;
+  }
+  return count;
+}
+
+/**
+ * F-057 (PROP-36): park a verdict flow that hit the turn cap (N=4
+ * consecutive same-phase turns without a landed verdict) instead of
+ * re-nudging. Uses the existing parked-incident machinery — state.halted
+ * with parkedUntil, the exact fields the quota park and the failure
+ * ladder's park write — so the pipeline goes quiet until the park expires,
+ * then lets exactly one attempt through; if the verdict is still missing,
+ * the cap re-parks. The feature itself is untouched (loss-free parking):
+ * its status and files wait with the draft in hand. Injectable state I/O
+ * follows the getVerdict injection pattern.
+ */
+function parkVerdictLoop(agent, feature, kind, turns, context = {}) {
+  const cfg = context.config ?? config;
+  const logFn = context.log ?? log;
+  const id = feature.id ?? feature;
+  const draftPath = join(cfg.workspace, "features", id, "verdict-draft.md");
+  const reason = `${agent} ran ${turns} consecutive ${kind} turns for ${id} without a landed verdict — parked instead of re-nudging (F-057, PROP-36).`;
+  try {
+    const s = (context.loadState ?? loadState)();
+    s.halted = {
+      reason,
+      kind: "verdict-loop",
+      at: new Date().toISOString(),
+      parkedUntil: new Date(Date.now() + (cfg.verdictLoopParkMs ?? 60 * 60_000)).toISOString(),
+    };
+    (context.saveState ?? saveState)(s);
+  } catch (err) {
+    logFn(`  verdict-loop park: failed to record: ${err?.message ?? err}`);
+  }
+  (context.writeReviewNote ?? writeReviewNote)(
+    "verdict-loop",
+    `${agent}/${id} parked — ${turns} consecutive ${kind} turns without a verdict`,
+    `${reason}\n\nThe pipeline is parked (state.halted.parkedUntil) and lets one attempt through per park expiry; the feature waits with its files intact (loss-free). Partial dispositions live in ${draftPath} — scratch only, never read by the orchestrator. To clear it: write the verdict file, or resume with node scripts/run.mjs --resume.`,
+  );
+  logFn(`  verdict loop (${agent}/${id}): ${turns} consecutive ${kind} turns without a verdict — parked (F-057, PROP-36)`);
+}
+
 /** Fetch the agent's verdict file, extracting it from the final message first. */
 export async function getVerdict(agent, feature, kind, finalMessage, context = {}) {
   const cfg = context.config ?? config;
@@ -1049,6 +1114,25 @@ export async function getVerdict(agent, feature, kind, finalMessage, context = {
       },
       context,
     );
+    // F-057 (PROP-36): the per-verdict turn cap. tokenLog already records
+    // agent/feature/phase per turn, so the consecutive same-phase pressure
+    // is readable without new state. At N=4 turns without a landed verdict
+    // the flow shows the F-045 loop signature (flat output, declining
+    // reasoning — a loop, not progress): park instead of re-nudging.
+    // runFeature's verdict-missing halt below keeps this park (no clobber).
+    const prior = consecutiveVerdictTurns(
+      (context.loadState ?? loadState)().tokenLog,
+      feature.id ?? feature,
+      kind,
+    );
+    if (prior >= VERDICT_LOOP_PARK_TURNS) {
+      parkVerdictLoop(agent, feature, kind, prior, context);
+      return null;
+    }
+    // The nudge about to run is turn (prior + 1) of this verdict flow; from
+    // the 2nd turn of a multi-turn ratification on it carries the draft-file
+    // instruction (F-057, PROP-36).
+    const flowTurn = prior + 1;
     // F-044 (PROP-22): the nudge CONTINUES the phase session — it already
     // holds everything the re-ask needs, and a fresh-session nudge re-pays
     // nearly the whole phase cost (the planner-nudge pattern, plannerPass).
@@ -1060,7 +1144,7 @@ export async function getVerdict(agent, feature, kind, finalMessage, context = {
       breakerFiredForSession(agent, context.sessionId ?? null, context),
     );
     if (nudgeSession) logFn(`  nudge continues session ${nudgeSession} (in-session, PROP-22)`);
-    await turnFn(agent, feature, nudgeVerdict(cfg, feature, kind, file, shape), nudgeSession, `${kind}-nudge`);
+    await turnFn(agent, feature, nudgeVerdict(cfg, feature, kind, file, shape, flowTurn), nudgeSession, `${kind}-nudge`);
     verdict = read(file);
   }
   if (!verdict) return null;
@@ -1278,7 +1362,10 @@ async function runFeature(state, feature) {
 
     const verdict = await getVerdict("tester", feature, "test", result.text, { sessionId: result.sessionId });
     if (!verdict) {
-      await halt(`Tester never wrote test-verdict.json for ${feature.id}.`, "verdict-missing");
+      // F-057 (PROP-36): when the turn cap parked the flow (verdict-loop),
+      // keep that park — a fresh halt here would clobber parkedUntil and
+      // re-enter the retry ladder the cap just replaced.
+      if (!loadState().halted) await halt(`Tester never wrote test-verdict.json for ${feature.id}.`, "verdict-missing");
       return false;
     }
 
@@ -1315,7 +1402,9 @@ async function runFeature(state, feature) {
       verdict = await getVerdict("pm", feature, "pm", result.text, { sessionId: result.sessionId });
     }
     if (!verdict) {
-      await halt(`PM never wrote pm-verdict.json for ${feature.id}.`, "verdict-missing");
+      // F-057 (PROP-36): keep a verdict-loop park from getVerdict (see the
+      // tester branch above) — do not clobber it with a fresh halt.
+      if (!loadState().halted) await halt(`PM never wrote pm-verdict.json for ${feature.id}.`, "verdict-missing");
       return false;
     }
 
