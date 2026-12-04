@@ -370,7 +370,20 @@ describe("SyncStatus panel (F-036)", () => {
     await act(() => seedCapture(double, "task-0001"));
     render(<SyncStatus offline={double.offline} />);
 
-    const retry = await screen.findByTestId("sync-retry");
+    // gv-tester (F-061): the outbox summary loads async, so the retry
+    // control first paints in its deliberately-disabled no-op state
+    // (waiting === 0). Under the istanbul instrumentation the load settles
+    // after the click and the spy never fires (0 calls, 2/2 coverage
+    // runs). Wait until the control is ENABLED — re-queried inside the
+    // wait so a replaced node cannot go stale — before clicking. This
+    // waits for the seam contract (something waiting → enabled), never a
+    // timing value; the same load-wait pattern as the failed-marker
+    // finder above (F-039 rider).
+    await waitFor(() => {
+      const button = screen.getByTestId("sync-retry") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+    }, { timeout: SETTLED_TIMEOUT_MS });
+    const retry = screen.getByTestId("sync-retry") as HTMLButtonElement;
     await act(async () => {
       fireEvent.click(retry);
     });
