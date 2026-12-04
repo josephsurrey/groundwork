@@ -277,11 +277,12 @@ describe("supabase seam split invariants (F-041, PROP-23)", () => {
       if (!hasAllowance || !dated) withoutDatedAllowance.push(file);
     }
     expect(withoutDatedAllowance, `over-budget files without a dated allowance: ${withoutDatedAllowance.join(", ")}`).toEqual([]);
-    // Frozen over-budget set: today only the stub provider (explicitly out
-    // of F-041's scope, pending its own split). A file appearing here means
+    // Frozen over-budget set: empty since F-059 (PROP-39, 2026-12-05) split
+    // the stub provider along the identity/auth and task seams and lifted
+    // F-041's dated max-lines allowance. A file appearing here means
     // something grew past the budget — add a dated allowance deliberately or
     // split the file.
-    expect(overBudget).toEqual(["src/data/stub.ts"]);
+    expect(overBudget).toEqual([]);
   });
 
   it("src/data/index.ts's export set is exactly the pre-split set (deliverable 4: export diff EMPTY)", () => {
