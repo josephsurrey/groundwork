@@ -661,9 +661,18 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     }
   });
 
-  it("PROP-38: worktree AGENTS.md stays ≤7168 B (the checkpoint target; PROP-40's ~10 KB revisit threshold applies only if the record regrows)", () => {
-    const bytes = readFileSync(new URL("AGENTS.md", repoRoot));
-    expect(bytes.byteLength).toBeLessThanOrEqual(7168);
+  it("PROP-38: worktree AGENTS.md stays ≤7168 B of content (the checkpoint target; PROP-40's ~10 KB revisit threshold applies only if the record regrows)", () => {
+    // Measured on line-ending-normalized bytes: this checkout is LF, but
+    // core.autocrlf=true (no .gitattributes) rewrites the file to CRLF on a
+    // future checkout, inflating the raw disk size by one byte per line —
+    // the PROP-38 budget is about content, not checkout line endings.
+    // (AC 4's Get-Item measure on this LF checkout is the same number.)
+    const raw = readFileSync(new URL("AGENTS.md", repoRoot));
+    const normalized = Buffer.from(
+      raw.toString("utf8").replace(/\r\n/g, "\n"),
+      "utf8",
+    );
+    expect(normalized.byteLength).toBeLessThanOrEqual(7168);
   });
 
   it("the five F-053 checkpoint entries (a)-(e) are present, dated 2026-12-04, and the F-046 entry's 'pending gv-pm review' state is resolved (AC 2, AC 3)", () => {
