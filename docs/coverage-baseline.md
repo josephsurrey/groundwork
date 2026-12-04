@@ -8,7 +8,9 @@ whole percent. It is deliberately set below the measured number, never
 aspirational: it catches regressions without churning on normal edits.
 Coverage is NOT part of the five dev-team gates (`lint`, `typecheck`,
 `test`, `secret-scan`, `smoke`) and not part of E2E; it runs via
-`cmd /c pnpm coverage`.
+`cmd /c pnpm coverage` — serial since F-054 (2026-12-04, PROP-41): the
+script pins `--maxWorkers=1` because parallel coverage runs flake on this
+machine (F-045 PM ratification note, 2026-12-03).
 
 ## Measured run (2026-11-30, F-015)
 

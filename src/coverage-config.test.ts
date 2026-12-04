@@ -56,7 +56,9 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
       scripts: Record<string, string>;
       devDependencies: Record<string, string>;
     };
-    expect(pkg.scripts.coverage).toBe("vitest run --coverage");
+    // F-054 (PROP-41): the script pins --maxWorkers=1 — serial coverage runs
+    // are deterministic on this machine (parallel runs flake, F-045 note).
+    expect(pkg.scripts.coverage).toBe("vitest run --coverage --maxWorkers=1");
     expect(pkg.devDependencies["@vitest/coverage-v8"]).toBeDefined();
   });
 
