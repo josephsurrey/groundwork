@@ -154,6 +154,26 @@ describe("coverage baseline doc and threshold (F-015 deliverables 3–5, AC2)", 
     expect(doc).toMatch(/node_modules\/\.coverage\//);
   });
 
+  it("the re-baseline doc's floors match the config thresholds and provider (F-054 rework)", () => {
+    // The v8→istanbul rework re-based the breached floors by measurement
+    // (flagged, dated amendment). The F-015 "doc number == config number"
+    // pattern must survive the re-baseline: the doc's re-based floor numbers
+    // and the config's thresholds must agree, and both must name istanbul.
+    const doc = read("docs/coverage-baseline.md");
+    const config = read("vite.config.ts");
+    const docLines = doc.match(/global lines \d+ → (\d+)/);
+    const docBranches = doc.match(/global branches \d+ → (\d+)/);
+    const docSrc = doc.match(/`src\/\*\*` lines\s+\d+\s*→\s*(\d+)/);
+    expect(docLines, "doc records the re-based global lines floor").not.toBeNull();
+    expect(docBranches, "doc records the re-based global branches floor").not.toBeNull();
+    expect(docSrc, "doc records the re-based src/** lines floor").not.toBeNull();
+    expect(config).toMatch(new RegExp(`lines:\\s*${docLines![1]},`));
+    expect(config).toMatch(new RegExp(`branches:\\s*${docBranches![1]},`));
+    expect(config).toMatch(new RegExp(`"src\\/\\*\\*":\\s*\\{\\s*lines:\\s*${docSrc![1]}`));
+    expect(config).toMatch(/provider:\s*"istanbul"/);
+    expect(doc).toMatch(/replaced by the istanbul provider/);
+  });
+
   it("the doc's F-054 serial-pin note names the same flag the script pins (doc↔script, F-054 deliverable 2)", () => {
     // The "runs via" sentence is the instructive occurrence the F-054 spec
     // required updated; the dated `Command:` lines are historical records and
