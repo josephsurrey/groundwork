@@ -75,6 +75,19 @@ export function newOverlayId(): string {
   return `overlay-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
 
+/** Schedule ids are client-generated like task ids (F-062; migration 0007
+ * stores them as the schedules primary key — and generation run ids share
+ * the mint, ids are opaque). */
+export function newScheduleId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `schedule-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
 /** The private map-overlay bucket this adapter uploads to (F-047; migration
  * 0005). Private because a marked-up village map can name villas — the
  * photo bucket's privacy reasoning. */
@@ -174,6 +187,17 @@ export function rowToTask(row: SupabaseTaskRow): GroundworkTask {
   if (row.zone_id !== null && row.zone_id.length > 0) {
     task.zoneId = row.zone_id;
   }
+  // F-062: provenance (generated tasks only) — a stored empty string is
+  // treated as absent, the zone_id precedent.
+  if (row.schedule_id !== null && row.schedule_id.length > 0) {
+    task.scheduleId = row.schedule_id;
+  }
+  if (row.generation_run_id !== null && row.generation_run_id.length > 0) {
+    task.generationRunId = row.generation_run_id;
+  }
+  if (row.scheduled_for !== null && row.scheduled_for.length > 0) {
+    task.scheduledFor = row.scheduled_for;
+  }
   return task;
 }
 
@@ -220,6 +244,11 @@ export function taskToInsertRow(task: GroundworkTask): SupabaseTasksInsert {
     specialty_tags: task.specialtyTags ?? [],
     owner_id: task.ownerId ?? null,
     zone_id: task.zoneId ?? null,
+    // F-062: generated-task provenance (null for captured tasks) — the
+    // flush replays generated tasks with their provenance verbatim.
+    schedule_id: task.scheduleId ?? null,
+    generation_run_id: task.generationRunId ?? null,
+    scheduled_for: task.scheduledFor ?? null,
     resident_unit: task.resident?.unit ?? null,
     resident_lumin_ref: task.resident?.luminRef ?? null,
     resident_requester_name: task.resident?.requesterName ?? null,

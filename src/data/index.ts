@@ -109,6 +109,39 @@ export {
   validateZoneUpdate,
 } from "./zone-validation";
 
+/**
+ * §8/M6 schedules (F-062): the seam types live in schedule-types.ts (the
+ * 700-line module budget, F-041) and are re-exported here so the barrel
+ * stays the one import path for every seam type, like the zone/overlay
+ * validators are.
+ */
+export type {
+  GroundworkCreateScheduleResult,
+  GroundworkGetScheduleResult,
+  GroundworkListSchedulesResult,
+  GroundworkNewSchedule,
+  GroundworkRetireScheduleResult,
+  GroundworkRunScheduleGenerationResult,
+  GroundworkSchedule,
+  GroundworkScheduleGenerationInput,
+  GroundworkScheduleInstance,
+  GroundworkScheduleUpdate,
+  GroundworkScheduleWeekday,
+  GroundworkSchedules,
+} from "./schedule-types";
+export {
+  GROUNDWORK_SCHEDULE_WEEKDAYS,
+  SCHEDULE_INTERVAL_MAX_WEEKS,
+  SCHEDULE_INTERVAL_MIN_WEEKS,
+  SCHEDULE_TITLE_MAX_LENGTH,
+} from "./schedule-types";
+export { expandSchedule } from "./schedule-expansion";
+export {
+  validateNewSchedule,
+  validateScheduleGeneration,
+  validateScheduleUpdate,
+} from "./schedule-validation";
+
 export type DataProviderName = "stub" | "supabase";
 
 /**

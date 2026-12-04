@@ -101,3 +101,26 @@ export type GroundworkGetZoneResult =
       reason: "unauthorized" | "not-found" | "unavailable";
       message: string;
     };
+
+/**
+ * §7.6 zones/villas on the data seam (F-045): PM-gated create/edit/
+ * soft-retire; reads open to signed-in staff. Zones stay online-managed
+ * (§7.9 enumerates the offline ops; zone CRUD is not one of them).
+ * Moved here from types.ts (F-062 — the 700-line module budget, F-041);
+ * still re-exported through "./types" so every import path keeps working.
+ */
+export interface GroundworkZones {
+  /** Active (non-retired) zones — pickers, suggestions, the map overlay. */
+  listActiveZones(): Promise<GroundworkListZonesResult>;
+  /** By-id lookup, including retired zones (§7.17 history by id). */
+  getZone(id: string): Promise<GroundworkGetZoneResult>;
+  /** PM-only: draw a new zone (polygon) or villa (pin). */
+  createZone(input: GroundworkNewZone): Promise<GroundworkCreateZoneResult>;
+  /** PM-only: correct a zone's name and/or geometry (§7.6/§7.17). */
+  updateZone(
+    id: string,
+    update: GroundworkZoneUpdate,
+  ): Promise<GroundworkUpdateZoneResult>;
+  /** PM-only: soft-retire — out of active lists, resolvable by id (§7.17). */
+  retireZone(id: string): Promise<GroundworkRetireZoneResult>;
+}

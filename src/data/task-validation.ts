@@ -122,6 +122,13 @@ export interface ValidatedNewTask {
   location: GroundworkTaskLocation;
   resident?: GroundworkTaskResident;
   zoneId?: string;
+  /** F-062 (generated tasks only): routing tags + provenance, passed
+   * through as given by the schedules slice (their only writer). */
+  team?: GroundworkTaskTeam;
+  specialtyTags?: string[];
+  scheduleId?: string;
+  generationRunId?: string;
+  scheduledFor?: string;
 }
 
 export type ValidatedNewTaskResult =
@@ -272,6 +279,22 @@ export function validateNewTask(
     if (!zone.ok) return { ok: false, message: zone.message };
     zoneId = zone.value;
   }
+  // F-062 (generated tasks only): the schedules slice is the only writer —
+  // trimmed passthrough, empties dropped, tags shape-checked. Captures
+  // leave every field absent.
+  const team =
+    input.team !== undefined &&
+    GROUNDWORK_TASK_TEAMS.includes(input.team)
+      ? input.team
+      : undefined;
+  const specialtyTags = (input.specialtyTags ?? [])
+    .map((tag) => trimOrUndefined(tag))
+    .filter((tag): tag is string => tag !== undefined);
+  const provenance = {
+    scheduleId: trimOrUndefined(input.scheduleId),
+    generationRunId: trimOrUndefined(input.generationRunId),
+    scheduledFor: trimOrUndefined(input.scheduledFor),
+  };
   const resident = input.resident;
   if (resident !== undefined) {
     for (const [key, label] of [
@@ -299,6 +322,15 @@ export function validateNewTask(
       location: normalizeLocation(input.location),
       resident: normalizeResident(resident),
       ...(zoneId === undefined ? {} : { zoneId }),
+      ...(team === undefined ? {} : { team }),
+      ...(specialtyTags.length > 0 ? { specialtyTags } : {}),
+      ...(provenance.scheduleId === undefined ? {} : { scheduleId: provenance.scheduleId }),
+      ...(provenance.generationRunId === undefined
+        ? {}
+        : { generationRunId: provenance.generationRunId }),
+      ...(provenance.scheduledFor === undefined
+        ? {}
+        : { scheduledFor: provenance.scheduledFor }),
     },
   };
 }

@@ -176,6 +176,29 @@ const EXPECTED_INDEX_EXPORTS = [
   "ZONE_PIN_POINTS",
   "ZONE_POLYGON_MIN_POINTS",
   "GROUNDWORK_ZONE_KINDS",
+  // F-062 (2026-12-05): the schedule seam's types/constants/validators and
+  // the expansion engine join the public barrel (the zone/overlay
+  // re-export precedent, F-045/F-047).
+  "GROUNDWORK_SCHEDULE_WEEKDAYS",
+  "SCHEDULE_INTERVAL_MAX_WEEKS",
+  "SCHEDULE_INTERVAL_MIN_WEEKS",
+  "SCHEDULE_TITLE_MAX_LENGTH",
+  "GroundworkCreateScheduleResult",
+  "GroundworkGetScheduleResult",
+  "GroundworkListSchedulesResult",
+  "GroundworkNewSchedule",
+  "GroundworkRetireScheduleResult",
+  "GroundworkRunScheduleGenerationResult",
+  "GroundworkSchedule",
+  "GroundworkScheduleGenerationInput",
+  "GroundworkScheduleInstance",
+  "GroundworkScheduleUpdate",
+  "GroundworkScheduleWeekday",
+  "GroundworkSchedules",
+  "expandSchedule",
+  "validateNewSchedule",
+  "validateScheduleGeneration",
+  "validateScheduleUpdate",
 ].sort();
 
 // supabase.ts: 15 type re-exports + SupabaseAdapterDeps + createSupabaseData
@@ -246,9 +269,14 @@ describe("supabase seam split invariants (F-041, PROP-23)", () => {
     // allowed shared-module import — the zones seam's validators are
     // re-exported from the public barrel like the task ones. F-047
     // (2026-12-03): "./overlay-validation" joins them for the map-overlay
-    // seam's validators (same pattern, same reasons).
+    // seam's validators (same pattern, same reasons). F-062 (2026-12-05):
+    // the schedule seam's types/validators and the expansion engine join
+    // them (same pattern, same reasons).
     expect([...new Set(specifiers)].sort()).toEqual([
       "./overlay-validation",
+      "./schedule-expansion",
+      "./schedule-types",
+      "./schedule-validation",
       "./stub",
       "./supabase",
       "./task-validation",

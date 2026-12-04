@@ -5,6 +5,7 @@ import { createSyncEngine } from "./sync";
 import { createStubAuth } from "./stub-auth";
 import type { StubSeedUser } from "./stub-auth";
 import { createStubOverlays } from "./stub-overlays";
+import { createStubSchedules } from "./stub-schedules";
 import { createStubTasks } from "./stub-tasks";
 import { createStubZones } from "./stub-zones";
 import type {
@@ -103,8 +104,10 @@ export interface StubDataOptions {
   /**
    * M4 (F-033): injectable connectivity; defaults to navigator.onLine plus
    * the online/offline events (always online outside a browser). The stub
-   * has no network, so connectivity changes nothing about its writes — they
-   * apply locally and enqueue either way.
+   * has no network, so connectivity changes nothing about the TASK writes —
+   * they apply locally and enqueue either way. It does gate the
+   * online-managed surfaces: schedule CRUD/generation (F-062) refuse
+   * offline with `unavailable` exactly as the Supabase adapter does.
    */
   connectivity?: GroundworkConnectivity;
   /**
@@ -311,6 +314,8 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
     for (const listener of [...listeners]) listener(session);
   }
 
+  const tasks = createStubTasks({ currentUser, now, offlineStore, outbox });
+
   return {
     ...createStubAuth({
       currentRole,
@@ -331,7 +336,19 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
 
     overlays: createStubOverlays({ currentUser, now, storage }),
 
-    tasks: createStubTasks({ currentUser, now, offlineStore, outbox }),
+    tasks,
+
+    /**
+     * M6 (F-062, §8): schedules stay online-managed (the zones precedent) —
+     * the injectable connectivity gates them; generated tasks materialize
+     * through the same createTask the capture path uses.
+     */
+    schedules: createStubSchedules({
+      currentUser,
+      now,
+      connectivity,
+      createTask: (input) => tasks.createTask(input),
+    }),
 
     /**
      * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view

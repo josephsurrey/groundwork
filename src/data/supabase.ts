@@ -24,6 +24,7 @@ import { updateTaskRow } from "./supabase-task-rows";
 import { createLocalModel } from "./supabase-local-model";
 import { createSupabaseTaskTransitions } from "./supabase-task-transitions";
 import { createSupabaseTasks } from "./supabase-tasks";
+import { createSupabaseSchedules } from "./supabase-schedules";
 import { createSupabaseZones } from "./supabase-zones";
 import { createSupabaseOverlays } from "./supabase-overlays";
 import type {
@@ -168,6 +169,17 @@ export function createSupabaseData(
     client,
     connectivity,
     currentUser,
+  });
+  /**
+   * M6 (F-062, §8): schedules stay online-managed (the zones precedent) —
+   * offline attempts refuse up front, nothing rides the outbox; generated
+   * tasks materialize through the same createTask the capture path uses.
+   */
+  const schedules: GroundworkData["schedules"] = createSupabaseSchedules({
+    client,
+    connectivity,
+    currentUser,
+    createTask: (input) => tasks.createTask(input),
   });
 
   /**
@@ -493,6 +505,7 @@ export function createSupabaseData(
     tasks,
     zones,
     overlays,
+    schedules,
     auth,
 
     /**

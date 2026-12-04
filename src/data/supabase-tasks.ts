@@ -103,10 +103,18 @@ export function createSupabaseTasks(
         actorId,
         at: new Date().toISOString(),
         // F-048: a capture with a zone records the initial reference in the
-        // created event's payload — history's zone baseline.
+        // created event's payload — history's zone baseline. F-062: a
+        // GENERATED task's created event carries its provenance.
         payload: {
           description: value.description,
           ...(value.zoneId === undefined ? {} : { zoneId: value.zoneId }),
+          ...(value.scheduleId === undefined ? {} : { scheduleId: value.scheduleId }),
+          ...(value.generationRunId === undefined
+            ? {}
+            : { generationRunId: value.generationRunId }),
+          ...(value.scheduledFor === undefined
+            ? {}
+            : { scheduledFor: value.scheduledFor }),
         },
       };
       const buildTask = (photoRefs: string[]): GroundworkTask => ({
@@ -118,6 +126,13 @@ export function createSupabaseTasks(
         status: "new",
         resident: value.resident,
         zoneId: value.zoneId,
+        // F-062: a GENERATED task starts with the schedule's routing tags
+        // and provenance (captures leave these absent, F-021).
+        team: value.team,
+        specialtyTags: value.specialtyTags,
+        scheduleId: value.scheduleId,
+        generationRunId: value.generationRunId,
+        scheduledFor: value.scheduledFor,
         createdBy: actorId,
         createdAt,
       });
@@ -166,11 +181,15 @@ export function createSupabaseTasks(
         location_note: value.location.note ?? null,
         status: "new",
         // Capture never tags or owns a task (F-021: the PM corrects tags
-        // post-capture, D3; claims start from "new").
-        team: null,
-        specialty_tags: [],
+        // post-capture, D3; claims start from "new") — a GENERATED task
+        // arrives pre-tagged from its schedule (F-062).
+        team: value.team ?? null,
+        specialty_tags: value.specialtyTags ?? [],
         owner_id: null,
         zone_id: value.zoneId ?? null,
+        schedule_id: value.scheduleId ?? null,
+        generation_run_id: value.generationRunId ?? null,
+        scheduled_for: value.scheduledFor ?? null,
         resident_unit: value.resident?.unit ?? null,
         resident_lumin_ref: value.resident?.luminRef ?? null,
         resident_requester_name: value.resident?.requesterName ?? null,

@@ -26,6 +26,14 @@ import { gitCmd, mergeApprovedFeature } from "./lib/worktree.mjs";
 const STAMP = agentsStampLine({ featureId: "F-058", shortHash: "1a2b3c4", date: "2026-12-05" });
 const STAMPED = agentsStampLine({ featureId: "F-058", shortHash: "1a2b3c4", date: "2026-12-05", stageReview: "M5 pending" });
 
+// The PROP-32 tests below drive REAL temp repos through spawnSync git (and
+// pnpm) children — each blocks this worker's event loop for seconds at a
+// time. Under parallel workers the machine's load (F-045 amendment pattern)
+// has pushed these past vitest's 15 s default: observed green at 14.5 s,
+// timed out at 15 s on the same code (F-062 gate re-verification). 30 s
+// keeps the assertions identical and the parallel test gate stable.
+const GIT_TEST_TIMEOUT = 30000;
+
 // Scratch AGENTS.md shaped like the real one (CRLF — the real file's ending):
 // PM-maintained prose first, a second section after, no stamp yet.
 const SCRATCH_CRLF = [
@@ -227,7 +235,7 @@ describe("mergeApprovedFeature rides the stamp in the merge commit (PROP-32: rea
     // The merged feature content landed and the tree is clean afterwards.
     expect(gitCmd(repo, ["show", "devteam/main:app.txt"]).out).toBe("v2");
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
-  });
+  }, GIT_TEST_TIMEOUT);
 
   it("a merge whose AGENTS.md has no Current-state heading still lands (stamp failure is logged, not fatal)", () => {
     const repo = mkdtempSync(join(tmpdir(), "gw-agents-merge-"));
@@ -251,7 +259,7 @@ describe("mergeApprovedFeature rides the stamp in the merge commit (PROP-32: rea
     expect(merge.stamped).toBe(false);
     expect(logs.some((line) => line.includes("state stamp not written"))).toBe(true);
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
-  });
+  }, GIT_TEST_TIMEOUT);
 });
 
 // gv-tester adversarial pins (F-058): the paths the feature pins above leave
@@ -302,7 +310,7 @@ describe("gv-tester adversarial pins (F-058)", () => {
     const firstNonBlank = state.split("\n").slice(1).find((line) => line.trim().length > 0);
     expect(firstNonBlank.trim()).toMatch(/^State as of 2026-12-06/);
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
-  });
+  }, GIT_TEST_TIMEOUT);
 
   it("a merge CONFLICT aborts cleanly under the new --no-commit flags (no stamp, tree restored)", () => {
     const repo = initRepo(SCRATCH_CRLF);
@@ -320,7 +328,7 @@ describe("gv-tester adversarial pins (F-058)", () => {
     expect(gitCmd(repo, ["show", "devteam/main:app.txt"]).out).toBe("main"); // pre-merge content
     expect(gitCmd(repo, ["show", "devteam/main:AGENTS.md"]).out).not.toContain(STAMP_PREFIX);
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
-  });
+  }, GIT_TEST_TIMEOUT);
 
   it("a commit FAILURE after a clean merge aborts the merge (ok:false, HEAD restored, no stamp)", () => {
     const repo = initRepo(SCRATCH_CRLF);
@@ -343,7 +351,7 @@ describe("gv-tester adversarial pins (F-058)", () => {
     expect(gitCmd(repo, ["show", "devteam/main:app.txt"]).out).toBe("v1");
     expect(gitCmd(repo, ["show", "devteam/main:AGENTS.md"]).out).not.toContain(STAMP_PREFIX);
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
-  });
+  }, GIT_TEST_TIMEOUT);
 
   it("an empty-string stageReview is omitted, not invented (deliverable 1 boundary)", () => {
     expect(agentsStampLine({ featureId: "F-058", shortHash: "1a2b3c4", date: "2026-12-05", stageReview: "" })).toBe(STAMP);
