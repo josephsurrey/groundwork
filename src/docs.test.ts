@@ -667,12 +667,12 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     // future checkout, inflating the raw disk size by one byte per line —
     // the PROP-38 budget is about content, not checkout line endings.
     // (AC 4's Get-Item measure on this LF checkout is the same number.)
+    // Normalization removes one byte (0x0D) per CRLF pair; the file carries
+    // no lone CRs.
     const raw = readFileSync(new URL("AGENTS.md", repoRoot));
-    const normalized = Buffer.from(
-      raw.toString("utf8").replace(/\r\n/g, "\n"),
-      "utf8",
-    );
-    expect(normalized.byteLength).toBeLessThanOrEqual(7168);
+    let crBytes = 0;
+    for (const byte of raw) if (byte === 13) crBytes += 1;
+    expect(raw.length - crBytes).toBeLessThanOrEqual(7168);
   });
 
   it("the five F-053 checkpoint entries (a)-(e) are present, dated 2026-12-04, and the F-046 entry's 'pending gv-pm review' state is resolved (AC 2, AC 3)", () => {
