@@ -207,7 +207,41 @@ export function buildTokenReport(entries, options = {}) {
     }
   }
 
-  return { window, features, agents, defects: { overLine, nudgeHeavy, thresholdNoBreaker } };
+  const perRequestAgents = new Map();
+  for (const e of list) {
+    const rc = e.requestCount;
+    if (typeof rc !== "number" || !Number.isFinite(rc) || rc < 1) continue; // legacy / empty
+    const agent = typeof e.agent === "string" && e.agent ? e.agent : "(unknown)";
+    const a = perRequestAgents.get(agent) ?? { agent, requests: 0, turns: 0, avgSamples: [], max: 0, overLine: [] };
+    a.requests += rc;
+    a.turns += 1;
+    a.avgSamples.push(e.input / rc);
+    if (typeof e.maxRequestInput === "number" && Number.isFinite(e.maxRequestInput) && e.maxRequestInput > a.max) {
+      a.max = e.maxRequestInput;
+    }
+    if (e.input > defectLine) a.overLine.push({ input: e.input, requests: rc });
+    perRequestAgents.set(agent, a);
+  }
+  const perRequest = {
+    present: perRequestAgents.size > 0,
+    agents: [...perRequestAgents.values()]
+      .map((a) => {
+        const sorted = [...a.avgSamples].sort((x, y) => x - y);
+        return {
+          agent: a.agent,
+          requests: a.requests,
+          turns: a.turns,
+          p50: Math.round(percentile(sorted, 50)),
+          p95: Math.round(percentile(sorted, 95)),
+          max: Math.round(a.max),
+          overLine: a.overLine,
+        };
+      })
+      .sort((a, b) => byString(a.agent, b.agent)),
+  };
+  const cached = cachedInputSummary(list, window);
+
+  return { window, features, agents, perRequest, cached, defects: { overLine, nudgeHeavy, thresholdNoBreaker } };
 }
 
 /**
@@ -232,6 +266,56 @@ export function parseBreakerFirings(noteTexts) {
     }
   }
   return firings;
+}
+
+/**
+ * F-055 (PROP-31): per-request observability over the window. tokenLog gains
+ * requestCount/maxRequestInput/cachedInput only on entries recorded after
+ * F-055 ships, so entries without them (legacy) are skipped here — never
+ * broken (deliverable 4). Each assistant message is one model request, but
+ * tokenLog stores per-TURN (session-cumulative) aggregates, so the
+ * per-request samples per turn are:
+ *   avg = input/requestCount  (the per-request context payment the
+ *                               "within-session re-payment" hypothesis is
+ *                               about; the ratio stays exact because both
+ *                               fields are session-cumulative)
+ *   max = maxRequestInput     (the turn's fattest single request — the
+ *                               "fat tool results" hypothesis)
+ * p50/p95 (nearest-rank) go over the avg samples per agent; `max` pins the
+ * largest single request. `overLine` carries the request counts for the
+ * >2M-line turns (the standing defect line), so the planner can separate
+ * "long session" (many requests, similar per-request input) from "fat tool
+ * results" (few requests, max ≈ input).
+ */
+function percentile(sorted, p) {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+/**
+ * F-055 (PROP-37): window-wide cachedInput presence. `populated` is the
+ * definitive answer to PROP-37's question for this window (was the provider's
+ * cached-tokens field ever populated through the dahl router?); the hit rate
+ * is the cached sum over the window's whole input (legacy turns contribute
+ * input but no cache data, so a mixed window's rate understates the
+ * populated turns' rate — stated as a window rate on purpose).
+ */
+function cachedInputSummary(list, window) {
+  let total = 0;
+  let turns = 0;
+  for (const e of list) {
+    if (typeof e.cachedInput === "number" && Number.isFinite(e.cachedInput)) {
+      total += e.cachedInput;
+      turns += 1;
+    }
+  }
+  return {
+    populated: total > 0,
+    total: Math.round(total),
+    turns,
+    hitRatePct: window.input > 0 ? Math.round((total / window.input) * 1000) / 10 : 0,
+  };
 }
 
 function m(n) {
@@ -286,6 +370,39 @@ export function renderTokenReportSection(report) {
   for (const a of agents) {
     lines.push(`| ${a.agent} | ${a.phase} | ${a.turns} | ${m(a.avgInput)} |`);
   }
+  lines.push("");
+  // F-055 (PROP-31 + PROP-37): one per-agent line with p50/p95 per-request
+  // input + the request counts of the >2M-line turns, and one cachedInput
+  // line (hit rate when populated, definitive negative when always 0/absent).
+  // Legacy windows (no recorded requestCount) render the explicit no-data
+  // line rather than vanishing silently.
+  lines.push(
+    "Per-request input (PROP-31, F-055; per-turn samples: avg request input = input/requestCount, " +
+      "max = the turn's fattest single request; recorded only where requestCount exists):",
+  );
+  lines.push("");
+  const pr = report?.perRequest ?? { present: false, agents: [] };
+  if (pr.agents.length === 0) {
+    lines.push("- (no requestCount data in this window — legacy tokenLog entries)");
+  } else {
+    for (const a of pr.agents) {
+      const over = a.overLine.length
+        ? `; >${m(DEFAULT_DEFECT_INPUT_LINE)} turns: ` + a.overLine.map((t) => `${m(t.input)}/${t.requests} req`).join(", ")
+        : "";
+      lines.push(
+        `- ${a.agent}: per-request input p50 ${m(a.p50)} / p95 ${m(a.p95)} (max ${m(a.max)}), ` +
+          `${a.requests} request(s) in ${a.turns} turn(s)` +
+          over,
+      );
+    }
+  }
+  const cached = report?.cached ?? { populated: false, total: 0, turns: 0, hitRatePct: 0 };
+  lines.push(
+    `- cachedInput (PROP-37): ` +
+      (cached.populated
+        ? `${m(cached.total)} cached-input token(s) on ${cached.turns} turn(s) with the field — hit rate ${cached.hitRatePct}% of window input`
+        : `never populated (0/absent on all ${w.turns} turn(s)) — dahl cache-visibility question: definitive negative for this window`),
+  );
   lines.push("");
   lines.push(
     `Defects (the planner reads this at queue time; nothing acts on it automatically): ` +

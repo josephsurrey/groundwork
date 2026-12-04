@@ -367,3 +367,96 @@ describe("token cost rollup (F-051, PROP-29)", () => {
     expect(r.defects.overLine.map((t) => t.input)).toEqual([3_200_000]);
   });
 });
+
+// --------------------------------------------------------------------
+// F-055 (PROP-31 + PROP-37): per-request observability in the rollup.
+// The committed fixture above is LEGACY-shaped (no requestCount/
+// maxRequestInput/cachedInput); the extended window here mixes new-field
+// entries with a legacy entry so both shapes are exercised in one report.
+// --------------------------------------------------------------------
+describe("per-request + cachedInput rollup (F-055, PROP-31/37)", () => {
+  const EXTENDED = [
+    {
+      at: "2026-12-04T09:00:00.000Z", agent: "gv-builder", feature: "F-055", phase: "build",
+      input: 3_200_000, output: 40_000, reasoning: 10_000, requestCount: 4, maxRequestInput: 2_000_000, cachedInput: 1_600_000,
+    },
+    {
+      at: "2026-12-04T10:00:00.000Z", agent: "gv-builder", feature: "F-055", phase: "build",
+      input: 1_800_000, output: 20_000, reasoning: 5_000, requestCount: 2, maxRequestInput: 1_000_000, cachedInput: 900_000,
+    },
+    {
+      at: "2026-12-04T11:00:00.000Z", agent: "gv-tester", feature: "F-055", phase: "test",
+      input: 2_500_000, output: 30_000, reasoning: 8_000, requestCount: 1, maxRequestInput: 2_500_000, cachedInput: 0,
+    },
+    // Legacy-shaped entry (recorded before F-055): no new fields. Must not
+    // break the rollup (deliverable 4) and contributes no request data.
+    {
+      at: "2026-12-04T12:00:00.000Z", agent: "gv-pm", feature: "F-055", phase: "pm",
+      input: 900_000, output: 10_000, reasoning: 4_000,
+    },
+  ];
+
+  it("per-request aggregates: p50/p95 over the avg-request-input samples, max, request counts, >2M-turn request counts", () => {
+    const r = buildTokenReport(EXTENDED);
+    expect(r.perRequest.agents).toEqual([
+      {
+        agent: "gv-builder",
+        requests: 6,
+        turns: 2,
+        p50: 800_000, // samples 3.2M/4, 1.8M/2 -> sorted [0.8M, 0.9M]; p50 = lower
+        p95: 900_000,
+        max: 2_000_000,
+        overLine: [{ input: 3_200_000, requests: 4 }],
+      },
+      {
+        agent: "gv-tester",
+        requests: 1,
+        turns: 1,
+        p50: 2_500_000,
+        p95: 2_500_000,
+        max: 2_500_000,
+        overLine: [{ input: 2_500_000, requests: 1 }],
+      },
+    ]);
+    expect(r.perRequest.present).toBe(true);
+    // The legacy-shaped pm turn is skipped, never broken.
+    expect(r.perRequest.agents.map((a) => a.agent)).not.toContain("gv-pm");
+  });
+
+  it("cachedInput summary: populated with a window-wide hit rate; the always-0 turn counts as populated-turn evidence", () => {
+    const r = buildTokenReport(EXTENDED);
+    expect(r.cached).toEqual({ populated: true, total: 2_500_000, turns: 3, hitRatePct: 29.8 });
+  });
+
+  it("legacy window: no per-request data and a definitive cachedInput negative", () => {
+    const r = fixtureReport();
+    expect(r.perRequest).toEqual({ present: false, agents: [] });
+    expect(r.cached).toEqual({ populated: false, total: 0, turns: 0, hitRatePct: 0 });
+  });
+
+  it("rendered section: per-agent lines + the cachedInput hit-rate line from the extended window", () => {
+    const text = renderTokenReportSection(buildTokenReport(EXTENDED)).join("\n");
+    expect(text).toContain(
+      "- gv-builder: per-request input p50 0.80M / p95 0.90M (max 2.00M), 6 request(s) in 2 turn(s); >2.00M turns: 3.20M/4 req",
+    );
+    expect(text).toContain(
+      "- gv-tester: per-request input p50 2.50M / p95 2.50M (max 2.50M), 1 request(s) in 1 turn(s); >2.00M turns: 2.50M/1 req",
+    );
+    expect(text).toContain(
+      "- cachedInput (PROP-37): 2.50M cached-input token(s) on 3 turn(s) with the field — hit rate 29.8% of window input",
+    );
+    expect(text).not.toContain("no requestCount data");
+    expect(text).not.toContain("never populated");
+  });
+
+  it("rendered section: the legacy fixture renders the explicit no-data + never-populated lines (nothing broken)", () => {
+    const text = renderTokenReportSection(fixtureReport()).join("\n");
+    expect(text).toContain("(no requestCount data in this window — legacy tokenLog entries)");
+    expect(text).toContain(
+      "- cachedInput (PROP-37): never populated (0/absent on all 15 turn(s)) — dahl cache-visibility question: definitive negative for this window",
+    );
+    // The pre-existing section still renders byte-identically around it.
+    expect(text).toContain("| builder | build | 6 | 2.15M |");
+    expect(text).toContain("input > 2.00M: 2 turn(s)");
+  });
+});
