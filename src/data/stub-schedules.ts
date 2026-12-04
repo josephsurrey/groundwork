@@ -320,7 +320,10 @@ export function createStubSchedules(deps: StubSchedulesDeps): GroundworkSchedule
         if (!created.ok) {
           // The occurrences already materialized stay (append-only); the
           // run id stays re-runnable — the failed occurrence is retried,
-          // the succeeded ones skipped.
+          // the succeeded ones skipped. Progress persists on the error
+          // path too: a first run's mid-loop failure must not lose the
+          // registry, or a re-run would duplicate the succeeded ones.
+          materialized.set(key, done);
           return { ok: false, reason: created.reason, message: created.message };
         }
         done.add(occurrence.scheduledFor);

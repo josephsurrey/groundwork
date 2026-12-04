@@ -4,6 +4,7 @@ import {
   validateScheduleGeneration,
   validateScheduleUpdate,
 } from "./schedule-validation";
+import type { ValidatedScheduleUpdate } from "./schedule-validation";
 import type {
   GroundworkCreateScheduleResult,
   GroundworkGetScheduleResult,
@@ -56,6 +57,38 @@ const SCHEDULE_MESSAGES = {
 
 function isWeekday(value: number): value is GroundworkScheduleWeekday {
   return Number.isInteger(value) && value >= 1 && value <= 7;
+}
+
+/**
+ * The validated update's domain keys are NOT row columns (specialtyTags,
+ * zoneId, seasonStart, seasonEnd, intervalWeeks): spreading them into the
+ * snake_case row update would send unknown fields to PostgREST and write
+ * none of the intended columns (PGRST204 class), so each provided field is
+ * carried across explicitly. Absent fields stay absent — the stored ones
+ * survive (§7.17 correct-forward).
+ */
+function scheduleUpdateToRow(
+  value: ValidatedScheduleUpdate,
+  editedBy: string,
+  editedAt: string,
+): SupabaseScheduleUpdate {
+  const changes: SupabaseScheduleUpdate = {
+    edited_by: editedBy,
+    edited_at: editedAt,
+  };
+  if (value.title !== undefined) changes.title = value.title;
+  if (value.team !== undefined) changes.team = value.team;
+  if (value.specialtyTags !== undefined) {
+    changes.specialty_tags = value.specialtyTags;
+  }
+  if (value.zoneId !== undefined) changes.zone_id = value.zoneId;
+  if (value.seasonStart !== undefined) changes.season_start = value.seasonStart;
+  if (value.seasonEnd !== undefined) changes.season_end = value.seasonEnd;
+  if (value.intervalWeeks !== undefined) {
+    changes.interval_weeks = value.intervalWeeks;
+  }
+  if (value.weekdays !== undefined) changes.weekdays = value.weekdays;
+  return changes;
 }
 
 /**
@@ -268,13 +301,12 @@ export function createSupabaseSchedules(
         return { ok: false, reason: "invalid-input", message: validated.message };
       }
       // §7.17 correct-forward: provided fields overwrite; null clears
-      // team/zoneId; absent tags/weekdays keep the stored ones (the
-      // Partial row shape carries exactly the changed columns).
-      const changes: SupabaseScheduleUpdate = {
-        ...validated.value,
-        edited_by: normalizeIdentity(user.email),
-        edited_at: new Date().toISOString(),
-      };
+      // team/zoneId; absent tags/weekdays keep the stored ones.
+      const changes = scheduleUpdateToRow(
+        validated.value,
+        normalizeIdentity(user.email),
+        new Date().toISOString(),
+      );
       const { error } = await client
         .from("schedules")
         .update(changes)
