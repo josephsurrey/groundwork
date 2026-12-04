@@ -68,10 +68,11 @@ import {
   continuationPrompt,
   optimizerPrompt,
 } from "./lib/prompts.mjs";
-import { existsSync, mkdirSync, cpSync, rmSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, rmSync, writeFileSync, readFileSync, readdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 let MODE = args.includes("--loop") ? "loop" : args.includes("--status") ? "status" : args.includes("--resume") ? "resume" : args.includes("--reset") ? "reset" : "once";
@@ -314,6 +315,106 @@ function tokenRollupSection(state) {
   }
 }
 
+// ---------------------------------------------------------------- startup self-attestation (F-056, PROP-42)
+
+/** Keep the last N startup records (the F-056 spec picks N=10). */
+const STARTUP_RECORDS_KEPT = 10;
+
+/** sha256 of a Buffer, lowercase hex (the F-056 attestation comparison). */
+function sha256Hex(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * F-056 (PROP-42, PROP-24 steps 2-3): startup self-attestation.
+ * On every orchestrator start, hash the EXECUTING copy of this script and the
+ * merged repo copy (devteam/worktree/devteam/scripts/run.mjs) and record both
+ * plus a matchesRepo boolean in state/orchestrator-startup.json — one record
+ * per start, last 10 kept. Size+hash based, never mtime (mtime flapped in the
+ * 2026-12-03 partial re-sync evidence). A missing repo copy is logged as
+ * repoCopyMissing and recorded with matchesRepo null — never guessed.
+ * Warn-only: this NEVER refuses to start (deliverable 3); it does not replace
+ * PROP-24 step 1 (human re-sync + restart), which stays on the human lane.
+ * Context follows the getVerdict injection pattern; tests pass temp paths.
+ */
+export function attestOrchestratorStart(context = {}) {
+  const cfg = context.config ?? config;
+  const logFn = context.log ?? log;
+  const executingPath = context.executingPath ?? fileURLToPath(import.meta.url);
+  const repoPath = context.repoPath ?? join(cfg.tree, "devteam", "scripts", "run.mjs");
+  const recordsPath = context.recordsPath ?? join(cfg.state, "orchestrator-startup.json");
+  const executing = readFileSync(executingPath); // we ARE the executing copy — it must exist
+  const record = {
+    at: context.at ?? new Date().toISOString(),
+    executingPath,
+    executingBytes: executing.length,
+    executingSha256: sha256Hex(executing),
+  };
+  if (!existsSync(repoPath)) {
+    // No baseline to compare against: record the miss, never guess hashes.
+    record.repoPath = repoPath;
+    record.repoCopyMissing = true;
+    record.matchesRepo = null;
+    logFn(`repoCopyMissing: no repo copy at ${repoPath} — startup self-attestation has no baseline.`);
+  } else {
+    const repo = readFileSync(repoPath);
+    record.repoPath = repoPath;
+    record.repoBytes = repo.length;
+    record.repoSha256 = sha256Hex(repo);
+    record.matchesRepo = record.executingBytes === record.repoBytes && record.executingSha256 === record.repoSha256;
+  }
+  const records = readJsonIfExists(recordsPath, []);
+  writeJsonAtomic(recordsPath, [...(Array.isArray(records) ? records : []), record].slice(-STARTUP_RECORDS_KEPT));
+  return record;
+}
+
+/** F-056: the most recent startup record, or null (missing/corrupt file). */
+export function latestStartupRecord(recordsPath = join(config.state, "orchestrator-startup.json")) {
+  const records = readJsonIfExists(recordsPath, []);
+  if (!Array.isArray(records)) return null;
+  return records.at(-1) ?? null;
+}
+
+/**
+ * F-056: the stale-orchestrator defect line for the report lane, or null.
+ * Exact matchesRepo false only — a missing baseline (repoCopyMissing, matchesRepo
+ * null) produces no defect line (never guess).
+ */
+export function staleOrchestratorDefectLine(record) {
+  if (record?.matchesRepo !== false) return null;
+  return `executing orchestrator ${record.executingBytes} B ≠ repo ${record.repoBytes} B; breakers inactive`;
+}
+
+/**
+ * F-056 (PROP-42) deliverable 2: at the phase boundary (before spawning a new
+ * feature session), append ONE defect line to the existing report lane (F-051's
+ * MORNING-REVIEW rollup carrier). WARN-ONLY: the mismatch's only effects are a
+ * log line and the report line — there is deliberately no exit/refusal/halt
+ * path (deliverable 3). writeMorningReview re-injects the line on regeneration
+ * (below), so the flag survives the next milestone rewrite.
+ */
+export function flagStaleOrchestrator(context = {}) {
+  const cfg = context.config ?? config;
+  const logFn = context.log ?? log;
+  const record = context.record ?? latestStartupRecord();
+  const line = staleOrchestratorDefectLine(record);
+  if (!line) return null;
+  logFn(`STALE ORCHESTRATOR (F-056, PROP-42): ${line}`);
+  try {
+    const reportPath = join(cfg.devteam, "MORNING-REVIEW.md");
+    if ((context.exists ?? existsSync)(reportPath)) {
+      (context.append ?? ((p, t) => appendFileSync(p, t, "utf8")))(
+        reportPath,
+        `\n- ORCHESTRATOR STALENESS (F-056, PROP-42): ${line}\n`,
+        "utf8",
+      );
+    }
+  } catch (err) {
+    logFn(`  stale-orchestrator report append failed (best effort): ${err?.message ?? err}`);
+  }
+  return line;
+}
+
 /** Regenerate MORNING-REVIEW.md in the devteam root after every milestone of progress. */
 function writeMorningReview(state, extraNote) {
   const q = loadQueue();
@@ -366,6 +467,11 @@ function writeMorningReview(state, extraNote) {
   }
   // F-051 (PROP-29): token cost accounting rollup over the capped tokenLog.
   lines.push(...tokenRollupSection(state));
+  // F-056 (PROP-42): the stale-executing-orchestrator defect line rides the
+  // F-051 rollup carrier, so a regeneration never silently drops the flag
+  // set at the phase boundary (deliverable 2).
+  const staleLine = staleOrchestratorDefectLine(latestStartupRecord());
+  if (staleLine) lines.push(`- ORCHESTRATOR STALENESS (F-056, PROP-42): ${staleLine}`, "");
   lines.push("");
   lines.push("## Promote reviewed work into your repo");
   lines.push("```cmd");
@@ -1451,6 +1557,15 @@ async function optimizerPass(state) {
 // ---------------------------------------------------------------- modes
 
 async function main() {
+  // F-056 (PROP-42): startup self-attestation — every start records the
+  // executing copy's byte length + sha256 against the merged repo copy in
+  // state/orchestrator-startup.json. Warn-only best effort: a failure here
+  // must never block the pipeline (deliverable 3).
+  try {
+    attestOrchestratorStart();
+  } catch (err) {
+    log(`startup self-attestation failed (best effort): ${err?.message ?? err}`);
+  }
   if (MODE === "status") {
     const s = loadState();
     const q = loadQueue();
@@ -1683,6 +1798,11 @@ async function main() {
         log("No actionable features.");
         break;
       }
+
+      // F-056 (PROP-42): phase boundary — before spawning a new feature
+      // session, surface a stale executing orchestrator in the report lane
+      // (warn-only; the attestation's matchesRepo false is the trigger).
+      flagStaleOrchestrator();
 
       const ok = await runFeature(s, feature);
       s.cyclesDone++;
