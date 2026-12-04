@@ -23,6 +23,12 @@
 // (F-037 note N-2's same-commit rule). m4.md needed no change: its PROP-5
 // checklist line was already in place and the F-038 verdict/test report
 // record no m4.md correction.
+// F-053 (M5 stage checkpoint, PROP-38) did the same for M5 — the M5-complete
+// dated-stamp state (stamp 2026-12-04, M6 next with F-062..F-066 queued), the
+// PROP-38 compact-form guard for the amendment record (every entry ≤2 lines
+// with a pointer; whole file ≤7168 B), the F-046 ratification pin (the
+// "pending gv-pm review" state resolved 2026-12-04), the 2026-12-04
+// design-doc M5 checkpoint entries, and the m5.md guard below.
 //
 // All assertions are on file text (docs and the repo tree) — no image or PDF
 // file is read by these tests (text-only working agreement).
@@ -180,24 +186,24 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(guide).toContain("## Phone check");
   });
 
-  it("AGENTS.md current state carries the dated stamp, the M4-complete record, and the M5 queue (F-004 AC5, updated by F-006, F-016, F-026, and F-040)", () => {
+  it("AGENTS.md current state carries the dated stamp, the M5-complete record, and the M6 queue (F-004 AC5, updated by F-006, F-016, F-026, F-040, and F-053)", () => {
     const agents = read("AGENTS.md");
     const state = agents.slice(agents.indexOf("## Current state"));
     // PROP-5 convention (F-016): the section opens with a dated stamp that
-    // records the M4 stage-review pass. Whitespace-tolerant: the doc
+    // records the M5 stage-review pass. Whitespace-tolerant: the doc
     // hard-wraps prose mid-phrase.
-    expect(state).toMatch(/State\s+as\s+of\s+2026-12-03/);
-    expect(state).toMatch(/M4\s+\(Offline\s+sync\)\s+complete/);
-    expect(state).toMatch(/M4\s+stage\s+review\s+PASSED/);
-    expect(state).toMatch(/F-038\s+pm-verdict\s+`nextStageOk:\s*true`/);
-    // The M1/M2/M3 dated records survive (F-004 AC5), as do the guide pointers.
+    expect(state).toMatch(/State\s+as\s+of\s+2026-12-04/);
+    expect(state).toMatch(/M5\s+\(Map\s+&\s+zones\)\s+complete/);
+    expect(state).toMatch(/M5\s+stage\s+review\s+PASSED/);
+    expect(state).toMatch(/F-050\s+pm-verdict\s+`nextStageOk:\s*true`/);
+    // The M1–M4 dated records survive (F-004 AC5), as do the guide pointers.
     expect(state).toMatch(/2026-11-30/);
-    expect(state).toMatch(/stage\s+review\s+passed\s+2026-12-01/);
+    expect(state).toMatch(/passed\s+2026-12-01/);
     expect(state).toContain("docs/testing/m1.md");
     expect(state).toContain("docs/testing/m2.md");
     expect(state).toContain("docs/testing/m3.md");
     expect(state).toContain("docs/testing/m4.md");
-    // The M2/M3/M4 feature ranges stay recorded as done; all infra batches noted.
+    // The M2/M3/M4/M5 feature ranges stay recorded as done; all infra batches noted.
     expect(state).toContain("F-007..F-012");
     expect(state).toContain("F-021..F-024");
     expect(state).toContain("F-025");
@@ -205,19 +211,18 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
     expect(state).toContain("F-013..F-015");
     expect(state).toContain("F-018..F-020");
     expect(state).toContain("F-027..F-032");
-    // M5 (Map & zones) is named the next milestone: queued F-045..F-050,
-    // with interleaved infra F-041..F-044 (workspace queue).
-    expect(state).toMatch(/M5\s+\(Map\s+&\s+zones\)/);
     expect(state).toContain("F-045..F-050");
     expect(state).toContain("F-041..F-044");
+    // M6 (Scheduling) is named the next milestone: queued F-062..F-066.
+    expect(state).toMatch(/M6\s+\(Scheduling\)/);
+    expect(state).toContain("F-062..F-066");
     // Absent-milestone list keeps its forward honesty (no silent promises);
-    // with M5 now next, the absent list starts at M6.
-    expect(state).toMatch(/scheduling\s+\(M6\)/);
+    // with M6 now next, the absent list starts at M7.
     expect(state).toMatch(/notifications\s+push\/email\s+\(M7\)/);
     expect(state).toMatch(/reporting\s+\(M8\)/);
   });
 
-  it("AGENTS.md Current state BEGINS with the dated stamp line (F-016 AC2, refreshed by F-026 for M3 and F-040 for M4)", () => {
+  it("AGENTS.md Current state BEGINS with the dated stamp line (F-016 AC2, refreshed by F-026 for M3, F-040 for M4, and F-053 for M5)", () => {
     const agents = read("AGENTS.md");
     const state = agents.slice(agents.indexOf("## Current state"));
     // AC2 says the section begins with the dated stamp — the previous pin
@@ -227,13 +232,13 @@ describe("M1 evidence-pack doc guards (F-005)", () => {
       .split("\n")
       .slice(1)
       .find((line) => line.trim().length > 0) ?? "").trim();
-    expect(firstLine).toMatch(/^State as of 2026-12-03/);
-    // The stamp paragraph (everything before the "Done so far" record) names
-    // the M4-complete + M4-passed record and its F-038 source.
-    const stamp = state.split("Done so far")[0] ?? "";
-    expect(stamp).toMatch(/M4\s+\(Offline\s+sync\)\s+complete/);
-    expect(stamp).toMatch(/M4\s+stage\s+review\s+PASSED/);
-    expect(stamp).toMatch(/F-038\s+pm-verdict\s+`nextStageOk:\s*true`/);
+    expect(firstLine).toMatch(/^State as of 2026-12-04/);
+    // The stamp paragraph (everything before the "Done:" record) names
+    // the M5-complete + M5-passed record and its F-050 source.
+    const stamp = state.split("Done:")[0] ?? "";
+    expect(stamp).toMatch(/M5\s+\(Map\s+&\s+zones\)\s+complete/);
+    expect(stamp).toMatch(/M5\s+stage\s+review\s+PASSED/);
+    expect(stamp).toMatch(/F-050\s+pm-verdict\s+`nextStageOk:\s*true`/);
   });
 
   it("m1 guide step-4 row-count nit is fixed and the live-adapter-path note is present (F-006 AC3)", () => {
@@ -622,6 +627,138 @@ describe("M4 manual testing guide doc guard (F-037)", () => {
     expect(amendments).toMatch(
       /accepted\s+by\s+gv-pm\s+\(PM\s+verdict,\s+F-037\)/,
     );
+  });
+});
+
+describe("M5 stage checkpoint doc guards (F-053)", () => {
+  const agents = read("AGENTS.md");
+  const amendmentStart = agents.indexOf("## Amendment record");
+  const amendments = agents.slice(amendmentStart);
+
+  it("PROP-38: every amendment-record entry is ≤2 physical lines and carries a pointer to a full-narrative artifact (AC 2)", () => {
+    expect(amendmentStart).toBeGreaterThan(-1);
+    // Reassemble entries: a new entry starts at a "- **" bullet; its wrapped
+    // continuation lines belong to the same entry. Preamble lines before the
+    // first bullet are not entries.
+    const entries = agents
+      .slice(amendmentStart)
+      .split("\n")
+      .reduce<{ lines: number; text: string }[]>((acc, line) => {
+        if (line.startsWith("- **")) acc.push({ lines: 1, text: line });
+        else if (acc.length > 0 && line.trim().length > 0) {
+          acc[acc.length - 1].lines += 1;
+          acc[acc.length - 1].text += `\n${line}`;
+        }
+        return acc;
+      }, []);
+    expect(entries.length).toBeGreaterThanOrEqual(18);
+    for (const entry of entries) {
+      expect(entry.lines, entry.text).toBeLessThanOrEqual(2);
+      // A pointer: an explicit artifact path or a 7-hex commit hash.
+      expect(entry.text, entry.text).toMatch(
+        /(features\/F-\d+|devteam\/|docs\/|src\/|pm-verdict|INDEX\.md|[0-9a-f]{7})/,
+      );
+    }
+  });
+
+  it("PROP-38: worktree AGENTS.md stays ≤7168 B (the checkpoint target; PROP-40's ~10 KB revisit threshold applies only if the record regrows)", () => {
+    const bytes = readFileSync(new URL("AGENTS.md", repoRoot));
+    expect(bytes.byteLength).toBeLessThanOrEqual(7168);
+  });
+
+  it("the five F-053 checkpoint entries (a)-(e) are present, dated 2026-12-04, and the F-046 entry's 'pending gv-pm review' state is resolved (AC 2, AC 3)", () => {
+    // (a) F-046 ratification transcription; AC 3: a dated entry records it.
+    expect(amendments).toMatch(/2026-12-04\s+—\s+F-046\s+ratification/);
+    expect(amendments).toMatch(/RATIFIED\s+2026-12-04\s+—\s+see\s+F-050/);
+    // (b) F-049 pm-verdict ratifications transcribed (suite consolidation +
+    // the e2e helper-reconciliation commit).
+    expect(amendments).toMatch(/F-049\s+ratifications\s+transcribed/);
+    expect(amendments).toMatch(/suite\s+consolidation/);
+    expect(amendments).toMatch(/67fedd0/);
+    // (c) the F-050 record-keeping note; (d) the PROP-17 team-side line;
+    // (e) the amendment-record trim announcement itself.
+    expect(amendments).toMatch(/F-050\s+M5\s+stage-review\s+record/);
+    expect(amendments).toMatch(/2026-12-04\s+—\s+PROP-17\s+\(team-side\)/);
+    expect(amendments).toMatch(/2026-12-04\s+—\s+PROP-38/);
+    // AC 3, negative half: the F-046 entry no longer stands pending.
+    expect(amendments).not.toMatch(/F-046 \(E2E\)[^*]*pending gv-pm review/);
+  });
+
+  it("design doc amendment record carries the dated 2026-12-04 M5 checkpoint entries (AC 5: the F-050 stage pass + the F-045 design-doc-relevant ratifications; the F-047 entry's pending flag is resolved)", () => {
+    const doc = read("docs/superpowers/specs/2026-11-29-groundwork-design.md");
+    const sectionStart = doc.indexOf("## Amendment record");
+    expect(sectionStart).toBeGreaterThan(-1);
+    const designAmendments = doc.slice(sectionStart);
+    expect(designAmendments).toMatch(
+      /2026-12-04\s+—\s+\(F-050,\s+M5\s+stage\s+review\)/,
+    );
+    expect(designAmendments).toMatch(
+      /2026-12-04\s+—\s+\(F-045,\s+M5\s+zones\s+seam\)/,
+    );
+    expect(designAmendments).toMatch(/features\/F-050\/pm-verdict\.json/);
+    expect(designAmendments).toMatch(/features\/F-045\//);
+    // The F-047 image-only entry no longer stands pending, and the mojibake
+    // in its em-dashes and section signs is repaired.
+    expect(designAmendments).toMatch(
+      /RATIFIED\s+2026-12-04\s+—\s+see\s+features\/F-047\/pm-verdict\.json/,
+    );
+    expect(designAmendments).not.toMatch(/Â§|â€/);
+  });
+});
+
+describe("M5 manual testing guide doc guard (F-053)", () => {
+  it("m5.md covers the delivered M5 surfaces with the confirmed UI texts and keeps the stub-honesty notes (AC 6)", () => {
+    const guide = read("docs/testing/m5.md");
+    for (const heading of [
+      "## Before you start",
+      "## Part A — Zones as the property manager (Pat)",
+      "## Part B — The map screen: attribution, tiles, view-only",
+      "## Part C — The map-image overlay (Pat)",
+      "## Part D — Putting a task in a zone (capture + assignment)",
+      "## When something looks wrong",
+      "## Gates and E2E",
+      "## Human must-check",
+      "## Review checklist (for the team)",
+    ]) {
+      expect(guide).toContain(heading);
+    }
+    // The step confirmations quoted in the guide are the shipped UI texts
+    // (MapScreen.tsx / CaptureScreen.tsx, pinned by their unit tests).
+    expect(guide).toContain("Zone saved");
+    expect(guide).toContain("Villa saved");
+    expect(guide).toContain("Zone updated");
+    expect(guide).toContain("Map overlay uploaded");
+    expect(guide).toContain("Suggested: Bowling green");
+    expect(guide).toContain("Map tiles unavailable");
+    // The ratified F-047 decision: overlays are image-only, PDF refused with
+    // the visible message (src/data/overlay-types.ts).
+    expect(guide).toContain("PNG, JPEG or WebP");
+    // Stub honesty: zones are session-only; the overlay survives a reload.
+    expect(guide).toMatch(/do\s+not\s+survive\s+a\s+page\s+reload/);
+    expect(guide).toMatch(/overlay\s+does\s+survive\s+a\s+reload/);
+    // The retired-zone correct-forward invariant from the user side (E2E
+    // capture-zone-retired-excluded): a retired zone stops being offered in
+    // the capture picker.
+    expect(guide).toMatch(
+      /retired\s+zone\s+is\s+no\s+longer\s+offered\s+in\s+the\s+capture\s+picker/,
+    );
+  });
+
+  it("m5.md keeps its human-must-check field pass: the five async items listed for Joseph (F-050 verdict note 5, the §7.13 routine)", () => {
+    const guide = read("docs/testing/m5.md");
+    expect(guide.indexOf("## Human must-check")).toBeGreaterThan(-1);
+    const section = guide.slice(guide.indexOf("## Human must-check"));
+    for (const item of [
+      "GPS suggestion on a real phone",
+      "Real satellite tiles on the phone",
+      "Tile failure in the field",
+      "Overlay with a real plan photo",
+      "Offline capture-with-zone field pass",
+    ]) {
+      expect(section).toContain(item);
+    }
+    // Routine, not a blocker.
+    expect(section).toMatch(/routine,\s*not\s+a\s+blocker/);
   });
 });
 

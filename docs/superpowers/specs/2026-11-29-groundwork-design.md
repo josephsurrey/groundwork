@@ -526,17 +526,37 @@ enforces).
   within this feature's remit is the timeout headroom above; the queued
   infra recommendation (serial/advisory-coverage `--maxWorkers=1` or a
   retry, PM verdict 2026-12-03) stands for the coverage run.
-- **2026-12-03 â€” F-047 (M5 overlay tracing is image-only): PNG/JPEG/WebP
-  overlays; PDF support deferred.** Â§7.6 says the PM "draws zones and villas
-  over an image or PDF of the village map" and Â§10.2 lists the marked-up
+- **2026-12-03 — F-047 (M5 overlay tracing is image-only): PNG/JPEG/WebP
+  overlays; PDF support deferred.** §7.6 says the PM "draws zones and villas
+  over an image or PDF of the village map" and §10.2 lists the marked-up
   map file as an open input; M5's delivered mechanism accepts image files
   only (png/jpg/webp, `OVERLAY_MIME_ALLOWLIST`) and refuses everything else
-  â€” including a `.pdf` selection â€” with the visible image-only message
+  — including a `.pdf` selection — with the visible image-only message
   ("Overlays support PNG, JPEG, or WebP images only (PDF is not supported
   yet)"). PDF support is deferred: it needs a rasterizing dependency (a
   page-image step before upload) that does not belong in an M5 incremental
-  feature, and Â§7.6's "image/PDF" is narrowed for M5 to image-only. The
+  feature, and §7.6's "image/PDF" is narrowed for M5 to image-only. The
   refusal is deliberately informative (deliverable 6), not silent.
-  Revisit when the village's actual map file is known â€” if it is PDF-only,
+  Revisit when the village's actual map file is known — if it is PDF-only,
   rasterization-on-upload becomes its own feature. Flagged by gv-builder
-  (F-047 build report, deliverable 5); pending gv-pm review.
+  (F-047 build report, deliverable 5); RATIFIED 2026-12-04 — see
+  features/F-047/pm-verdict.json. (This entry's em-dashes and section signs
+  were mojibake-corrupted; fixed 2026-12-04 at the M5 stage checkpoint, F-053.)
+- **2026-12-04 — (F-050, M5 stage review) M5 stage checkpoint:** stage review
+  PASSED — the verification pass ran the complete AC walk for F-045..F-048,
+  closed its one real gap with a committed test, and recorded all five gates
+  green plus E2E 52 scenarios / 524 checks / 0 failed after the last code
+  edit; `nextStageOk: true`. M5 shipped the zones seam + RLS (migration 0004,
+  no delete policy per §7.17), the map screen with the Esri attribution,
+  overlay tracing (image-only per the F-047 ratification above), and
+  task→zone assignment; the manual guide is docs/testing/m5.md; the async
+  field pass (m5.md human-must-check items 1–5) stays Joseph's routine §7.13
+  review. §8's stage-review obligation is met; next milestone M6
+  (Scheduling), queued F-062..F-066. Source: features/F-050/pm-verdict.json.
+- **2026-12-04 — (F-045, M5 zones seam) design-doc-relevant gv-pm
+  ratifications transcribed:** zone drawing is PM-only (§7.6; no lead-role
+  gate — §7.2's roles stand as designed); zones are online-managed (§7.9's
+  offline operations exclude zone CRUD — offline zone operations refuse up
+  front and none ride the outbox); zones RLS migration 0004 follows the
+  0001/0002 pattern with deliberately no delete policy (§7.17
+  correct-forward); retired zones stay editable. Source: features/F-045/.
