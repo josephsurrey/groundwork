@@ -55,10 +55,12 @@ function filesWithJsdomPragma(): string[] {
 }
 
 // The F-029 classification: suites that render React or touch browser
-// globals stay jsdom; everything else runs in node. data/stub.test.ts stays
-// jsdom because two of its tests exercise the real localStorage global
-// (absent in node without --localstorage-file, so those tests would newly
-// skip in node — an environment-dependent skip F-029's AC1 forbids).
+// globals stay jsdom; everything else runs in node. src/data/stub-auth.test.ts
+// (the F-059 split of data/stub.test.ts) stays jsdom because two of its tests
+// exercise the real localStorage global (absent in node without
+// --localstorage-file, so those tests would newly skip in node — an
+// environment-dependent skip F-029's AC1 forbids); the task suites that
+// moved out in the same split inject map-backed storage and run in node.
 // F-036 adds src/SyncStatus.test.tsx (renders React components) to the set.
 // F-046 adds src/MapScreen.test.tsx (renders React components) to the set.
 const EXPECTED_JSDOM_SUITES = [
@@ -71,7 +73,7 @@ const EXPECTED_JSDOM_SUITES = [
   "src/RecentTasks.test.tsx",
   "src/SyncStatus.test.tsx",
   "src/TaskDetailScreen.test.tsx",
-  "src/data/stub.test.ts",
+  "src/data/stub-auth.test.ts",
 ].sort();
 
 describe("vitest environment scoping (F-029, PROP-5)", () => {
@@ -87,7 +89,7 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(config).not.toMatch(/environmentMatchGlobs/);
   });
 
-  it("the jsdom pragma set is exactly the F-029 classification plus F-036's SyncStatus: 8 component suites + data/stub (localStorage)", () => {
+  it("the jsdom pragma set is exactly the F-029 classification plus F-036/F-046's component suites and the F-059 split of data/stub (localStorage)", () => {
     expect(filesWithJsdomPragma()).toEqual(EXPECTED_JSDOM_SUITES);
   });
 
