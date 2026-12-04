@@ -8,7 +8,7 @@ import { parseCLI } from "vitest/node";
 // coverage block must agree — spec acceptance criterion 2 is explicitly
 // cross-checkable ("doc number == config number") — the coverage script and
 // devDependency must exist, the config must keep its measured-floor shape,
-// vitest must stay version-matched with @vitest/coverage-v8, and the
+// vitest must stay version-matched with @vitest/coverage-istanbul, and the
 // baseline doc must carry the dated note and the honest-interpretation
 // notes the spec requires. If any of these drift, the suite fails instead
 // of the baseline silently rotting.
@@ -51,7 +51,7 @@ function docMeasuredLines(): number {
 }
 
 describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
-  it("package.json has the coverage script and the @vitest/coverage-v8 devDependency", () => {
+  it("package.json has the coverage script and the @vitest/coverage-istanbul devDependency", () => {
     const raw = read("package.json");
     const pkg = JSON.parse(raw) as {
       scripts: Record<string, string>;
@@ -60,7 +60,7 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
     // F-054 (PROP-41): the script pins --maxWorkers=1 — serial coverage runs
     // are deterministic on this machine (parallel runs flake, F-045 note).
     expect(pkg.scripts.coverage).toBe("vitest run --coverage --maxWorkers=1");
-    expect(pkg.devDependencies["@vitest/coverage-v8"]).toBeDefined();
+    expect(pkg.devDependencies["@vitest/coverage-istanbul"]).toBeDefined();
   });
 
   it("the pinned coverage script parses to a serial run (maxWorkers=1) via vitest's own CLI parser (F-054)", () => {
@@ -77,20 +77,22 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
     expect(parsed.options.maxWorkers).toBe(1);
   });
 
-  it("the lockfile resolves vitest and @vitest/coverage-v8 to the SAME version (matched, no mixed-versions warning)", () => {
+  it("the lockfile resolves vitest and @vitest/coverage-istanbul to the SAME version (matched, no mixed-versions warning)", () => {
     const lock = read("pnpm-lock.yaml");
     const vitest = lock.match(/^  vitest@(\d+\.\d+\.\d+):/m);
-    const coverageV8 = lock.match(/^  '@vitest\/coverage-v8@(\d+\.\d+\.\d+)':/m);
+    const coverageIstanbul = lock.match(
+      /^  '@vitest\/coverage-istanbul@(\d+\.\d+\.\d+)':/m,
+    );
     expect(vitest, "lockfile vitest package entry").not.toBeNull();
-    expect(coverageV8, "lockfile @vitest/coverage-v8 package entry").not.toBeNull();
-    expect(coverageV8![1]).toBe(vitest![1]);
+    expect(coverageIstanbul, "lockfile @vitest/coverage-istanbul package entry").not.toBeNull();
+    expect(coverageIstanbul![1]).toBe(vitest![1]);
   });
 });
 
 describe("coverage config shape (F-015 deliverable 2)", () => {
-  it("vite.config.ts uses the v8 provider with text + html reporters", () => {
+  it("vite.config.ts uses the istanbul provider with text + html reporters", () => {
     const config = read("vite.config.ts");
-    expect(config).toMatch(/provider:\s*"v8"/);
+    expect(config).toMatch(/provider:\s*"istanbul"/);
     expect(config).toMatch(/reporter:\s*\[\s*"text",\s*"html"\s*\]/);
   });
 
@@ -104,8 +106,9 @@ describe("coverage config shape (F-015 deliverable 2)", () => {
 
   it("reports to a gitignored directory so the v8 HTML reporter's PNG assets never enter the repo tree", () => {
     const config = read("vite.config.ts");
-    // The v8 HTML reporter always emits favicon.png / sort-arrow-sprite.png
-    // next to the report; reportsDirectory must live under node_modules/
+    // The istanbul HTML reporter always emits favicon.png /
+    // sort-arrow-sprite.png next to the report; reportsDirectory must live
+    // under node_modules/
     // (gitignored, and skipped by the F-005 text-only repo guard's walk) so
     // the generated assets never land in the scanned repo tree or in git.
     expect(config).toMatch(/reportsDirectory:\s*"node_modules\/\.coverage"/);
