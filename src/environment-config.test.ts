@@ -63,11 +63,13 @@ function filesWithJsdomPragma(): string[] {
 // moved out in the same split inject map-backed storage and run in node.
 // F-036 adds src/SyncStatus.test.tsx (renders React components) to the set.
 // F-046 adds src/MapScreen.test.tsx (renders React components) to the set.
+// F-060 adds src/CaptureZoneMap.test.tsx (renders React components) to the set.
 const EXPECTED_JSDOM_SUITES = [
   "src/AccountsScreen.test.tsx",
   "src/App.test.tsx",
   "src/BoardScreen.test.tsx",
   "src/CaptureScreen.test.tsx",
+  "src/CaptureZoneMap.test.tsx",
   "src/LoginScreen.test.tsx",
   "src/MapScreen.test.tsx",
   "src/RecentTasks.test.tsx",
@@ -89,7 +91,7 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(config).not.toMatch(/environmentMatchGlobs/);
   });
 
-  it("the jsdom pragma set is exactly the F-029 classification plus F-036/F-046's component suites and the F-059 split of data/stub (localStorage)", () => {
+  it("the jsdom pragma set is exactly the F-029 classification plus F-036/F-046/F-060's component suites and the F-059 split of data/stub (localStorage)", () => {
     expect(filesWithJsdomPragma()).toEqual(EXPECTED_JSDOM_SUITES);
   });
 
