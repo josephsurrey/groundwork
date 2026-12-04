@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { STUB_FIXTURE_PASSWORD, createStubData, type StubStorage } from "./stub";
 import type { GroundworkNewSchedule } from "./schedule-types";
-import type { GroundworkConnectivity } from "./types";
+import { createStubSchedules } from "./stub-schedules";
+import type {
+  GroundworkConnectivity,
+  GroundworkNewTask,
+  GroundworkTask,
+} from "./types";
 
 /** Map-backed storage for deterministic control over persistence. */
 function fakeStorage(): StubStorage {
@@ -264,6 +269,75 @@ describe("stub schedules (F-062, spec AC 1/2/3/4/5)", () => {
     expect(recent.tasks.filter((task) => task.scheduleId === id)).toHaveLength(
       4,
     );
+  });
+
+  it("a first run's mid-loop createTask failure persists progress; the re-run skips the succeeded occurrences (AC 3 idempotence, error path)", async () => {
+    // The full stub's createTask cannot fail on valid input, so the
+    // error-path pin drives the slice directly with an injectable
+    // createTask (same deps the full stub wires).
+    const calls: GroundworkNewTask[] = [];
+    const slice = createStubSchedules({
+      currentUser: () => ({
+        email: PM,
+        displayName: "Pat Manager",
+        role: "property-manager",
+        enabled: true,
+      }),
+      now: () => "2026-12-05T09:00:00.000Z",
+      connectivity: manualConnectivity(true),
+      async createTask(input) {
+        calls.push(input);
+        // Fail the second occurrence of the first run (after one success).
+        if (calls.length === 2) {
+          return {
+            ok: false as const,
+            reason: "unavailable" as const,
+            message: "The task service is unavailable",
+          };
+        }
+        return {
+          ok: true as const,
+          task: {
+            id: `task-${calls.length}`,
+            scheduledFor: input.scheduledFor,
+          } as unknown as GroundworkTask,
+        };
+      },
+    });
+    const created = await slice.createSchedule(SEASON);
+    if (!created.ok) throw new Error("createSchedule refused a valid schedule");
+    const input = {
+      scheduleId: created.schedule.id,
+      fromDate: "2026-03-02",
+      toDate: "2026-03-23",
+    };
+    const first = await slice.runScheduleGeneration({
+      ...input,
+      runId: "run-fixed",
+    });
+    expect(first).toMatchObject({ ok: false, reason: "unavailable" });
+    expect(calls).toHaveLength(2);
+    // The re-run on the SAME run id must skip 03-02 (materialized in the
+    // failed run) — without the error-path registry write it would
+    // duplicate 03-02 and generate four instead of the remaining three.
+    const rerun = await slice.runScheduleGeneration({
+      ...input,
+      runId: "run-fixed",
+    });
+    expect(rerun).toMatchObject({
+      ok: true,
+      runId: "run-fixed",
+      skipped: 1,
+    });
+    if (!rerun.ok) return;
+    expect(rerun.generated.map((task) => task.scheduledFor)).toEqual([
+      "2026-03-09",
+      "2026-03-16",
+      "2026-03-23",
+    ]);
+    expect(
+      calls.filter((task) => task.scheduledFor === "2026-03-02"),
+    ).toHaveLength(1);
   });
 
   it("generation clips to the season window and honours the interval (AC 3 window bounds)", async () => {

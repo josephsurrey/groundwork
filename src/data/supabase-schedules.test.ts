@@ -194,6 +194,7 @@ function mockClient(
     client,
     createClient: vi.fn(() => client),
     scheduleInsert,
+    scheduleUpdate,
     scheduleRows,
     taskRows,
     eventRows,
@@ -287,6 +288,57 @@ describe("supabase schedules adapter (F-062, mocked client)", () => {
     ).toMatchObject({ ok: false, reason: "unauthorized" });
     expect(mock.scheduleInsert).not.toHaveBeenCalled();
     expect(mock.scheduleRows).toHaveLength(0);
+  });
+
+  it("updateSchedule writes the snake_case columns — the domain keys are not columns — and the persisted row carries the edit (AC 1)", async () => {
+    const { layer, mock } = signedInLayer(pmSession());
+    const created = await layer.schedules.createSchedule(SEASON);
+    if (!created.ok) throw new Error("create refused a valid schedule");
+    const updated = await layer.schedules.updateSchedule(created.schedule.id, {
+      title: "Rose feeding",
+      team: null,
+      specialtyTags: ["roses", "feed"],
+      zoneId: "zone-1",
+      seasonStart: "2026-04-06",
+      seasonEnd: "2026-04-27",
+      intervalWeeks: 2,
+      weekdays: [2],
+    });
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    const changes = mock.scheduleUpdate.mock.calls[0]?.[0] as SupabaseScheduleUpdate;
+    // A camelCase spread would send unknown fields to PostgREST and write
+    // none of the intended columns (PGRST204 class) — every key below is a
+    // real snake_case column, and no camelCase key rides along.
+    expect(changes).toMatchObject({
+      title: "Rose feeding",
+      team: null,
+      specialty_tags: ["roses", "feed"],
+      zone_id: "zone-1",
+      season_start: "2026-04-06",
+      season_end: "2026-04-27",
+      interval_weeks: 2,
+      weekdays: [2],
+      edited_by: "pm@groundwork.test",
+    });
+    expect(
+      Object.keys(changes).filter((key) => /[A-Z]/.test(key)),
+    ).toEqual([]);
+    // The persisted row reflects the edit (not just the response body).
+    expect(mock.scheduleRows[0]).toMatchObject({
+      title: "Rose feeding",
+      team: null,
+      specialty_tags: ["roses", "feed"],
+      zone_id: "zone-1",
+      season_start: "2026-04-06",
+      season_end: "2026-04-27",
+      interval_weeks: 2,
+      weekdays: [2],
+    });
+    expect(updated.schedule.team).toBeUndefined();
+    expect(updated.schedule.specialtyTags).toEqual(["roses", "feed"]);
+    expect(updated.schedule.zoneId).toBe("zone-1");
+    expect(updated.schedule.seasonStart).toBe("2026-04-06");
   });
 
   it("offline: schedule CRUD + generation refuse `unavailable` up front, no request attempted (AC 5)", async () => {
