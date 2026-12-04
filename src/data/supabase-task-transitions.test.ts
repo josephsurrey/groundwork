@@ -498,3 +498,105 @@ describe("supabase task transitions — online failure paths (F-061, PROP-35)", 
     expect(inserted?.payload).toEqual({ team: "lawn", specialtyTags: [] });
   });
 });
+
+// gv-tester adversarial pins (F-061): the offline SUCCESS paths the refusal
+// tests above leave unpinned. Offline claim/release/complete are the field
+// workflow (§7.9, F-033): they apply locally and queue pending, and the
+// network is never attempted — a regression that "optimizes" an offline
+// transition into a network write must fail here. The completion pins also
+// pin the blobRef contract the F-035 flush replays from.
+describe("supabase task transitions — offline success paths (gv-tester pins, F-061)", () => {
+  it("applies an offline claim locally and queues pending; the network is never attempted", async () => {
+    const h = harness({ online: false });
+    await hydrateTask(h);
+    const result = await h.transitions.claimTask(TASK_ID);
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, status: "assigned", ownerId: GARDENER },
+    });
+    expect(h.mock.eventInsert).not.toHaveBeenCalled();
+    const records = await h.outbox.list();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      kind: "lifecycle-event",
+      state: "pending",
+    });
+    const payload = records[0].payload as GroundworkLifecycleEventOutboxPayload;
+    expect(payload.event.type).toBe("claimed");
+    expect(payload.event.payload).toEqual({ ownerId: GARDENER });
+  });
+
+  it("an offline release by the task's owner skips the permission wall and queues pending", async () => {
+    const h = harness({ online: false });
+    await hydrateTask(h, { status: "assigned", owner_id: GARDENER });
+    const result = await h.transitions.releaseTask(TASK_ID);
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, status: "new" },
+    });
+    if (!result.ok) throw new Error("release refused its own owner");
+    expect(result.task.ownerId).toBeUndefined();
+    expect(h.mock.eventInsert).not.toHaveBeenCalled();
+    const records = await h.outbox.list();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      kind: "lifecycle-event",
+      state: "pending",
+    });
+    const payload = records[0].payload as GroundworkLifecycleEventOutboxPayload;
+    expect(payload.event.payload.previousOwnerId).toBe(GARDENER);
+  });
+
+  it("an offline completion with a photo stores the bytes and queues blobRefs; the network is never attempted", async () => {
+    const h = harness({ online: false });
+    await hydrateTask(h, { status: "assigned", owner_id: GARDENER });
+    const result = await h.transitions.completeTask(TASK_ID, {
+      photos: [
+        {
+          bytes: new Uint8Array([1, 2, 3]),
+          filename: "done.jpg",
+          mime: "image/jpeg",
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, status: "done" },
+    });
+    expect(h.mock.eventInsert).not.toHaveBeenCalled();
+    const records = await h.outbox.list();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      kind: "lifecycle-event",
+      state: "pending",
+    });
+    const record = records[0];
+    const blobRefs = record.blobRefs ?? [];
+    expect(blobRefs).toHaveLength(1);
+    expect(blobRefs[0]).toMatchObject({
+      filename: "done.jpg",
+      mime: "image/jpeg",
+      size: 3,
+    });
+    expect(blobRefs[0].ref.length).toBeGreaterThan(0);
+    const payload = record.payload as GroundworkLifecycleEventOutboxPayload;
+    // Offline, the payload's photoRefs point at the durable blob refs —
+    // replay (F-035) uploads the bytes and substitutes the real paths.
+    expect(payload.event.payload.photoRefs).toEqual([blobRefs[0].ref]);
+  });
+
+  it("an offline photo-less completion queues a record with no blobRefs key (boundary)", async () => {
+    const h = harness({ online: false });
+    await hydrateTask(h, { status: "assigned", owner_id: GARDENER });
+    const result = await h.transitions.completeTask(TASK_ID, { note: "pruned" });
+    expect(result).toMatchObject({
+      ok: true,
+      task: { id: TASK_ID, status: "done" },
+    });
+    const records = await h.outbox.list();
+    expect(records).toHaveLength(1);
+    expect("blobRefs" in records[0]).toBe(false);
+    const payload = records[0].payload as GroundworkLifecycleEventOutboxPayload;
+    expect(payload.event.payload.photoRefs).toEqual([]);
+  });
+});
