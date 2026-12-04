@@ -425,25 +425,35 @@ function grantAccount(s, sessionId, t) {
  * F-032: tokenHeavyTurnInput below is the post-hoc incident-NOTE threshold
  * (observability); the protective within-session input breaker is the
  * separate sessionInputBreaker config — independent mechanisms, both wired.
+ * F-055 (PROP-31 + PROP-37): the record also carries the per-request
+ * observability fields sumSessionUsage computes (requestCount,
+ * maxRequestInput, cachedInput) — session-cumulative exactly like
+ * input/output/reasoning, spread onto the tokenLog entry in one place.
+ * Injectable `context` (sessionTokens/loadState/saveState/log/writeReviewNote)
+ * follows the breakerReading pattern so tests drive the recording without the
+ * real API; legacy tokenLog entries (without the new fields) pass through the
+ * cap-and-append untouched, and a legacy-shaped usage (no new fields) records
+ * unbroken with the fields simply absent.
  */
-function recordTurnTokens(agentId, featureId, phase, sessionId) {
+export function recordTurnTokens(agentId, featureId, phase, sessionId, context = {}) {
   try {
-    const t = sessionTokens(sessionId);
+    const t = (context.sessionTokens ?? sessionTokens)(sessionId);
     if (!t) return;
-    const s = loadState();
+    const s = (context.loadState ?? loadState)();
     s.tokenLog = [...(s.tokenLog ?? []).slice(-49), { at: new Date().toISOString(), agent: agentId, feature: featureId, phase, ...t }];
     s.tokensSinceOptimizer = (s.tokensSinceOptimizer ?? 0) + t.input + t.output;
     grantAccount(s, sessionId, t);
-    saveState(s);
+    (context.saveState ?? saveState)(s);
     const heavy = (config.tokenHeavyTurnInput ?? 2_500_000);
     if (t.input >= heavy) {
-      writeReviewNote(
+      (context.writeReviewNote ?? writeReviewNote)(
         "token-heavy",
         `${agentId}/${featureId} ${phase} session reached ${(t.input / 1e6).toFixed(1)}M input tokens`,
         `Session ${sessionId} (cumulative for its turns) consumed ${t.input} input / ${t.output} output tokens.\nThe optimizer should root-cause this in its next pass (prompt size, re-reading, turn length).`,
       );
     }
-    log(`  tokens (${agentId}/${phase}, session cumulative): in ${t.input}, out ${t.output}`);
+    const reqNote = Number.isFinite(t.requestCount) ? `, ${t.requestCount} req` : "";
+    (context.log ?? log)(`  tokens (${agentId}/${phase}, session cumulative): in ${t.input}, out ${t.output}${reqNote}`);
   } catch {
     /* token accounting is best-effort */
   }

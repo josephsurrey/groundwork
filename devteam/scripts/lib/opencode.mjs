@@ -129,8 +129,76 @@ export function pollSessionActivity(sessionId) {
 }
 
 /**
- * Sum the token usage of a finished session (all assistant messages).
- * Returns { input, output, reasoning } or null if the API is unavailable.
+ * F-055 (PROP-37): cached-input tokens from ONE provider response message.
+ * The provider reports context-cache hits in its response usage -- PROP-37's
+ * citation is the OpenAI-compatible `usage.prompt_tokens_details.cached_tokens`;
+ * opencode also normalizes the same accounting onto the message's tokens
+ * (cache-read variants). The plausible field locations are read ONCE here and
+ * the largest finite non-negative value wins: both shapes report the same
+ * accounting, so the max never double-counts, and an absent location
+ * contributes nothing. Tolerance of absence is the contract (PROP-37: the
+ * dahl router may strip the field -- unknown until measured -- so a missing
+ * field must read 0, never break). Cache WRITES (tokens.cache.write) are
+ * cache creation, not hits, and are deliberately ignored. Malformed shapes
+ * (string, NaN/Infinity, negative) contribute 0. Pure: message in, number out.
+ */
+export function cachedInputFromMessage(m) {
+  const candidates = [
+    m?.tokens?.cache?.read,
+    m?.tokens?.cacheRead,
+    m?.tokens?.cache_read,
+    m?.tokens?.cached,
+    m?.tokens?.cachedInput,
+    m?.usage?.prompt_tokens_details?.cached_tokens,
+    m?.provider?.usage?.prompt_tokens_details?.cached_tokens,
+  ];
+  let best = 0;
+  for (const v of candidates) {
+    if (typeof v === "number" && Number.isFinite(v) && v > 0 && v > best) best = v;
+  }
+  return best;
+}
+
+/**
+ * Pure per-request usage summation over a finished session's message list
+ * (the /api/session/<id>/message payload's `data` array). Each assistant
+ * message is one model request -- the per-request granularity PROP-31 (via
+ * F-020) analyzed. Sums the per-request deltas and adds F-055's per-request
+ * observability fields:
+ *   requestCount    - assistant messages carrying a tokens object (one per
+ *                     model call); the per-request delta count
+ *   maxRequestInput - the fattest single request's input (0 when none)
+ *   cachedInput     - summed cached-input tokens (PROP-37, via
+ *                     cachedInputFromMessage) -- 0 when the provider reports
+ *                     none, absence tolerated
+ * All sums are session-cumulative, exactly like the pre-existing
+ * input/output/reasoning sums. Non-assistant and token-less messages
+ * contribute nothing; a non-array input yields the zero sum.
+ */
+export function sumSessionUsage(messages) {
+  const sum = { input: 0, output: 0, reasoning: 0, requestCount: 0, maxRequestInput: 0, cachedInput: 0 };
+  if (!Array.isArray(messages)) return sum;
+  for (const m of messages) {
+    if (m?.type !== "assistant" || !m.tokens) continue;
+    sum.input += m.tokens.input ?? 0;
+    sum.output += m.tokens.output ?? 0;
+    sum.reasoning += m.tokens.reasoning ?? 0;
+    sum.requestCount += 1;
+    const inReq = m.tokens.input;
+    if (typeof inReq === "number" && Number.isFinite(inReq) && inReq > sum.maxRequestInput) {
+      sum.maxRequestInput = inReq;
+    }
+    sum.cachedInput += cachedInputFromMessage(m);
+  }
+  return sum;
+}
+
+/**
+ * Sum the token usage of a finished session (all assistant messages; one
+ * message per model request). Returns the session-cumulative
+ * { input, output, reasoning, requestCount, maxRequestInput, cachedInput }
+ * (F-055: the last three are the PROP-31/PROP-37 per-request observability
+ * fields sumSessionUsage computes) or null if the API is unavailable.
  * Used to attribute token spend to each turn as it ends.
  */
 export function sessionTokens(sessionId) {
@@ -145,15 +213,7 @@ export function sessionTokens(sessionId) {
     if (r.status !== 0) return null;
     const messages = JSON.parse(r.stdout ?? "{}")?.data;
     if (!Array.isArray(messages)) return null;
-    const sum = { input: 0, output: 0, reasoning: 0 };
-    for (const m of messages) {
-      if (m?.type === "assistant" && m.tokens) {
-        sum.input += m.tokens.input ?? 0;
-        sum.output += m.tokens.output ?? 0;
-        sum.reasoning += m.tokens.reasoning ?? 0;
-      }
-    }
-    return sum;
+    return sumSessionUsage(messages);
   } catch {
     return null;
   }
