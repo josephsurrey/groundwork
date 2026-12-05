@@ -280,6 +280,8 @@ export interface SupabaseScheduleRow {
   created_at: string | null;
   edited_by: string | null;
   edited_at: string | null;
+  /** F-064: the approving proposal's id (null = direct PM write). */
+  origin_proposal_id: string | null;
   retired: boolean | null;
 }
 
@@ -299,6 +301,8 @@ export interface SupabaseScheduleInsert {
   created_at: string;
   edited_by: string | null;
   edited_at: string | null;
+  /** F-064: the approving proposal's id (null = direct PM write). */
+  origin_proposal_id: string | null;
   retired: boolean;
 }
 
@@ -337,6 +341,91 @@ export interface SupabaseSchedulesTable {
   }>;
   select(): SupabaseSchedulesSelectQuery;
   update(row: SupabaseScheduleUpdate): SupabaseSchedulesUpdateQuery;
+}
+
+/**
+ * The proposals-table row this adapter writes and reads (F-064; migration
+ * 0008_proposals.sql). payload is the proposed schedule fields as jsonb —
+ * a full definition for kind "new", a partial update for kind "change"
+ * (shape is enforced at the data seam, proposal-validation; the table
+ * checks pin kind/status/target invariants).
+ */
+export interface SupabaseProposalRow {
+  id: string;
+  village_key: string;
+  proposer: string;
+  kind: string | null;
+  target_schedule_id: string | null;
+  payload: GroundworkProposalPayloadJson;
+  status: string | null;
+  decision_by: string | null;
+  decision_at: string | null;
+  decision_reason: string | null;
+  created_at: string | null;
+}
+
+/** The payload jsonb the proposals table stores (F-064). */
+export type GroundworkProposalPayloadJson = {
+  title?: string;
+  team?: string | null;
+  specialtyTags?: string[];
+  zoneId?: string | null;
+  seasonStart?: string;
+  seasonEnd?: string;
+  intervalWeeks?: number;
+  weekdays?: number[];
+};
+
+/** The proposals-table row this adapter writes (migration 0008). */
+export interface SupabaseProposalInsert {
+  id: string;
+  village_key: string;
+  proposer: string;
+  kind: string;
+  target_schedule_id: string | null;
+  payload: GroundworkProposalPayloadJson;
+  status: string;
+  decision_by: string | null;
+  decision_at: string | null;
+  decision_reason: string | null;
+  created_at: string;
+}
+
+/** The proposals-table columns a decision writes (F-064). */
+export type SupabaseProposalUpdate = Partial<SupabaseProposalInsert>;
+
+/** The proposals select-builder slice (F-064: listProposals/readProposal). */
+export interface SupabaseProposalsSelectQuery
+  extends PromiseLike<{
+    data: SupabaseProposalRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string | boolean): SupabaseProposalsSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabaseProposalsSelectQuery;
+}
+
+/** The proposals update-builder slice (F-064: approve/reject decisions). */
+export interface SupabaseProposalsUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string | boolean): SupabaseProposalsUpdateQuery;
+}
+
+/**
+ * The proposals table slice: insert + select + update — there is
+ * deliberately NO delete anywhere in the adapter (§7.17 correct-forward:
+ * decided proposals stay listed).
+ */
+export interface SupabaseProposalsTable {
+  insert(row: SupabaseProposalInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseProposalsSelectQuery;
+  update(row: SupabaseProposalUpdate): SupabaseProposalsUpdateQuery;
 }
 
 /**
@@ -448,6 +537,7 @@ export interface SupabaseDataClient extends SupabaseAuthClient {
   from(table: "task_events"): SupabaseTaskEventsTable;
   from(table: "zones"): SupabaseZonesTable;
   from(table: "schedules"): SupabaseSchedulesTable;
+  from(table: "proposals"): SupabaseProposalsTable;
   from(table: "map_overlays"): SupabaseOverlaysTable;
   from(table: string): SupabaseTasksTable;
   storage: SupabaseStorageClient;

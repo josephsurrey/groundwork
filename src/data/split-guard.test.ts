@@ -199,6 +199,18 @@ const EXPECTED_INDEX_EXPORTS = [
   "validateNewSchedule",
   "validateScheduleGeneration",
   "validateScheduleUpdate",
+  // F-064 (2026-12-05): the member-proposal seam's types/constants join
+  // the public barrel (the schedule-types re-export precedent, F-062).
+  "GroundworkCreateProposalResult",
+  "GroundworkDecideProposalResult",
+  "GroundworkListProposalsResult",
+  "GroundworkNewProposal",
+  "GroundworkProposal",
+  "GroundworkProposalKind",
+  "GroundworkProposalPayload",
+  "GroundworkProposalStatus",
+  "GroundworkProposals",
+  "PROPOSAL_REASON_MAX_LENGTH",
 ].sort();
 
 // supabase.ts: 15 type re-exports + SupabaseAdapterDeps + createSupabaseData
@@ -271,9 +283,11 @@ describe("supabase seam split invariants (F-041, PROP-23)", () => {
     // (2026-12-03): "./overlay-validation" joins them for the map-overlay
     // seam's validators (same pattern, same reasons). F-062 (2026-12-05):
     // the schedule seam's types/validators and the expansion engine join
-    // them (same pattern, same reasons).
+    // them (same pattern, same reasons). F-064 (2026-12-05): the proposal
+    // seam's types join them (same pattern, same reasons).
     expect([...new Set(specifiers)].sort()).toEqual([
       "./overlay-validation",
+      "./proposal-types",
       "./schedule-expansion",
       "./schedule-types",
       "./schedule-validation",

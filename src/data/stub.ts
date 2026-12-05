@@ -5,6 +5,7 @@ import { createSyncEngine } from "./sync";
 import { createStubAuth } from "./stub-auth";
 import type { StubSeedUser } from "./stub-auth";
 import { createStubOverlays } from "./stub-overlays";
+import { createStubProposals } from "./stub-proposals";
 import { createStubSchedules } from "./stub-schedules";
 import { createStubTasks } from "./stub-tasks";
 import { createStubZones } from "./stub-zones";
@@ -316,6 +317,15 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
 
   const tasks = createStubTasks({ currentUser, now, offlineStore, outbox });
 
+  // Hoisted so the proposals slice below can apply through the SAME
+  // schedule seam methods (F-064 — no side door).
+  const schedules = createStubSchedules({
+    currentUser,
+    now,
+    connectivity,
+    createTask: (input) => tasks.createTask(input),
+  });
+
   return {
     ...createStubAuth({
       currentRole,
@@ -343,11 +353,18 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
      * the injectable connectivity gates them; generated tasks materialize
      * through the same createTask the capture path uses.
      */
-    schedules: createStubSchedules({
+    schedules,
+
+    /**
+     * M6 (F-064, §8): member proposals + PM decisions — online-managed
+     * like schedules; approval applies through the schedules slice above
+     * (the SAME F-062 seam methods, no side door).
+     */
+    proposals: createStubProposals({
       currentUser,
       now,
       connectivity,
-      createTask: (input) => tasks.createTask(input),
+      schedules,
     }),
 
     /**

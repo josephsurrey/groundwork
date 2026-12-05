@@ -50,6 +50,13 @@ export interface GroundworkSchedule {
   /** Last edit's actor/timestamp (§7.17 correct-forward). */
   editedBy?: string;
   editedAt?: string;
+  /**
+   * F-064 provenance: the proposal whose approval created this schedule or
+   * last applied changes to it — recorded in the schedule's audit fields
+   * (createdBy/createdAt/editedBy/editedAt carry the rest of the trail).
+   * Absent for schedules the PM defined or edited directly.
+   */
+  originProposalId?: string;
   /** §7.17 soft-retire marker; retired schedules stay resolvable by id. */
   retired: boolean;
 }
@@ -173,14 +180,20 @@ export interface GroundworkSchedules {
   listSchedules(): Promise<GroundworkListSchedulesResult>;
   /** By-id lookup, including retired schedules (§7.17 history by id). */
   getSchedule(id: string): Promise<GroundworkGetScheduleResult>;
-  /** PM-only: define a new seasonal schedule. */
+  /** PM-only: define a new seasonal schedule. `options.proposalId` (F-064)
+   * stamps the approving proposal's id on the created schedule's audit
+   * provenance — the same method the proposal flow applies through. */
   createSchedule(
     input: GroundworkNewSchedule,
+    options?: { proposalId?: string },
   ): Promise<GroundworkCreateScheduleResult>;
-  /** PM-only: correct a schedule's fields (§7.17 correct-forward). */
+  /** PM-only: correct a schedule's fields (§7.17 correct-forward).
+   * `options.proposalId` (F-064) stamps the approving proposal's id on the
+   * updated schedule's audit provenance. */
   updateSchedule(
     id: string,
     update: GroundworkScheduleUpdate,
+    options?: { proposalId?: string },
   ): Promise<GroundworkUpdateScheduleResult>;
   /** PM-only: soft-retire — out of active lists, resolvable by id (§7.17). */
   retireSchedule(id: string): Promise<GroundworkRetireScheduleResult>;
