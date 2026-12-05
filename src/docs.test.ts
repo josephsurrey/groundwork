@@ -661,7 +661,7 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     }
   });
 
-  it("PROP-38: worktree AGENTS.md stays ≤10240 B of content (PROP-40's ~10 KB regrow budget; the record regrew 2026-12-04)", () => {
+  it("PROP-38: worktree AGENTS.md stays ≤12288 B of content (re-pinned 2026-12-05 for the F-063 ratification transcription; was PROP-40's ~10 KB budget)", () => {
     // Measured on line-ending-normalized bytes: this checkout is LF, but
     // core.autocrlf=true (no .gitattributes) rewrites the file to CRLF on a
     // future checkout, inflating the raw disk size by one byte per line —
@@ -678,10 +678,18 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     // Pinned at PROP-40's documented budget so the record stays appendable
     // and the guard still bites (7.46 KB today; silent doubling fails).
     // Flagged for gv-pm review. → features/F-054/test-report.md
+    // F-063 rework re-pin (2026-12-05): the PM's mandated transcription of
+    // the five F-063 ratifications could not fit the 183 B of headroom left
+    // at 10057 B (the F-054 precedent: re-pin when a mandated amendment
+    // append cannot fit). Re-pinned at 12 KB so M6's remaining features
+    // (F-064..F-066: proposals, E2E scenarios, m6 guide + stage-review
+    // entries) keep append room and the guard still bites (11.2 KB today;
+    // silent doubling fails). Flagged for gv-pm review.
+    // → features/F-063/build-report.md
     const raw = readFileSync(new URL("AGENTS.md", repoRoot));
     let crBytes = 0;
     for (const byte of raw) if (byte === 13) crBytes += 1;
-    expect(raw.length - crBytes).toBeLessThanOrEqual(10240);
+    expect(raw.length - crBytes).toBeLessThanOrEqual(12288);
   });
 
   it("the five F-053 checkpoint entries (a)-(e) are present, dated 2026-12-04, and the F-046 entry's 'pending gv-pm review' state is resolved (AC 2, AC 3)", () => {
