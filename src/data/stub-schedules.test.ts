@@ -47,6 +47,7 @@ const SEASON: GroundworkNewSchedule = {
 
 const PM = "pm@groundwork.test";
 const GARDENER = "gardener@groundwork.test";
+const LAWN = "lawn@groundwork.test";
 
 describe("stub schedules (F-062, spec AC 1/2/3/4/5)", () => {
   let storage: StubStorage;
@@ -372,5 +373,31 @@ describe("stub schedules (F-062, spec AC 1/2/3/4/5)", () => {
       reason: "invalid-input",
       message: "The schedule is retired",
     });
+  });
+
+  it("a lawn member's write attempts are refused on every method too (AC 2, both member roles — F-066 probe)", async () => {
+    // The shipped gating tests only ever exercised the gardening role; the
+    // F-066 checklist demands fail-closed evidence for BOTH non-PM roles on
+    // every M6 write surface. The gate is role-string equality with
+    // "property-manager" (stub-schedules.ts), so lawn must refuse exactly
+    // the same way — asserted here rather than assumed.
+    const layer = await signInAs(await layerWith(), LAWN);
+    expect(await layer.schedules.createSchedule(SEASON)).toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(
+      await layer.schedules.updateSchedule("schedule-0001", { title: "X" }),
+    ).toMatchObject({ reason: "unauthorized" });
+    expect(await layer.schedules.retireSchedule("schedule-0001")).toMatchObject(
+      { reason: "unauthorized" },
+    );
+    expect(
+      await layer.schedules.runScheduleGeneration({
+        scheduleId: "schedule-0001",
+        fromDate: "2026-03-02",
+        toDate: "2026-03-15",
+      }),
+    ).toMatchObject({ reason: "unauthorized" });
   });
 });

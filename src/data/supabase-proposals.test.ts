@@ -52,6 +52,15 @@ function gardenerSession(): SupabaseAuthSession {
   };
 }
 
+function lawnSession(): SupabaseAuthSession {
+  return {
+    user: {
+      email: "lawn@groundwork.test",
+      app_metadata: { role: "lawn-team" },
+    },
+  };
+}
+
 /**
  * A stateful mock (no network): proposal/schedule rows land in memory and
  * selects filter by the accumulated eq pairs at await time — the
@@ -643,5 +652,22 @@ describe("supabase proposals adapter (F-064, mocked client)", () => {
       decision_by: "other.pm@groundwork.test",
     });
     expect(mock.scheduleInsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("role gating is fail-closed: a lawn member's approve/reject attempt is refused (AC 3, both member roles — F-066 probe)", async () => {
+    // The shipped supabase gating test only exercised the gardening member;
+    // F-064 AC 3 reads "a gardening/lawn approve/reject attempt is refused
+    // on both adapters". Lawn files fine (any signed-in staff proposes) and
+    // then must fail to decide, with nothing written (fail-closed, first).
+    const { layer, mock } = signedInLayer(lawnSession());
+    const filed = await layer.proposals.createProposal(NEW_PROPOSAL_INPUT);
+    expect(filed.ok).toBe(true);
+    const approved = await layer.proposals.approveProposal("proposal-1");
+    expect(approved).toMatchObject({ ok: false, reason: "unauthorized" });
+    const rejected = await layer.proposals.rejectProposal("proposal-1", "no");
+    expect(rejected).toMatchObject({ ok: false, reason: "unauthorized" });
+    expect(mock.scheduleInsert).not.toHaveBeenCalled();
+    expect(mock.proposalUpdate).not.toHaveBeenCalled();
+    expect(mock.proposalRows[0]?.status).toBe("pending");
   });
 });
