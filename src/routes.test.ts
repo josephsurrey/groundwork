@@ -17,6 +17,7 @@ describe("route table (F-008)", () => {
     expect(resolveRoute("#/accounts")).toBe("accounts");
     expect(resolveRoute("#/board")).toBe("board");
     expect(resolveRoute("#/map")).toBe("map");
+    expect(resolveRoute("#/schedules")).toBe("schedules");
   });
 
   it("refuses map near-misses (F-046; exact matching)", () => {
@@ -53,6 +54,16 @@ describe("route table (F-008)", () => {
     expect(isUnknownHash("#/board")).toBe(false);
   });
 
+  it("refuses schedules near-misses (F-063; exact matching)", () => {
+    expect(resolveRoute("#/schedule")).toBe("home");
+    expect(resolveRoute("#/schedules2")).toBe("home");
+    expect(resolveRoute("#/schedules/")).toBe("home");
+    expect(resolveRoute("#/schedules?x=1")).toBe("home");
+    expect(resolveRoute("#/SCHEDULES")).toBe("home"); // case-sensitive
+    expect(isUnknownHash("#/schedule")).toBe(true);
+    expect(isUnknownHash("#/schedules")).toBe(false);
+  });
+
   it("flags only non-empty unknown hashes as unknown (no redirect for #/)", () => {
     expect(isUnknownHash("")).toBe(false);
     expect(isUnknownHash("#/")).toBe(false);
@@ -68,6 +79,7 @@ describe("route table (F-008)", () => {
       ["accounts", "accounts"],
       ["board", "board"],
       ["map", "map"],
+      ["schedules", "schedules"],
     ];
     for (const [routeName, expectedRoute] of declared) {
       expect(resolveRoute(ROUTE_HASHES[routeName])).toBe(expectedRoute);

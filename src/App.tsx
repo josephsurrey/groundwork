@@ -5,6 +5,7 @@ import AccountsScreen from "./AccountsScreen";
 import CaptureScreen from "./CaptureScreen";
 import BoardScreen from "./BoardScreen";
 import MapScreen from "./MapScreen";
+import SchedulesScreen from "./SchedulesScreen";
 import TaskDetailScreen from "./TaskDetailScreen";
 import RecentTasks from "./RecentTasks";
 import SyncStatus from "./SyncStatus";
@@ -130,6 +131,12 @@ export default function App() {
             <a href={ROUTE_HASHES.map} data-testid="nav-map">
               Map
             </a>
+            {/* F-063: schedules are a staff-wide view surface (§8/M6) — the
+                generated-tasks-ahead view reads to every signed-in role;
+                the screen itself gates the PM's manage controls. */}
+            <a href={ROUTE_HASHES.schedules} data-testid="nav-schedules">
+              Schedules
+            </a>
             {/* §7.12: account management is property-manager only, so the
                 link is visible to nobody else. */}
             {session.user.role === "property-manager" ? (
@@ -144,6 +151,8 @@ export default function App() {
             <BoardScreen session={session} />
           ) : route === "map" ? (
             <MapScreen session={session} />
+          ) : route === "schedules" ? (
+            <SchedulesScreen session={session} />
           ) : route === "task" ? (
             // F-023: the id comes from the hash; resolveRoute only returned
             // "task" when a well-formed id was present.

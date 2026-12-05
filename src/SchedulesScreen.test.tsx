@@ -1,0 +1,330 @@
+// @vitest-environment jsdom
+// Schedules screen tests (F-063): PM-gated schedule management plus the
+// generated-tasks-ahead view. These run against the REAL stub provider
+// (createStubData — the BoardScreen.test.tsx pattern), so the screen is
+// exercised against the same seam contract F-062 pinned — no
+// re-implemented schedules logic here. Assertions are on DOM text,
+// testids, and a11y associations only (the text-only working agreement).
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import SchedulesScreen from "./SchedulesScreen";
+import { createManualConnectivity } from "./data/offline";
+import { createStubData, STUB_FIXTURE_PASSWORD } from "./data/stub";
+import type { GroundworkSession } from "./data/types";
+
+afterEach(() => {
+  cleanup();
+  if (typeof localStorage !== "undefined") localStorage.clear();
+});
+
+type Stub = ReturnType<typeof createStubData>;
+
+/** Signs the stub in as a fixture user and returns that session. */
+async function makeSession(
+  stub: Stub,
+  email: string,
+): Promise<GroundworkSession> {
+  const result = await stub.auth.signIn(email, STUB_FIXTURE_PASSWORD);
+  if (!result.ok) throw new Error(`stub sign-in failed for ${email}`);
+  return result.session;
+}
+
+/** The fixed "today" the ahead view's horizon anchors to in these tests. */
+const TODAY = "2026-12-05";
+
+/** The weekly Monday schedule the suites share (season covers the horizon). */
+const WEEKLY_SCHEDULE = {
+  title: "Rose bed watering",
+  team: "gardening" as const,
+  seasonStart: "2026-12-01",
+  seasonEnd: "2027-06-30",
+  intervalWeeks: 1,
+  weekdays: [1 as const],
+};
+
+/** Seeds one weekly schedule and its horizon instances through the real seam. */
+async function seedWeeklySchedule(stub: Stub): Promise<string> {
+  const created = await stub.schedules.createSchedule(WEEKLY_SCHEDULE);
+  if (!created.ok) throw new Error(`stub schedule creation failed: ${created.message}`);
+  const run = await stub.schedules.runScheduleGeneration({
+    scheduleId: created.schedule.id,
+    fromDate: TODAY,
+    toDate: "2027-01-01",
+    runId: "seed-run",
+  });
+  if (!run.ok) throw new Error(`stub generation failed: ${run.message}`);
+  return created.schedule.id;
+}
+
+/** Fills the create form and submits. */
+async function fillAndSubmitWeeklyForm() {
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: WEEKLY_SCHEDULE.title },
+  });
+  fireEvent.change(screen.getByLabelText("Team"), {
+    target: { value: WEEKLY_SCHEDULE.team },
+  });
+  fireEvent.change(screen.getByLabelText("Season start"), {
+    target: { value: WEEKLY_SCHEDULE.seasonStart },
+  });
+  fireEvent.change(screen.getByLabelText("Season end"), {
+    target: { value: WEEKLY_SCHEDULE.seasonEnd },
+  });
+  fireEvent.change(screen.getByLabelText("Every N weeks"), {
+    target: { value: String(WEEKLY_SCHEDULE.intervalWeeks) },
+  });
+  fireEvent.click(screen.getByTestId("schedule-weekday-1"));
+  fireEvent.click(screen.getByTestId("schedule-save"));
+}
+
+describe("schedules screen (F-063)", () => {
+  it("lets the PM create a weekly schedule through the form, generate its instances, and see them in the ahead view (AC 1)", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("schedule-new"));
+    await fillAndSubmitWeeklyForm();
+
+    expect(
+      (await screen.findByTestId("schedules-confirmation")).textContent,
+    ).toBe("Schedule created");
+    const row = await screen.findByTestId("schedule-row-schedule-0001");
+    expect(
+      within(row).getByTestId("schedule-row-schedule-0001-status").textContent,
+    ).toBe("Active");
+    expect(
+      within(row).getByTestId("schedule-row-schedule-0001-recurrence")
+        .textContent,
+    ).toBe("Every week on Mon");
+    expect(
+      within(row).getByTestId("schedule-row-schedule-0001-season").textContent,
+    ).toBe("Season: 2026-12-01 to 2027-06-30");
+
+    // Generate now (deliverable 4): the horizon's Monday occurrences
+    // materialize and the confirmation counts them.
+    fireEvent.click(screen.getByTestId("schedule-generate-schedule-0001"));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-confirmation").textContent).toBe(
+        "Generated 4 tasks",
+      ),
+    );
+
+    // The ahead view (deliverable 2): one instance per Monday in the
+    // 4-week horizon, grouped by week, each linking into the task detail.
+    for (const monday of ["2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28"]) {
+      const week = await screen.findByTestId(`ahead-week-${monday}`);
+      expect(
+        within(week).getByTestId("ahead-task-date").textContent,
+      ).toBe(monday);
+      const link = within(week).getByTestId("ahead-task-link");
+      expect(link.getAttribute("href")).toMatch(/^#\/task\//);
+      expect(link.textContent).toBe(WEEKLY_SCHEDULE.title);
+    }
+    // The horizon line states the planner default (flagged for PM
+    // ratification at the M6 stage review).
+    expect(screen.getByTestId("ahead-horizon").textContent).toBe(
+      "Next 4 weeks: 2026-12-05 to 2027-01-01",
+    );
+  });
+
+  it("renders schedule data and the ahead view read-only for gardening and lawn roles (AC 1)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "pm@groundwork.test");
+    const scheduleId = await seedWeeklySchedule(stub);
+
+    for (const email of ["gardener@groundwork.test", "lawn@groundwork.test"]) {
+      cleanup();
+      const session = await makeSession(stub, email);
+      render(
+        <SchedulesScreen
+          session={session}
+          schedules={stub.schedules}
+          tasks={stub.tasks}
+          today={TODAY}
+        />,
+      );
+      // The row renders read-only (fail-closed: no edit controls anywhere
+      // in the DOM — the M3/M5 gating pattern).
+      const row = await screen.findByTestId(`schedule-row-${scheduleId}`);
+      expect(row.textContent).toContain(WEEKLY_SCHEDULE.title);
+      expect(screen.queryByTestId("schedule-new")).toBeNull();
+      expect(screen.queryByTestId("schedule-form")).toBeNull();
+      expect(screen.queryByTestId(`schedule-row-${scheduleId}-controls`)).toBeNull();
+      // The ahead view stays visible to every signed-in role.
+      expect(await screen.findByTestId("ahead-week-2026-12-07")).toBeDefined();
+    }
+  });
+
+  it("surfaces seam refusals for non-PM write attempts — never a silent no-op (AC 2)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "pm@groundwork.test");
+    const created = await stub.schedules.createSchedule(WEEKLY_SCHEDULE);
+    if (!created.ok) throw new Error("stub schedule creation failed");
+
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    await expect(stub.schedules.createSchedule(WEEKLY_SCHEDULE)).resolves.toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can manage schedules",
+    });
+    await expect(
+      stub.schedules.updateSchedule(created.schedule.id, { title: "Hacked" }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can manage schedules",
+    });
+    await expect(stub.schedules.retireSchedule(created.schedule.id)).resolves.toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can manage schedules",
+    });
+    await expect(
+      stub.schedules.runScheduleGeneration({
+        scheduleId: created.schedule.id,
+        fromDate: TODAY,
+        toDate: "2027-01-01",
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "unauthorized",
+      message: "Only the property manager can manage schedules",
+    });
+    // And the UI-side gate: a non-PM viewer gets no write controls at all.
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    expect(await screen.findByTestId(`schedule-row-${created.schedule.id}`)).toBeDefined();
+    expect(screen.queryByTestId("schedule-new")).toBeNull();
+  });
+
+  it("retires a schedule (PM only) and keeps the row listed as Retired without a dead Generate control (deliverable 1)", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const scheduleId = await seedWeeklySchedule(stub);
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+
+    await screen.findByTestId(`schedule-row-${scheduleId}`);
+    fireEvent.click(screen.getByTestId(`schedule-retire-${scheduleId}`));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-confirmation").textContent).toBe(
+        "Rose bed watering retired",
+      ),
+    );
+    const row = screen.getByTestId(`schedule-row-${scheduleId}`);
+    expect(
+      within(row).getByTestId(`schedule-row-${scheduleId}-status`).textContent,
+    ).toBe("Retired");
+    expect(screen.queryByTestId(`schedule-generate-${scheduleId}`)).toBeNull();
+    expect(screen.queryByTestId(`schedule-retire-${scheduleId}`)).toBeNull();
+  });
+
+  it("refuses schedule edit and Generate now offline while the ahead view still renders (AC 4)", async () => {
+    const connectivity = createManualConnectivity(true);
+    const stub = createStubData({ connectivity });
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const scheduleId = await seedWeeklySchedule(stub);
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    await screen.findByTestId(`schedule-row-${scheduleId}`);
+
+    // Mid-session offline (the F-033 pattern): the loaded rows stay, the
+    // writes refuse with the seam's deterministic `unavailable` text.
+    connectivity.setOnline(false);
+
+    fireEvent.click(screen.getByTestId(`schedule-edit-${scheduleId}`));
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Renamed schedule" },
+    });
+    fireEvent.click(screen.getByTestId("schedule-save"));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-action-error").textContent).toBe(
+        "Schedules are managed online; reconnect to edit schedules",
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId(`schedule-generate-${scheduleId}`));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-action-error").textContent).toBe(
+        "Schedules are managed online; reconnect to run generation",
+      ),
+    );
+
+    // The ahead view still renders the already-materialized tasks — they
+    // are ordinary tasks, readable offline (deliverable 3).
+    expect(screen.getByTestId("ahead-week-2026-12-07")).toBeDefined();
+    expect(screen.getAllByTestId("ahead-task")).toHaveLength(4);
+  });
+
+  it("loads offline with the schedules refusal surfaced and the ahead view intact (AC 4)", async () => {
+    const connectivity = createManualConnectivity(true);
+    const stub = createStubData({ connectivity });
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const scheduleId = await seedWeeklySchedule(stub);
+    connectivity.setOnline(false);
+
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    expect(
+      (await screen.findByTestId("schedules-load-error")).textContent,
+    ).toBe("Schedules are unavailable offline");
+    expect(screen.queryByTestId(`schedule-row-${scheduleId}`)).toBeNull();
+    // The materialized generated tasks still render.
+    expect(await screen.findByTestId("ahead-week-2026-12-07")).toBeDefined();
+    expect(screen.getAllByTestId("ahead-task")).toHaveLength(4);
+  });
+
+  it("pins the schedules screen's 360px-safe CSS contract (AC 3; the live viewport check is F-065's scenario)", () => {
+    // cwd-relative like the file-text guards (jsdom's import.meta.url is
+    // http-scheme, so new URL() cannot address the stylesheet here); CRLF
+    // normalized so the assertions are line-ending agnostic.
+    const css = readFileSync("src/styles.css", "utf8").replace(/\r\n/g, "\n");
+    const block = css.slice(css.indexOf('[data-testid="schedules-screen"]'));
+    expect(block.length).toBeGreaterThan(0);
+    // Full-width stacking + the wrapping weekday row are the overflow
+    // safety mechanism (the F-017 check's CSS-level contract).
+    expect(block).toContain("flex-wrap");
+    expect(block).toContain('[data-testid="schedules-screen"] input,');
+    expect(block).toMatch(/\[data-testid="schedules-screen"\] select \{/);
+  });
+});
