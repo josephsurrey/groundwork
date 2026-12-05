@@ -51,6 +51,15 @@ function gardenerSession(): SupabaseAuthSession {
   };
 }
 
+function lawnSession(): SupabaseAuthSession {
+  return {
+    user: {
+      email: "lawn@groundwork.test",
+      app_metadata: { role: "lawn-team" },
+    },
+  };
+}
+
 /**
  * A stateful mock (no network): schedule/task/event rows land in memory and
  * selects filter by the accumulated eq pairs, so the generation run's
@@ -459,5 +468,32 @@ describe("supabase schedules adapter (F-062, mocked client)", () => {
       reason: "invalid-input",
       message: "The schedule is retired",
     });
+  });
+
+  it("a lawn member's write attempts are refused on every method; nothing touches the tables (AC 2, both member roles — F-066 probe)", async () => {
+    // Same gap as the stub side: the shipped gating test only ever signed in
+    // the gardening role. Lawn must refuse identically on all four schedule
+    // write surfaces, with no table touched (F-066 checklist item 4).
+    const { layer, mock } = signedInLayer(lawnSession());
+    expect(await layer.schedules.createSchedule(SEASON)).toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(
+      await layer.schedules.updateSchedule("sched", { title: "X" }),
+    ).toMatchObject({ ok: false, reason: "unauthorized" });
+    expect(await layer.schedules.retireSchedule("sched")).toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(
+      await layer.schedules.runScheduleGeneration({
+        scheduleId: "sched",
+        fromDate: "2026-03-02",
+        toDate: "2026-03-15",
+      }),
+    ).toMatchObject({ ok: false, reason: "unauthorized" });
+    expect(mock.scheduleInsert).not.toHaveBeenCalled();
+    expect(mock.scheduleRows).toHaveLength(0);
   });
 });
