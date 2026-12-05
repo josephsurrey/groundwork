@@ -32,7 +32,13 @@ const STAMPED = agentsStampLine({ featureId: "F-058", shortHash: "1a2b3c4", date
 // has pushed these past vitest's 15 s default: observed green at 14.5 s,
 // timed out at 15 s on the same code (F-062 gate re-verification). 30 s
 // keeps the assertions identical and the parallel test gate stable.
-const GIT_TEST_TIMEOUT = 30000;
+// F-063 re-test (2026-12-05): under deeper contention (0.28 GB free RAM,
+// sibling dev-team orchestrators live) the same spawnSync children ran
+// 91–98 s wall and 5 of these tests were preempted at 30 s on code that
+// passed at 8–15 s in the adjacent runs on the same tree — zero assertion
+// failures. 120 s bounds a genuine hang while leaving load headroom
+// (F-062's own bump precedent, one notch further); assertions untouched.
+const GIT_TEST_TIMEOUT = 120000;
 
 // Scratch AGENTS.md shaped like the real one (CRLF — the real file's ending):
 // PM-maintained prose first, a second section after, no stamp yet.
