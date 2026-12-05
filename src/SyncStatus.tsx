@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { data } from "./data";
 import {
   formatWaitingToSync,
+  sameSnapshot,
   summarizeOutbox,
   SYNC_POLL_MS,
 } from "./sync-status";
@@ -35,7 +36,12 @@ export function useSyncStatus(
     try {
       const online = offline.connectivity.online;
       const records = await offline.listRecords();
-      if (activeRef.current) setStatus(summarizeOutbox(online, records));
+      if (activeRef.current) {
+        const next = summarizeOutbox(online, records);
+        // Bail out when nothing changed (sameSnapshot): identical reference,
+        // no re-render — the 1s poll on an unchanged outbox stays silent.
+        setStatus((prev) => (sameSnapshot(prev, next) ? prev : next));
+      }
     } finally {
       inFlightRef.current = false;
     }

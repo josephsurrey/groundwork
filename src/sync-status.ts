@@ -61,6 +61,26 @@ export interface SyncStatusSnapshot {
   failedTasks: SyncFailedTask[];
 }
 
+/** True when two snapshots would render identically: the poll's bail-out
+ * (SyncStatus's useSyncStatus) so an unchanged outbox read keeps the
+ * previous state reference and React skips the render — every live screen
+ * polls on the 1s timer, and a re-render per tick per screen is churn with
+ * no DOM change (the F-036 poll contract is untouched; only the redundant
+ * render goes). */
+export function sameSnapshot(
+  a: SyncStatusSnapshot,
+  b: SyncStatusSnapshot,
+): boolean {
+  if (a.online !== b.online || a.waiting !== b.waiting || a.failed !== b.failed) {
+    return false;
+  }
+  if (a.failedTasks.length !== b.failedTasks.length) return false;
+  return a.failedTasks.every(
+    (task, i) =>
+      task.id === b.failedTasks[i]?.id && task.label === b.failedTasks[i]?.label,
+  );
+}
+
 /** Counts the unresolved records and groups the failed ones by task. */
 export function summarizeOutbox(
   online: boolean,
