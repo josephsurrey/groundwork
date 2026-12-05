@@ -53,6 +53,7 @@ const PROPOSAL_MESSAGES = {
   notFoundSchedule: "No schedule found for this id",
   notDecider: "Only the property manager can decide proposals",
   alreadyDecided: "The proposal was already decided",
+  scheduleCheck: "Could not verify the proposal's schedule",
   reasonRequired: "Give a reason for the rejection",
   reasonTooLong: `Keep the reason within ${PROPOSAL_REASON_MAX_LENGTH} characters`,
   targetRequired: "A change proposal names the schedule it changes",
@@ -224,6 +225,67 @@ export function createSupabaseProposals(
     return (data ?? [])[0] ?? null;
   }
 
+  /**
+   * The decision write carries a `status = "pending"` predicate: it matches
+   * only a still-pending row, so the write itself holds the one-decision
+   * invariant — the pending check above reads the row, this predicate
+   * decides at write time (the tester's concurrent-approvers finding). The
+   * read-back confirms the write won: a row still pending (or decided
+   * differently) means the predicate matched nothing and the refusal keeps
+   * the first decision's audit intact.
+   */
+  async function recordDecision(
+    id: string,
+    decision: {
+      status: "approved" | "rejected";
+      decision_by: string;
+      decision_at: string;
+      decision_reason: string | null;
+    },
+  ): Promise<
+    | { ok: true; row: SupabaseProposalRow }
+    | {
+        ok: false;
+        reason: "unavailable" | "not-found" | "invalid-input";
+        message: string;
+      }
+  > {
+    const { error } = await client
+      .from("proposals")
+      .update(decision)
+      .eq("id", id)
+      .eq("village_key", DEFAULT_VILLAGE_KEY)
+      .eq("status", "pending");
+    if (error !== null) {
+      return offline(`Could not record the decision: ${error.message}`);
+    }
+    let after: SupabaseProposalRow | null;
+    try {
+      after = await readProposalRow(id);
+    } catch (readError) {
+      return offline(
+        readError instanceof Error
+          ? readError.message
+          : "Could not load the proposal",
+      );
+    }
+    if (after === null) {
+      return {
+        ok: false,
+        reason: "not-found",
+        message: PROPOSAL_MESSAGES.notFound,
+      };
+    }
+    if (after.status !== decision.status) {
+      return {
+        ok: false,
+        reason: "invalid-input",
+        message: PROPOSAL_MESSAGES.alreadyDecided,
+      };
+    }
+    return { ok: true, row: after };
+  }
+
   return {
     /** Any signed-in staff member may propose (§7.2 — gardening/lawn/PM). */
     async createProposal(
@@ -339,39 +401,56 @@ export function createSupabaseProposals(
       if (!validated.ok) {
         return { ok: false, reason: "invalid-input", message: validated.message };
       }
-      const applied =
-        proposal.kind === "new"
-          ? await schedules.createSchedule(
-              validated.value as GroundworkNewSchedule,
-              { proposalId: proposal.id },
-            )
-          : await schedules.updateSchedule(
-              proposal.targetScheduleId ?? "",
-              validated.value as GroundworkScheduleUpdate,
-              { proposalId: proposal.id },
-            );
+      let applied;
+      if (proposal.kind === "new") {
+        // Idempotence key (the tester's apply-then-record finding): the
+        // schedule write lands BEFORE the decision record, so a failure in
+        // that window leaves the proposal pending while a schedule stamped
+        // with this proposalId already exists. Re-approving must never
+        // duplicate it — the stamped schedule IS the earlier application,
+        // refetched through the seam instead of a second create.
+        const prior = await client
+          .from("schedules")
+          .select()
+          .eq("origin_proposal_id", proposal.id);
+        if (prior.error !== null) {
+          return offline(
+            `${PROPOSAL_MESSAGES.scheduleCheck}: ${prior.error.message}`,
+          );
+        }
+        const existing = (prior.data ?? [])[0];
+        applied =
+          existing !== undefined
+            ? await schedules.getSchedule(existing.id)
+            : await schedules.createSchedule(
+                validated.value as GroundworkNewSchedule,
+                { proposalId: proposal.id },
+              );
+      } else {
+        // A change re-applies the same payload to the same target — the
+        // write converges, so there is no duplicate entity to guard.
+        applied = await schedules.updateSchedule(
+          proposal.targetScheduleId ?? "",
+          validated.value as GroundworkScheduleUpdate,
+          { proposalId: proposal.id },
+        );
+      }
       if (!applied.ok) {
         // The payload failed to apply: the proposal stays pending, no
         // decision is recorded, the PM sees the schedule seam's refusal.
         return { ok: false, reason: applied.reason, message: applied.message };
       }
       const decision = {
-        status: "approved",
+        status: "approved" as const,
         decision_by: normalizeIdentity(user.email),
         decision_at: new Date().toISOString(),
         decision_reason: null,
       };
-      const { error } = await client
-        .from("proposals")
-        .update(decision)
-        .eq("id", row.id)
-        .eq("village_key", DEFAULT_VILLAGE_KEY);
-      if (error !== null) {
-        return offline(`Could not record the decision: ${error.message}`);
-      }
+      const decided = await recordDecision(row.id, decision);
+      if (!decided.ok) return decided;
       return {
         ok: true,
-        proposal: rowToProposal({ ...row, ...decision }),
+        proposal: rowToProposal(decided.row),
         schedule: applied.schedule,
       };
     },
@@ -432,20 +511,14 @@ export function createSupabaseProposals(
       // §7.17 correct-forward: the rejection records who/when/why and the
       // proposal stays visible — nothing is deleted.
       const decision = {
-        status: "rejected",
+        status: "rejected" as const,
         decision_by: normalizeIdentity(user.email),
         decision_at: new Date().toISOString(),
         decision_reason: trimmed,
       };
-      const { error } = await client
-        .from("proposals")
-        .update(decision)
-        .eq("id", row.id)
-        .eq("village_key", DEFAULT_VILLAGE_KEY);
-      if (error !== null) {
-        return offline(`Could not record the decision: ${error.message}`);
-      }
-      return { ok: true, proposal: rowToProposal({ ...row, ...decision }) };
+      const decided = await recordDecision(row.id, decision);
+      if (!decided.ok) return decided;
+      return { ok: true, proposal: rowToProposal(decided.row) };
     },
   };
 }

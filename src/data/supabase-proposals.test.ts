@@ -574,4 +574,74 @@ describe("supabase proposals adapter (F-064, mocked client)", () => {
     });
     expect(approved.schedule?.intervalWeeks).toBe(2);
   });
+
+  it("re-approving a new proposal after a failed decision record does not duplicate the schedule (the origin_proposal_id idempotence key)", async () => {
+    const { layer, mock } = signedInLayer(pmSession());
+    const filed = await layer.proposals.createProposal(NEW_PROPOSAL_INPUT);
+    if (!filed.ok) throw new Error(`create refused: ${filed.message}`);
+    // The earlier apply landed but its decision record failed: a schedule
+    // stamped with the proposalId exists while the proposal is still
+    // pending (the apply-then-record window, server-side).
+    mock.scheduleRows.push({
+      id: "schedule-early",
+      village_key: "default",
+      title: "Hedge trimming",
+      team: "gardening",
+      specialty_tags: [],
+      zone_id: null,
+      season_start: "2026-04-01",
+      season_end: "2026-09-30",
+      interval_weeks: 2,
+      weekdays: [3],
+      created_by: "pm@groundwork.test",
+      created_at: "2026-12-05T09:00:00.000Z",
+      edited_by: null,
+      edited_at: null,
+      origin_proposal_id: filed.proposal.id,
+      retired: false,
+    });
+    const again = await layer.proposals.approveProposal(filed.proposal.id);
+    expect(again.ok).toBe(true);
+    if (!again.ok) return;
+    // No second create: the stamped schedule IS the earlier application,
+    // refetched through the seam's getSchedule instead of re-created.
+    expect(mock.scheduleInsert).not.toHaveBeenCalled();
+    expect(mock.scheduleUpdate).not.toHaveBeenCalled();
+    expect(mock.scheduleRows).toHaveLength(1);
+    expect(again.schedule?.id).toBe("schedule-early");
+    // The decision records this time — the proposal leaves pending.
+    expect(mock.proposalRows[0]).toMatchObject({ status: "approved" });
+    expect(again.proposal.status).toBe("approved");
+  });
+
+  it("a proposal decided concurrently is not re-recorded: the decision write's pending predicate refuses instead of overwriting", async () => {
+    const { layer, mock } = signedInLayer(pmSession());
+    const filed = await layer.proposals.createProposal(NEW_PROPOSAL_INPUT);
+    if (!filed.ok) throw new Error(`create refused: ${filed.message}`);
+    // A concurrent decider wins between this PM's read and write: the row
+    // flips to decided before the decision UPDATE lands — the write-time
+    // predicate matches nothing (the pending check above only read it).
+    const original = mock.proposalUpdate.getMockImplementation();
+    if (original === undefined) throw new Error("no update implementation");
+    mock.proposalUpdate.mockImplementationOnce((changes) => {
+      Object.assign(mock.proposalRows[0] ?? {}, {
+        status: "rejected",
+        decision_by: "other.pm@groundwork.test",
+        decision_at: "2026-12-05T09:00:00.000Z",
+        decision_reason: "decided first",
+      });
+      return original(changes);
+    });
+    const approved = await layer.proposals.approveProposal(filed.proposal.id);
+    expect(approved.ok).toBe(false);
+    if (approved.ok) return;
+    expect(approved.message).toBe("The proposal was already decided");
+    // The first decision's audit is intact — not overwritten. The apply
+    // already happened (apply-first semantics; acknowledged in the report).
+    expect(mock.proposalRows[0]).toMatchObject({
+      status: "rejected",
+      decision_by: "other.pm@groundwork.test",
+    });
+    expect(mock.scheduleInsert).toHaveBeenCalledTimes(1);
+  });
 });

@@ -65,6 +65,7 @@ function filesWithJsdomPragma(): string[] {
 // F-046 adds src/MapScreen.test.tsx (renders React components) to the set.
 // F-060 adds src/CaptureZoneMap.test.tsx (renders React components) to the set.
 // F-063 adds src/SchedulesScreen.test.tsx (renders React components) to the set.
+// F-064 adds src/ScheduleRow.test.tsx (renders a React component) to the set.
 const EXPECTED_JSDOM_SUITES = [
   "src/AccountsScreen.test.tsx",
   "src/App.test.tsx",
@@ -74,6 +75,7 @@ const EXPECTED_JSDOM_SUITES = [
   "src/LoginScreen.test.tsx",
   "src/MapScreen.test.tsx",
   "src/RecentTasks.test.tsx",
+  "src/ScheduleRow.test.tsx",
   "src/SchedulesScreen.test.tsx",
   "src/SyncStatus.test.tsx",
   "src/TaskDetailScreen.test.tsx",
@@ -93,7 +95,7 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(config).not.toMatch(/environmentMatchGlobs/);
   });
 
-  it("the jsdom pragma set is exactly the F-029 classification plus F-036/F-046/F-060/F-063's component suites and the F-059 split of data/stub (localStorage)", () => {
+  it("the jsdom pragma set is exactly the F-029 classification plus F-036/F-046/F-060/F-063/F-064's component suites and the F-059 split of data/stub (localStorage)", () => {
     expect(filesWithJsdomPragma()).toEqual(EXPECTED_JSDOM_SUITES);
   });
 

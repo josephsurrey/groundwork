@@ -275,9 +275,11 @@ interface ProposalRowProps {
 
 /**
  * One proposal row: kind, proposed title, proposer, and decision status
- * with the recorded reason (§7.17 correct-forward — decided rows stay
- * visible to their proposer). The PM's approve/reject controls render only
- * on pending rows; rejecting requires a reason (the audit trail, deliverable 2).
+ * with the recorded reason, decider, and decision time (§7.17
+ * correct-forward — decided rows stay visible to their proposer; the
+ * decisionAt audit field renders too, the tester's finding). The PM's
+ * approve/reject controls render only on pending rows; rejecting requires
+ * a reason (the audit trail, deliverable 2).
  */
 function ProposalRow({
   proposal,
@@ -304,6 +306,9 @@ function ProposalRow({
           : ""}
         {proposal.decisionBy !== undefined
           ? ` — decided by ${proposal.decisionBy}`
+          : ""}
+        {proposal.decisionAt !== undefined
+          ? ` at ${proposal.decisionAt}`
           : ""}
       </p>
       {isPM && pending ? (

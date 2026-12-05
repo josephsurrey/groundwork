@@ -500,6 +500,10 @@ describe("schedules screen — member proposals (F-064)", () => {
     // applied change (the F-062 seam's truth after the refetch).
     const decided = await screen.findByTestId(/proposal-row-.*-status$/s);
     expect(decided.textContent).toContain("Approved");
+    // The decisionAt audit field renders too (the rework's finding).
+    expect(decided.textContent).toMatch(
+      / — decided by pm@groundwork\.test at \d{4}-\d{2}-\d{2}T/,
+    );
     const scheduleRow = await screen.findByTestId(`schedule-row-${scheduleId}`);
     expect(
       within(scheduleRow).getByTestId(`schedule-row-${scheduleId}-recurrence`)

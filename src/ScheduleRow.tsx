@@ -22,7 +22,10 @@ interface ScheduleRowProps {
  * generation at the seam — a row never shows a dead button, the board's
  * convention). Retired rows keep Edit (§7.17 correct-forward; the zones
  * precedent: retired stays editable). Non-PM rows carry the F-064 "Propose
- * change" affordance (members don't write schedules directly, §8).
+ * change" affordance on active rows only (members don't write schedules
+ * directly, §8; members never see retired rows today — the active-only
+ * listing, F-063 — so the affordance is hidden where it could never be
+ * used, the same no-dead-button rule).
  */
 export default function ScheduleRow({
   schedule,
@@ -56,7 +59,7 @@ export default function ScheduleRow({
       <p data-testid={`schedule-row-${schedule.id}-recurrence`}>
         {recurrenceSummary(schedule)}
       </p>
-      {!isPM ? (
+      {!isPM && !retired ? (
         <p data-testid={`schedule-row-${schedule.id}-proposal-controls`}>
           <button
             type="button"

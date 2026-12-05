@@ -118,7 +118,7 @@ describe("stub proposals (F-064, spec AC 1/2/3/4)", () => {
     expect(pending?.status).toBe("pending");
   });
 
-  it("a member may propose a new schedule; the PM does not see other members' decided rows but the proposer does (deliverable 2 visibility)", async () => {
+  it("a member may propose a new schedule; other members do not see decided rows but the proposer does (deliverable 2 visibility)", async () => {
     const layer = await layerWith();
     await signInAs(layer, GARDENER);
     const proposed = await layer.proposals.createProposal({
