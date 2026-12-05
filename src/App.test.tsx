@@ -218,6 +218,40 @@ it("routes #/map to the map screen for any signed-in staff member (F-046)", asyn
   expect(screen.getByTestId("map-screen")).toBeDefined();
 });
 
+it("shows the Schedules nav link to every signed-in role (F-063)", async () => {
+  await signInAs("gardener@groundwork.test");
+  expect(screen.getByTestId("nav-schedules")).toBeDefined();
+
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  expect(screen.getByTestId("nav-schedules")).toBeDefined();
+
+  resetBetween();
+  await signInAs("pm@groundwork.test");
+  expect(screen.getByTestId("nav-schedules")).toBeDefined();
+});
+
+it("routes #/schedules to the schedules screen for any signed-in staff member (F-063)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByTestId("nav-schedules"));
+  await screen.findByRole("heading", { level: 1, name: "Schedules" });
+  expect(screen.getByTestId("schedules-screen")).toBeDefined();
+  // Staff-wide: a direct deep link works the same as the nav link.
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  window.location.hash = "#/schedules";
+  await screen.findByRole("heading", { level: 1, name: "Schedules" });
+  expect(screen.getByTestId("schedules-screen")).toBeDefined();
+});
+
+it("gates #/schedules behind sign-in like every other route (F-063)", async () => {
+  window.location.hash = "#/schedules";
+  render(<App />);
+  await screen.findByTestId("login-screen");
+  expect(screen.queryByTestId("schedules-screen")).toBeNull();
+  expect(screen.queryByTestId("signed-in-home")).toBeNull();
+});
+
 it("gates #/board behind sign-in like every other route (F-022)", async () => {
   window.location.hash = "#/board";
   render(<App />);

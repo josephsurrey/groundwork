@@ -429,6 +429,130 @@ nav[aria-label="Primary"] a {
   color: #1a1a1a;
 }
 
+/* Schedules screen (F-063, §8/M6): the PM-managed schedule list plus the
+ * generated-tasks-ahead week groups. Same utilitarian tokens as the board —
+ * 1px borders, square corners, 44px controls. Form fields stack full-width
+ * and the weekday/checkbox rows wrap, so nothing overflows a 360px screen. */
+[data-testid="schedules-screen"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="schedules-screen"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="schedules-screen"] h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+[data-testid="schedules-screen"] h3 {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+[data-testid="schedules-screen"] p {
+  margin: 0 0 0.25rem;
+}
+
+[data-testid="schedules-screen"] ul {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+[data-testid="schedules-screen"] li {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="schedules-screen"] fieldset {
+  margin: 0 0 1rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="schedules-screen"] fieldset legend {
+  padding: 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="schedules-screen"] label {
+  display: block;
+  margin: 0.75rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="schedules-screen"] input,
+[data-testid="schedules-screen"] select {
+  display: block;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-size: 1rem;
+}
+
+/* The weekday checkboxes follow the board's filter-toggle pattern: 44px tap
+ * targets in a wrapping row (F-017's no-horizontal-overflow check). */
+[data-testid="schedules-screen"] [data-testid="schedule-weekdays"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0.75rem 0 0;
+}
+
+[data-testid="schedules-screen"] [data-testid="schedule-weekdays"] span {
+  display: flex;
+  align-items: center;
+}
+
+[data-testid="schedules-screen"] input[type="checkbox"] {
+  display: inline-block;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin: 0;
+  accent-color: #1a1a1a;
+}
+
+[data-testid="schedules-screen"] [data-testid="schedule-weekdays"] label {
+  display: inline-block;
+  margin: 0 0.75rem 0 0.25rem;
+}
+
+[data-testid="schedules-screen"] button {
+  margin-top: 0.5rem;
+  margin-right: 0.5rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="schedules-screen"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}
+
+[data-testid="schedules-screen"] a {
+  color: #1a1a1a;
+  font-weight: 600;
+}
+
 /* Task detail (F-023): the full record plus the history/evidence list.
  * Same utilitarian tokens as every other surface — 1px borders, square
  * corners, 44px controls, no shadows or rounded cards. Photos scale down to
