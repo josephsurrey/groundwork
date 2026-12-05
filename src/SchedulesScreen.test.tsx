@@ -548,4 +548,74 @@ describe("schedules screen — member proposals (F-064)", () => {
     expect(decided.textContent).toContain("Rejected");
     expect(decided.textContent).toContain("Three weeks is too sparse");
   });
+
+  // gv-tester adversarial additions (F-064) — the offline refusals through
+  // the real screen (AC 4's UI half): the section fails independently of the
+  // schedules list, and an offline submission's form is preserved.
+
+  it("loads offline: the proposals refusal surfaces in its own section while the schedules list refuses too (AC 4, section independence)", async () => {
+    const connectivity = createManualConnectivity(true);
+    const stub = createStubData({ connectivity });
+    const session = await makeSession(stub, "pm@groundwork.test");
+    connectivity.setOnline(false);
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    expect(
+      (await screen.findByTestId("schedules-load-error")).textContent,
+    ).toBe("Schedules are unavailable offline");
+    // The proposals section carries its own refusal, not the schedules'.
+    expect(
+      (await screen.findByTestId("proposals-load-error")).textContent,
+    ).toBe("Proposals are unavailable offline");
+    // The section's affordance still renders (refusal, not a crash).
+    expect(screen.queryByTestId("proposal-new")).not.toBeNull();
+    // No proposals were returned, so the empty-list message must NOT show
+    // (an empty list and a refused load are different states).
+    expect(screen.queryByTestId("proposal-list-empty")).toBeNull();
+  });
+
+  it("an offline proposal submission refuses with the form preserved (AC 4 through the UI)", async () => {
+    const connectivity = createManualConnectivity(true);
+    const stub = createStubData({ connectivity });
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("proposal-new"));
+    fireEvent.change(screen.getByTestId("proposal-title-input"), {
+      target: { value: "Hedge trimming offline" },
+    });
+    fireEvent.change(screen.getByTestId("proposal-season-start"), {
+      target: { value: "2026-04-01" },
+    });
+    fireEvent.change(screen.getByTestId("proposal-season-end"), {
+      target: { value: "2026-09-30" },
+    });
+    fireEvent.click(screen.getByTestId("proposal-weekday-3"));
+    connectivity.setOnline(false);
+    fireEvent.click(screen.getByTestId("proposal-save"));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-action-error").textContent).toBe(
+        "Proposals are managed online; reconnect to continue",
+      ),
+    );
+    // The refused form stays open with the member's text — nothing lost.
+    expect(screen.queryByTestId("proposal-form")).not.toBeNull();
+    expect(
+      (screen.getByTestId("proposal-title-input") as HTMLInputElement).value,
+    ).toBe("Hedge trimming offline");
+  });
 });

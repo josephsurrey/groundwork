@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STUB_FIXTURE_PASSWORD, createStubData, type StubStorage } from "./stub";
+import { PROPOSAL_REASON_MAX_LENGTH } from "./proposal-types";
 import type { GroundworkConnectivity } from "./types";
 
 /** Map-backed storage for deterministic control over persistence. */
@@ -410,5 +411,83 @@ describe("stub proposals (F-064, spec AC 1/2/3/4)", () => {
     const rejected = await layer.proposals.rejectProposal("proposal-0001", "no");
     expect(rejected.ok).toBe(false);
     if (!rejected.ok) expect(rejected.reason).toBe("unauthorized");
+  });
+
+  // gv-tester adversarial additions (F-064) — boundary values, the
+  // retired-target window the seam's code comment promises, and the PM
+  // self-proposal path the spec's HUMAN REVIEW note pins as allowed.
+
+  it("rejection reason boundary: exactly 500 characters is accepted, 501 refused with the proposal still pending (PROPOSAL_REASON_MAX_LENGTH)", async () => {
+    const layer = await layerWith();
+    const { proposalId } = await seededChangeProposal(layer);
+    await signInAs(layer, PM);
+
+    // 501 characters: refused, nothing recorded.
+    const tooLong = await layer.proposals.rejectProposal(
+      proposalId,
+      "x".repeat(PROPOSAL_REASON_MAX_LENGTH + 1),
+    );
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) {
+      expect(tooLong.reason).toBe("invalid-input");
+      expect(tooLong.message).toBe(
+        "Keep the reason within 500 characters",
+      );
+    }
+    const stillPending = await layer.proposals.listProposals();
+    if (!stillPending.ok) throw new Error("listProposals refused");
+    expect(
+      stillPending.proposals.find((row) => row.id === proposalId)?.status,
+    ).toBe("pending");
+
+    // Exactly 500 characters: accepted (the boundary is inclusive).
+    const atLimit = await layer.proposals.rejectProposal(
+      proposalId,
+      "y".repeat(PROPOSAL_REASON_MAX_LENGTH),
+    );
+    expect(atLimit.ok).toBe(true);
+    if (!atLimit.ok) return;
+    expect(atLimit.proposal.decisionReason).toBe("y".repeat(PROPOSAL_REASON_MAX_LENGTH));
+    expect(atLimit.proposal.status).toBe("rejected");
+  });
+
+  it("a change proposal whose target was retired after filing still applies on approval (§7.17: retired stays editable, getSchedule resolves retired rows)", async () => {
+    const layer = await layerWith();
+    const { scheduleId, proposalId } = await seededChangeProposal(layer);
+    await signInAs(layer, PM);
+    const retired = await layer.schedules.retireSchedule(scheduleId);
+    if (!retired.ok) throw new Error(`retireSchedule refused: ${retired.message}`);
+    const approved = await layer.proposals.approveProposal(proposalId);
+    expect(approved.ok).toBe(true);
+    if (!approved.ok) return;
+    expect(approved.schedule?.intervalWeeks).toBe(2);
+    const read = await layer.schedules.getSchedule(scheduleId);
+    if (!read.ok) throw new Error("getSchedule refused");
+    expect(read.schedule.retired).toBe(true);
+    expect(read.schedule.originProposalId).toBe(proposalId);
+  });
+
+  it("the PM may propose AND approve their own proposal (the spec HUMAN REVIEW conservative default) — audited with decisionBy visible", async () => {
+    const layer = await layerWith();
+    await signInAs(layer, PM);
+    const proposed = await layer.proposals.createProposal({
+      kind: "new",
+      payload: {
+        title: "PM-proposed hedge trim",
+        seasonStart: "2026-04-01",
+        seasonEnd: "2026-09-30",
+        intervalWeeks: 2,
+        weekdays: [3],
+      },
+    });
+    expect(proposed.ok).toBe(true);
+    if (!proposed.ok) return;
+    expect(proposed.proposal.proposer).toBe(PM);
+    const approved = await layer.proposals.approveProposal(proposed.proposal.id);
+    expect(approved.ok).toBe(true);
+    if (!approved.ok) return;
+    expect(approved.proposal.decisionBy).toBe(PM);
+    expect(approved.proposal.proposer).toBe(PM);
+    expect(approved.schedule?.originProposalId).toBe(proposed.proposal.id);
   });
 });

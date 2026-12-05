@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSupabaseData } from "./supabase";
 import type { SupabaseDataClient } from "./supabase";
+import { PROPOSAL_REASON_MAX_LENGTH } from "./proposal-types";
 import type {
   SupabaseAuthSession,
   SupabaseProposalInsert,
@@ -501,5 +502,76 @@ describe("supabase proposals adapter (F-064, mocked client)", () => {
       { ok: false, reason: "unauthorized" },
     );
     expect(mock.proposalInsert).not.toHaveBeenCalled();
+  });
+
+  // gv-tester adversarial additions (F-064) — the reason-length boundary and
+  // the retired-target approval window on the Supabase adapter too (the
+  // constant is shared, but each adapter re-implements the check).
+
+  it("rejection reason boundary: exactly 500 characters recorded, 501 refused before any write (PROPOSAL_REASON_MAX_LENGTH)", async () => {
+    const { layer, mock } = signedInLayer(pmSession());
+    const filed = await layer.proposals.createProposal(NEW_PROPOSAL_INPUT);
+    if (!filed.ok) throw new Error(`create refused: ${filed.message}`);
+
+    const tooLong = await layer.proposals.rejectProposal(
+      filed.proposal.id,
+      "x".repeat(PROPOSAL_REASON_MAX_LENGTH + 1),
+    );
+    expect(tooLong).toMatchObject({
+      ok: false,
+      reason: "invalid-input",
+      message: "Keep the reason within 500 characters",
+    });
+    // The refusal happened before any table write; the row is still pending.
+    expect(mock.proposalUpdate).not.toHaveBeenCalled();
+    expect(mock.proposalRows[0]?.status).toBe("pending");
+
+    const atLimit = await layer.proposals.rejectProposal(
+      filed.proposal.id,
+      "y".repeat(PROPOSAL_REASON_MAX_LENGTH),
+    );
+    expect(atLimit.ok).toBe(true);
+    if (!atLimit.ok) return;
+    expect(mock.proposalRows[0]?.decision_reason).toBe(
+      "y".repeat(PROPOSAL_REASON_MAX_LENGTH),
+    );
+    expect(atLimit.proposal.decisionReason).toBe("y".repeat(PROPOSAL_REASON_MAX_LENGTH));
+  });
+
+  it("a change proposal whose target was retired still applies on approval (§7.17: retired stays editable)", async () => {
+    const { layer, mock } = signedInLayer(pmSession());
+    mock.scheduleRows.push({
+      id: "schedule-1",
+      village_key: "default",
+      title: "Rose deadheading",
+      team: "gardening",
+      specialty_tags: ["roses"],
+      zone_id: null,
+      season_start: "2026-03-02",
+      season_end: "2026-03-29",
+      interval_weeks: 1,
+      weekdays: [1],
+      created_by: "pm@groundwork.test",
+      created_at: "2026-12-01T09:00:00.000Z",
+      edited_by: null,
+      edited_at: null,
+      origin_proposal_id: null,
+      retired: true,
+    });
+    const filed = await layer.proposals.createProposal({
+      kind: "change",
+      targetScheduleId: "schedule-1",
+      payload: { intervalWeeks: 2 },
+    });
+    if (!filed.ok) throw new Error(`create refused: ${filed.message}`);
+    const approved = await layer.proposals.approveProposal(filed.proposal.id);
+    expect(approved.ok).toBe(true);
+    if (!approved.ok) return;
+    expect(mock.scheduleUpdate).toHaveBeenCalledTimes(1);
+    expect(mock.scheduleUpdate.mock.calls[0]?.[0]).toMatchObject({
+      interval_weeks: 2,
+      origin_proposal_id: filed.proposal.id,
+    });
+    expect(approved.schedule?.intervalWeeks).toBe(2);
   });
 });
