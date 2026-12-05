@@ -560,3 +560,16 @@ enforces).
   front and none ride the outbox); zones RLS migration 0004 follows the
   0001/0002 pattern with deliberately no delete policy (§7.17
   correct-forward); retired zones stay editable. Source: features/F-045/.
+- **2026-12-05 — (F-066, M6 stage review) M6 stage checkpoint:** stage review
+  PASSED — `nextStageOk: true`. Four M6 ratifications transcribed:
+  (1) the schedule-field model is planner-proposed (F-062, test-pinned as
+  shipped); (2) the 4-week ahead-horizon default is RATIFIED (resolves
+  F-063's SCHEDULED flag; surfaced in the DOM, boundary-tested);
+  (3) PM self-approval of member proposals is allowed but audited (F-064
+  conservative default, stub-pinned); (4) generation idempotence keys
+  strictly on `(scheduleId, runId)` on both adapters — a future caller
+  omitting `runId` would re-create occurrences; unreachable from the
+  shipped UI (`auto-<schedule.id>` always passed); recorded for M7/M8
+  implementers. The residual concurrent-decider race remains the known M6
+  stage-review item (F-064 rework; the seam refuses rather than overwrites
+  — no data loss). Source: features/F-066/pm-verdict.json.
