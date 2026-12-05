@@ -40,6 +40,25 @@ const STAMPED = agentsStampLine({ featureId: "F-058", shortHash: "1a2b3c4", date
 // (F-062's own bump precedent, one notch further); assertions untouched.
 const GIT_TEST_TIMEOUT = 120000;
 
+// F-064 rework 2 (2026-12-05): the five real-repo tests below block this
+// worker's event loop for git-child spans that reach ~5 s apiece under
+// sibling-orchestrator load (28f0461 measured 91–98 s wall across the five).
+// Vitest streams task updates worker→main over a birpc channel with a fixed
+// 5 s timeout: an update in flight when a spawnSync blocks the loop expires
+// while the child runs — Node's timers phase fires the expiry BEFORE the
+// already-arrived queued response is processed — surfacing as the unhandled
+// "[vitest-worker]: Timeout calling onTaskUpdate" that fails the gate with
+// every assertion passing (observed live: exactly 1 error per loaded run,
+// 83/83 files, 1235 passed; reproduced on devteam/main by the F-064
+// tester). A macrotask yield at test start lets the loop run while the
+// in-flight response lands and its timer cancels BEFORE the first block.
+// Timing-only: no assertion changes (this file's 98a3549/28f0461
+// load-stability precedent).
+const RPC_SETTLE_MS = 500;
+async function settleWorkerRpc() {
+  await new Promise((resolve) => setTimeout(resolve, RPC_SETTLE_MS));
+}
+
 // Scratch AGENTS.md shaped like the real one (CRLF — the real file's ending):
 // PM-maintained prose first, a second section after, no stamp yet.
 const SCRATCH_CRLF = [
@@ -220,7 +239,8 @@ describe("mergeApprovedFeature rides the stamp in the merge commit (PROP-32: rea
     return repo;
   }
 
-  it("the merge commit itself carries the one stamp line with id, tip hash, and date", () => {
+  it("the merge commit itself carries the one stamp line with id, tip hash, and date", async () => {
+    await settleWorkerRpc();
     const repo = initRepo();
     const tip = gitCmd(repo, ["rev-parse", "--short", "devteam/F-058"]).out.trim();
     const logs = [];
@@ -243,7 +263,8 @@ describe("mergeApprovedFeature rides the stamp in the merge commit (PROP-32: rea
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
   }, GIT_TEST_TIMEOUT);
 
-  it("a merge whose AGENTS.md has no Current-state heading still lands (stamp failure is logged, not fatal)", () => {
+  it("a merge whose AGENTS.md has no Current-state heading still lands (stamp failure is logged, not fatal)", async () => {
+    await settleWorkerRpc();
     const repo = mkdtempSync(join(tmpdir(), "gw-agents-merge-"));
     dirs.push(repo);
     expect(gitCmd(repo, ["init"]).ok).toBe(true);
@@ -293,7 +314,8 @@ describe("gv-tester adversarial pins (F-058)", () => {
     return repo;
   }
 
-  it("a feature branch that ALSO edits AGENTS.md prose merges cleanly with exactly one stamp AFTER the (merged) prose", () => {
+  it("a feature branch that ALSO edits AGENTS.md prose merges cleanly with exactly one stamp AFTER the (merged) prose", async () => {
+    await settleWorkerRpc();
     const repo = initRepo(SCRATCH_CRLF);
     // The checkpoint-feature shape: the branch rewrites the State-as-of prose.
     const branchAgents = SCRATCH_CRLF.replace("State as of 2026-12-04", "State as of 2026-12-06");
@@ -318,7 +340,8 @@ describe("gv-tester adversarial pins (F-058)", () => {
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
   }, GIT_TEST_TIMEOUT);
 
-  it("a merge CONFLICT aborts cleanly under the new --no-commit flags (no stamp, tree restored)", () => {
+  it("a merge CONFLICT aborts cleanly under the new --no-commit flags (no stamp, tree restored)", async () => {
+    await settleWorkerRpc();
     const repo = initRepo(SCRATCH_CRLF);
     writeFileSync(join(repo, "app.txt"), "branch\n", "utf8");
     gitCmd(repo, ["add", "-A"]);
@@ -336,7 +359,8 @@ describe("gv-tester adversarial pins (F-058)", () => {
     expect(gitCmd(repo, ["status", "--porcelain"]).out).toBe("");
   }, GIT_TEST_TIMEOUT);
 
-  it("a commit FAILURE after a clean merge aborts the merge (ok:false, HEAD restored, no stamp)", () => {
+  it("a commit FAILURE after a clean merge aborts the merge (ok:false, HEAD restored, no stamp)", async () => {
+    await settleWorkerRpc();
     const repo = initRepo(SCRATCH_CRLF);
     writeFileSync(join(repo, "app.txt"), "v2\n", "utf8");
     gitCmd(repo, ["add", "-A"]);
