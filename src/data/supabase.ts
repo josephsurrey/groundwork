@@ -27,6 +27,7 @@ import { createSupabaseTasks } from "./supabase-tasks";
 import { createSupabaseSchedules } from "./supabase-schedules";
 import { createSupabaseZones } from "./supabase-zones";
 import { createSupabaseOverlays } from "./supabase-overlays";
+import { createSupabaseProposals } from "./supabase-proposals";
 import type {
   DataProviderConfig,
   GroundworkConnectivity,
@@ -174,12 +175,26 @@ export function createSupabaseData(
    * M6 (F-062, §8): schedules stay online-managed (the zones precedent) —
    * offline attempts refuse up front, nothing rides the outbox; generated
    * tasks materialize through the same createTask the capture path uses.
+   * Hoisted so the proposals slice below can apply through the SAME
+   * schedule seam methods (F-064 — no side door).
    */
   const schedules: GroundworkData["schedules"] = createSupabaseSchedules({
     client,
     connectivity,
     currentUser,
     createTask: (input) => tasks.createTask(input),
+  });
+
+  /**
+   * M6 (F-064, §8): member proposals + PM decisions — online-managed like
+   * schedules; approval applies through the schedules slice above (the
+   * SAME F-062 seam methods, no side door).
+   */
+  const proposals: GroundworkData["proposals"] = createSupabaseProposals({
+    client,
+    connectivity,
+    currentUser,
+    schedules,
   });
 
   /**
@@ -506,6 +521,7 @@ export function createSupabaseData(
     zones,
     overlays,
     schedules,
+    proposals,
     auth,
 
     /**

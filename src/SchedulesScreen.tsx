@@ -2,30 +2,39 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { data } from "./data";
 import { GROUNDWORK_SCHEDULE_WEEKDAYS } from "./data/schedule-types";
 import type {
+  GroundworkNewSchedule,
   GroundworkSchedule,
+  GroundworkScheduleUpdate,
   GroundworkScheduleWeekday,
   GroundworkSchedules,
 } from "./data/schedule-types";
+import type {
+  GroundworkNewProposal,
+  GroundworkProposal,
+  GroundworkProposals,
+} from "./data/proposal-types";
+import AheadView from "./AheadView";
+import ProposalsSection from "./ProposalsSection";
+import type { ProposalFormState } from "./ProposalsSection";
+import {
+  EMPTY_PROPOSAL_FORM,
+  proposalFormFromSchedule,
+} from "./ProposalsSection";
+import ScheduleRow from "./ScheduleRow";
 import type {
   GroundworkSession,
   GroundworkTask,
   GroundworkTaskTeam,
   GroundworkTasks,
 } from "./data/types";
-import { taskDetailHash } from "./routes";
-import {
-  AHEAD_HORIZON_WEEKS,
-  aheadHorizon,
-  aheadWeeks,
-  localToday,
-  WEEKDAY_LABELS,
-  recurrenceSummary,
-} from "./schedule-view";
+import { aheadHorizon, localToday, WEEKDAY_LABELS } from "./schedule-view";
 
 interface SchedulesScreenProps {
   session: GroundworkSession;
   /** Injectable for tests; defaults to the app's data layer. */
   schedules?: GroundworkSchedules;
+  /** Injectable for tests; defaults to the app's data layer (F-064). */
+  proposals?: GroundworkProposals;
   tasks?: GroundworkTasks;
   /**
    * The horizon anchor as a local date (YYYY-MM-DD) — injectable so the
@@ -99,11 +108,14 @@ function formReady(form: ScheduleFormState): boolean {
  * view reads generated tasks through the ordinary task read path and keeps
  * rendering offline. After every action the screen refetches through the
  * seam — the seam's truth, never optimistic guesses (the F-004 honesty
- * rule the board uses).
+ * rule the board uses). F-064 adds the member-proposals section (members
+ * propose new schedules or changes; the PM approves or rejects with an
+ * audited reason) — the same fail-closed, online-managed pattern.
  */
 export default function SchedulesScreen({
   session,
   schedules = data.schedules,
+  proposals = data.proposals,
   tasks = data.tasks,
   today,
 }: SchedulesScreenProps) {
@@ -112,7 +124,6 @@ export default function SchedulesScreen({
     () => aheadHorizon(today ?? localToday()),
     [today],
   );
-
   const [activeSchedules, setActiveSchedules] = useState<
     GroundworkSchedule[] | null
   >(null);
@@ -124,17 +135,32 @@ export default function SchedulesScreen({
    */
   const [retiredSeen, setRetiredSeen] = useState<GroundworkSchedule[]>([]);
   const [ahead, setAhead] = useState<GroundworkTask[] | null>(null);
+  const [proposalList, setProposalList] = useState<GroundworkProposal[] | null>(
+    null,
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [proposalLoadError, setProposalLoadError] = useState<string | null>(
+    null,
+  );
   const [aheadError, setAheadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<ScheduleFormState | null>(null);
+  const [proposalForm, setProposalForm] = useState<ProposalFormState | null>(
+    null,
+  );
 
-  /** One load = one schedules read + one ahead-view read, both via the seam. */
+  /**
+   * One load = one schedules read + one proposals read + one ahead-view
+   * read, all via the seam. Proposals are online-managed (F-064), so their
+   * read may refuse offline — the refusal surfaces in the proposals
+   * section without taking the schedules list down with it.
+   */
   const load = useCallback(async () => {
-    const [scheduleResult, queueResult] = await Promise.all([
+    const [scheduleResult, proposalResult, queueResult] = await Promise.all([
       schedules.listSchedules(),
+      proposals.listProposals(),
       tasks.listQueues({ includeDone: true }),
     ]);
     // The ahead view reads generated tasks through the ordinary task read
@@ -142,6 +168,8 @@ export default function SchedulesScreen({
     // refuses offline (deliverable 3: materialized tasks are tasks).
     setAhead(queueResult.ok ? queueResult.tasks : null);
     setAheadError(queueResult.ok ? null : queueResult.message);
+    setProposalList(proposalResult.ok ? proposalResult.proposals : null);
+    setProposalLoadError(proposalResult.ok ? null : proposalResult.message);
     if (scheduleResult.ok) {
       setActiveSchedules(scheduleResult.schedules);
       setLoadError(null);
@@ -149,7 +177,7 @@ export default function SchedulesScreen({
       setActiveSchedules(null);
       setLoadError(scheduleResult.message);
     }
-  }, [schedules, tasks]);
+  }, [schedules, proposals, tasks]);
 
   useEffect(() => {
     void load();
@@ -178,17 +206,46 @@ export default function SchedulesScreen({
   function openCreate() {
     setActionError(null);
     setConfirmation(null);
+    setProposalForm(null); // only one form open at a time
     setForm(EMPTY_FORM);
   }
 
   function openEdit(schedule: GroundworkSchedule) {
     setActionError(null);
     setConfirmation(null);
+    setProposalForm(null); // only one form open at a time
     setForm(toFormState(schedule));
+  }
+
+  function openProposalNew() {
+    setActionError(null);
+    setConfirmation(null);
+    setForm(null); // only one form open at a time
+    setProposalForm(EMPTY_PROPOSAL_FORM);
+  }
+
+  function openProposalChange(schedule: GroundworkSchedule) {
+    setActionError(null);
+    setConfirmation(null);
+    setForm(null); // only one form open at a time
+    setProposalForm(proposalFormFromSchedule(schedule));
   }
 
   function toggleWeekday(weekday: GroundworkScheduleWeekday, checked: boolean) {
     setForm((current) => {
+      if (current === null) return current;
+      const weekdays = checked
+        ? [...current.weekdays, weekday]
+        : current.weekdays.filter((day) => day !== weekday);
+      return { ...current, weekdays };
+    });
+  }
+
+  function toggleProposalWeekday(
+    weekday: GroundworkScheduleWeekday,
+    checked: boolean,
+  ) {
+    setProposalForm((current) => {
       if (current === null) return current;
       const weekdays = checked
         ? [...current.weekdays, weekday]
@@ -295,7 +352,102 @@ export default function SchedulesScreen({
     await load();
   }
 
-  const weeks = ahead !== null ? aheadWeeks(ahead, horizon) : null;
+  /**
+   * The proposal form's fields as the createProposal input (F-064): a full
+   * schedule definition for `new`, a partial update for `change` — the
+   * same team/tags semantics the PM's save uses (the "" untagged option
+   * maps to the seam's explicit null clear on changes).
+   */
+  async function handleProposalSave() {
+    if (proposalForm === null) return;
+    // Plain locals so the seam call's closures see narrowed values.
+    const targetScheduleId = proposalForm.targetScheduleId;
+    const kind = targetScheduleId === null ? "new" : "change";
+    const title = proposalForm.title;
+    const team = proposalForm.team;
+    const specialtyTags = proposalForm.specialtyTags
+      .split(",")
+      .map((tag) => tag.trim())
+      .filter((tag) => tag.length > 0);
+    const seasonStart = proposalForm.seasonStart;
+    const seasonEnd = proposalForm.seasonEnd;
+    const intervalWeeks = Number(proposalForm.intervalWeeks);
+    const weekdays = [...proposalForm.weekdays].sort((a, b) => a - b);
+
+    const input: GroundworkNewProposal =
+      kind === "new"
+        ? {
+            kind,
+            payload: {
+              title,
+              ...(team === "" ? {} : { team }),
+              ...(specialtyTags.length > 0 ? { specialtyTags } : {}),
+              seasonStart,
+              seasonEnd,
+              intervalWeeks,
+              weekdays,
+            } satisfies GroundworkNewSchedule,
+          }
+        : {
+            kind,
+            targetScheduleId: targetScheduleId ?? undefined,
+            payload: {
+              title,
+              team: team === "" ? null : team,
+              specialtyTags,
+              seasonStart,
+              seasonEnd,
+              intervalWeeks,
+              weekdays,
+            } satisfies GroundworkScheduleUpdate,
+          };
+    const result = await runMutation(() => proposals.createProposal(input));
+    if (result === null) return;
+    if (!result.ok) {
+      setActionError(result.message);
+      return;
+    }
+    setConfirmation(kind === "new" ? "Proposal submitted" : "Change proposed");
+    setProposalForm(null);
+    await load();
+  }
+
+  /** PM-only at the seam; approval applies through the F-062 methods. */
+  async function handleProposalApprove(proposal: GroundworkProposal) {
+    const result = await runMutation(() =>
+      proposals.approveProposal(proposal.id),
+    );
+    if (result === null) return;
+    if (!result.ok) {
+      setActionError(result.message);
+      return;
+    }
+    setConfirmation(
+      result.schedule !== undefined
+        ? `Proposal approved — ${result.schedule.title} ${
+            proposal.kind === "new" ? "created" : "updated"
+          }`
+        : "Proposal approved",
+    );
+    await load();
+  }
+
+  /** PM-only at the seam; the rejection records the reason (§7.17). */
+  async function handleProposalReject(
+    proposal: GroundworkProposal,
+    reason: string,
+  ) {
+    const result = await runMutation(() =>
+      proposals.rejectProposal(proposal.id, reason),
+    );
+    if (result === null) return;
+    if (!result.ok) {
+      setActionError(result.message);
+      return;
+    }
+    setConfirmation("Proposal rejected");
+    await load();
+  }
 
   return (
     <section data-testid="schedules-screen" aria-labelledby="schedules-heading">
@@ -455,6 +607,7 @@ export default function SchedulesScreen({
             onEdit={openEdit}
             onRetire={handleRetire}
             onGenerate={handleGenerate}
+            onProposeChange={openProposalChange}
           />
         ))}
         {retiredSeen.map((schedule) => (
@@ -467,142 +620,32 @@ export default function SchedulesScreen({
             onEdit={openEdit}
             onRetire={handleRetire}
             onGenerate={handleGenerate}
+            onProposeChange={openProposalChange}
           />
         ))}
       </ul>
 
-      <h2 data-testid="ahead-heading">Generated tasks ahead</h2>
-      <p data-testid="ahead-horizon">
-        Next {AHEAD_HORIZON_WEEKS} weeks: {horizon.from} to {horizon.to}
-      </p>
-      {aheadError !== null ? (
-        <p role="alert" data-testid="ahead-error">
-          {aheadError}
-        </p>
-      ) : null}
-      {ahead !== null && weeks !== null && weeks.length === 0 ? (
-        <p data-testid="ahead-empty">
-          No generated tasks in the next {AHEAD_HORIZON_WEEKS} weeks.
-        </p>
-      ) : null}
-      {(weeks ?? []).map((week) => (
-        <section
-          key={week.weekStart}
-          data-testid={`ahead-week-${week.weekStart}`}
-          aria-labelledby={`ahead-week-${week.weekStart}-heading`}
-        >
-          <h3 id={`ahead-week-${week.weekStart}-heading`}>
-            Week of {week.weekStart}
-          </h3>
-          <ul data-testid={`ahead-week-${week.weekStart}-list`}>
-            {week.tasks.map((task) => (
-              <li key={task.id} data-testid="ahead-task">
-                <p data-testid="ahead-task-description">
-                  {/* F-023 convention: every row deep-links into the task's
-                      detail view, where the full record lives. */}
-                  <a
-                    href={taskDetailHash(task.id)}
-                    data-testid="ahead-task-link"
-                  >
-                    {task.description}
-                  </a>
-                </p>
-                <p>
-                  <span data-testid="ahead-task-date">{task.scheduledFor}</span>
-                  {" — "}
-                  <span data-testid="ahead-task-status">{task.status}</span>
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      {/*
+        F-064: member proposals + PM decisions — the section renders only
+        what the seam returned; the seam enforces role and visibility.
+      */}
+      <ProposalsSection
+        list={proposalList}
+        loadError={proposalLoadError}
+        isPM={isPM}
+        busy={busy}
+        form={proposalForm}
+        onOpenNew={openProposalNew}
+        onChangeForm={setProposalForm}
+        onToggleWeekday={toggleProposalWeekday}
+        onSave={handleProposalSave}
+        onCancel={() => setProposalForm(null)}
+        onApprove={handleProposalApprove}
+        onReject={handleProposalReject}
+      />
+
+      <AheadView horizon={horizon} ahead={ahead} aheadError={aheadError} />
     </section>
   );
 }
 
-interface ScheduleRowProps {
-  schedule: GroundworkSchedule;
-  retired: boolean;
-  isPM: boolean;
-  busy: boolean;
-  onEdit(schedule: GroundworkSchedule): void;
-  onRetire(schedule: GroundworkSchedule): Promise<void>;
-  onGenerate(schedule: GroundworkSchedule): Promise<void>;
-}
-
-/**
- * One schedule row: title, team/specialty line, season window, recurrence
- * summary, and active/retired status (deliverable 1's listing). PM-only
- * controls render only where they may be used: edit + retire on every
- * active row, Generate now on active rows only (a retired schedule refuses
- * generation at the seam — a row never shows a dead button, the board's
- * convention). Retired rows keep Edit (§7.17 correct-forward; the zones
- * precedent: retired stays editable).
- */
-function ScheduleRow({
-  schedule,
-  retired,
-  isPM,
-  busy,
-  onEdit,
-  onRetire,
-  onGenerate,
-}: ScheduleRowProps) {
-  return (
-    <li data-testid={`schedule-row-${schedule.id}`}>
-      <h3 data-testid={`schedule-row-${schedule.id}-title`}>
-        {schedule.title}
-      </h3>
-      <p data-testid={`schedule-row-${schedule.id}-detail`}>
-        <span data-testid={`schedule-row-${schedule.id}-status`}>
-          {retired ? "Retired" : "Active"}
-        </span>
-        {" — Team: "}
-        {schedule.team === undefined ? "untagged" : schedule.team}
-        {schedule.specialtyTags !== undefined &&
-        schedule.specialtyTags.length > 0
-          ? ` — Specialty: ${schedule.specialtyTags.join(", ")}`
-          : ""}
-      </p>
-      <p data-testid={`schedule-row-${schedule.id}-season`}>
-        Season: {schedule.seasonStart} to {schedule.seasonEnd}
-      </p>
-      <p data-testid={`schedule-row-${schedule.id}-recurrence`}>
-        {recurrenceSummary(schedule)}
-      </p>
-      {isPM ? (
-        <p data-testid={`schedule-row-${schedule.id}-controls`}>
-          <button
-            type="button"
-            data-testid={`schedule-edit-${schedule.id}`}
-            onClick={() => onEdit(schedule)}
-            disabled={busy}
-          >
-            Edit
-          </button>
-          {retired ? null : (
-            <button
-              type="button"
-              data-testid={`schedule-generate-${schedule.id}`}
-              onClick={() => void onGenerate(schedule)}
-              disabled={busy}
-            >
-              Generate now
-            </button>
-          )}
-          {retired ? null : (
-            <button
-              type="button"
-              data-testid={`schedule-retire-${schedule.id}`}
-              onClick={() => void onRetire(schedule)}
-              disabled={busy}
-            >
-              Retire
-            </button>
-          )}
-        </p>
-      ) : null}
-    </li>
-  );
-}

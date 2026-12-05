@@ -142,6 +142,25 @@ export {
   validateScheduleUpdate,
 } from "./schedule-validation";
 
+/**
+ * §8/M6 proposals (F-064): the seam types live in proposal-types.ts (the
+ * 700-line module budget, F-041) and are re-exported here so the barrel
+ * stays the one import path for every seam type, like the schedule types
+ * are.
+ */
+export type {
+  GroundworkCreateProposalResult,
+  GroundworkDecideProposalResult,
+  GroundworkListProposalsResult,
+  GroundworkNewProposal,
+  GroundworkProposal,
+  GroundworkProposalKind,
+  GroundworkProposalPayload,
+  GroundworkProposalStatus,
+  GroundworkProposals,
+} from "./proposal-types";
+export { PROPOSAL_REASON_MAX_LENGTH } from "./proposal-types";
+
 export type DataProviderName = "stub" | "supabase";
 
 /**

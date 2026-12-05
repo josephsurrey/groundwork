@@ -141,6 +141,9 @@ export function createSupabaseSchedules(
     if (row.edited_at !== null && row.edited_at !== undefined) {
       schedule.editedAt = row.edited_at;
     }
+    if (row.origin_proposal_id !== null && row.origin_proposal_id !== undefined) {
+      schedule.originProposalId = row.origin_proposal_id;
+    }
     return schedule;
   }
 
@@ -228,8 +231,12 @@ export function createSupabaseSchedules(
       return { ok: true, schedule: rowToSchedule(row) };
     },
 
-    /** PM-only: define a new seasonal schedule. */
-    async createSchedule(input): Promise<GroundworkCreateScheduleResult> {
+    /** PM-only: define a new seasonal schedule. `options.proposalId` (F-064)
+     * stamps the approving proposal's id on the row's audit provenance. */
+    async createSchedule(
+      input,
+      options,
+    ): Promise<GroundworkCreateScheduleResult> {
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to define schedules");
       if (user.role !== "property-manager") {
@@ -255,6 +262,9 @@ export function createSupabaseSchedules(
         created_at: new Date().toISOString(),
         edited_by: null,
         edited_at: null,
+        // F-064: the approving proposal's id, null for direct PM writes
+        // (the row keeps its 0007 shape plus the nullable provenance).
+        origin_proposal_id: options?.proposalId ?? null,
         retired: false,
       };
       const { error } = await client.from("schedules").insert(row);
@@ -264,10 +274,12 @@ export function createSupabaseSchedules(
       return { ok: true, schedule: rowToSchedule(row) };
     },
 
-    /** PM-only: correct a schedule's fields (§7.17 correct-forward). */
+    /** PM-only: correct a schedule's fields (§7.17 correct-forward).
+     * `options.proposalId` (F-064) stamps the approving proposal's id. */
     async updateSchedule(
       id,
       update,
+      options,
     ): Promise<GroundworkUpdateScheduleResult> {
       const user = await currentUser();
       if (user === null) return signedOut("Sign in to edit schedules");
@@ -307,6 +319,12 @@ export function createSupabaseSchedules(
         normalizeIdentity(user.email),
         new Date().toISOString(),
       );
+      // F-064: an approval-applied change stamps the proposal's id; direct
+      // PM edits leave any prior provenance untouched (correct-forward —
+      // only provided fields change, here and above).
+      if (options?.proposalId !== undefined) {
+        changes.origin_proposal_id = options.proposalId;
+      }
       const { error } = await client
         .from("schedules")
         .update(changes)

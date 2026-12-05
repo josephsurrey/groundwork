@@ -32,6 +32,23 @@ const GATE_ALL_SOURCE = readFileSync(
 const GATES = ["lint", "typecheck", "test", "secret-scan", "smoke"] as const;
 const TIMEOUT_MS = 60_000;
 
+// F-064 rework 2 (2026-12-05): each test below blocks this worker's event
+// loop for the stub trio's whole schedule (runGateAll's spawnSync child,
+// tens of seconds). Vitest streams task updates worker→main over a birpc
+// channel with a fixed 5 s timeout: an update in flight when the child
+// blocks the loop expires while it runs — Node's timers phase fires the
+// expiry BEFORE the already-arrived queued response is processed —
+// surfacing as the unhandled "[vitest-worker]: Timeout calling
+// onTaskUpdate" that fails the gate with every assertion passing (observed
+// live: exactly 1 error per loaded run, 83/83 files, 1235 passed;
+// reproduced on devteam/main by the F-064 tester). A macrotask yield at
+// test start lets the loop run while the in-flight response lands and its
+// timer cancels BEFORE the first block. Timing-only: no assertion changes
+// (98a3549/28f0461 load-stability precedent).
+const RPC_SETTLE_MS = 500;
+const settleWorkerRpc = () =>
+  new Promise((resolve) => setTimeout(resolve, RPC_SETTLE_MS));
+
 // The stub `pnpm` behind the PATH shim. Scenario knobs arrive via env (JSON):
 // GATE_STUB_WAIT maps a gate to a log marker it must see before finishing
 // (bounded at 10s, so a wrong scheduling fails the assertions, never hangs),
@@ -123,7 +140,8 @@ function runGateAll(sandbox: { repo: string; env: NodeJS.ProcessEnv }) {
 describe("gate-all.mjs overlapped fast trio (F-052, PROP-30)", () => {
   it(
     "overlaps the trio, emits PASS lines in GATES order, and caches on full pass",
-    () => {
+    async () => {
+      await settleWorkerRpc();
       const sandbox = buildSandbox(
         "pass",
         { lint: "start:typecheck", "secret-scan": "end:lint" },
@@ -168,7 +186,8 @@ describe("gate-all.mjs overlapped fast trio (F-052, PROP-30)", () => {
 
   it(
     "a fast-gate failure prints the unchanged tail, settles the trio, skips the rest, writes no cache",
-    () => {
+    async () => {
+      await settleWorkerRpc();
       const sandbox = buildSandbox(
         "fail",
         { lint: "start:typecheck", "secret-scan": "end:lint" },
@@ -201,7 +220,8 @@ describe("gate-all.mjs overlapped fast trio (F-052, PROP-30)", () => {
 
   it(
     "a serial-stage failure (test) emits the trio's PASS lines, then the tail, and skips smoke",
-    () => {
+    async () => {
+      await settleWorkerRpc();
       const sandbox = buildSandbox(
         "serial-fail",
         { lint: "start:typecheck", "secret-scan": "end:lint" },
@@ -234,7 +254,8 @@ describe("gate-all.mjs overlapped fast trio (F-052, PROP-30)", () => {
 
   it(
     "two failing trio members: the first failure in GATES order is reported, settled siblings still print PASS",
-    () => {
+    async () => {
+      await settleWorkerRpc();
       const sandbox = buildSandbox(
         "multi-fail",
         { typecheck: "end:secret-scan" },

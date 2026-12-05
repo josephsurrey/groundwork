@@ -417,3 +417,209 @@ describe("schedules screen (F-063)", () => {
     expect(block).toMatch(/\[data-testid="schedules-screen"\] select \{/);
   });
 });
+
+describe("schedules screen — member proposals (F-064)", () => {
+  /** The first proposal row in the proposals list (li element). */
+  async function firstProposalRow() {
+    const list = await screen.findByTestId("proposal-list");
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.length).toBeGreaterThan(0);
+    return rows[0]!;
+  }
+
+  it("a member proposes a change through the UI; it shows pending in the proposer's list and in the PM's list, and the PM's approval applies it (AC 1, AC 2)", async () => {
+    const stub = createStubData();
+    const pmSession = await makeSession(stub, "pm@groundwork.test");
+    // One schedule seeded as the PM through the real seam.
+    const created = await stub.schedules.createSchedule(WEEKLY_SCHEDULE);
+    if (!created.ok) throw new Error("stub schedule creation failed");
+    const scheduleId = created.schedule.id;
+
+    // The member proposes the change through the screen's affordance.
+    const gardenerSession = await makeSession(stub, "gardener@groundwork.test");
+    const member = render(
+      <SchedulesScreen
+        session={gardenerSession}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByTestId(`schedule-propose-change-${scheduleId}`),
+    );
+    // The proposal form is prefilled from the schedule's current fields.
+    expect(
+      (screen.getByTestId("proposal-title-input") as HTMLInputElement).value,
+    ).toBe(WEEKLY_SCHEDULE.title);
+    fireEvent.change(screen.getByLabelText("Every N weeks"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByTestId("proposal-save"));
+
+    expect(
+      (await screen.findByTestId("schedules-confirmation")).textContent,
+    ).toBe("Change proposed");
+    const ownRow = await firstProposalRow();
+    // The proposer sees the proposal with status pending.
+    expect(within(ownRow).getByTestId(/-summary$/).textContent).toBe(
+      "Change — Rose bed watering — by gardener@groundwork.test",
+    );
+    expect(within(ownRow).getByTestId(/-status$/).textContent).toBe("Pending");
+    // Members see no decision controls (PM-only, fail-closed).
+    expect(within(ownRow).queryByRole("button", { name: "Approve" })).toBeNull();
+    member.unmount();
+
+    // The stub holds one session, so sign the PM back in before rendering
+    // the PM's screen (the screen's session prop drives the gating UI; the
+    // seam's currentUser drives the gating itself).
+    await makeSession(stub, "pm@groundwork.test");
+
+    // The PM sees the proposal in the pending list with the decision
+    // controls, and approving it applies the change through the seam.
+    render(
+      <SchedulesScreen
+        session={pmSession}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    const pmRow = await firstProposalRow();
+    expect(within(pmRow).getByTestId(/-summary$/).textContent).toBe(
+      "Change — Rose bed watering — by gardener@groundwork.test",
+    );
+    fireEvent.click(within(pmRow).getByRole("button", { name: "Approve" }));
+
+    expect(
+      (await screen.findByTestId("schedules-confirmation")).textContent,
+    ).toBe("Proposal approved — Rose bed watering updated");
+    // The proposal's decision is visible, and the schedule reflects the
+    // applied change (the F-062 seam's truth after the refetch).
+    const decided = await screen.findByTestId(/proposal-row-.*-status$/s);
+    expect(decided.textContent).toContain("Approved");
+    // The decisionAt audit field renders too (the rework's finding).
+    expect(decided.textContent).toMatch(
+      / — decided by pm@groundwork\.test at \d{4}-\d{2}-\d{2}T/,
+    );
+    const scheduleRow = await screen.findByTestId(`schedule-row-${scheduleId}`);
+    expect(
+      within(scheduleRow).getByTestId(`schedule-row-${scheduleId}-recurrence`)
+        .textContent,
+    ).toBe("Every 2 weeks on Mon");
+  });
+
+  it("the PM rejects with a reason; the proposal stays visible with the recorded reason (AC 2)", async () => {
+    const stub = createStubData();
+    const pmSession = await makeSession(stub, "pm@groundwork.test");
+    const created = await stub.schedules.createSchedule(WEEKLY_SCHEDULE);
+    if (!created.ok) throw new Error("stub schedule creation failed");
+    const proposed = await stub.proposals.createProposal({
+      kind: "change",
+      targetScheduleId: created.schedule.id,
+      payload: { intervalWeeks: 3 },
+    });
+    if (!proposed.ok) throw new Error("stub proposal creation failed");
+    // The gardener's seam sign-in replaced the PM's — sign the PM back in
+    // before rendering the PM's screen (the seam's currentUser gates).
+    await makeSession(stub, "pm@groundwork.test");
+
+    render(
+      <SchedulesScreen
+        session={pmSession}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    const row = await firstProposalRow();
+    // The Reject button is dead until a reason is typed (the audit trail
+    // needs the why).
+    const rejectButton = within(row).getByRole("button", { name: "Reject" });
+    expect((rejectButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(
+      within(row).getByLabelText("Rejection reason"),
+      { target: { value: "Three weeks is too sparse" } },
+    );
+    fireEvent.click(rejectButton);
+    expect(
+      (await screen.findByTestId("schedules-confirmation")).textContent,
+    ).toBe("Proposal rejected");
+    const decided = await screen.findByTestId(/proposal-row-.*-status$/s);
+    expect(decided.textContent).toContain("Rejected");
+    expect(decided.textContent).toContain("Three weeks is too sparse");
+  });
+
+  // gv-tester adversarial additions (F-064) — the offline refusals through
+  // the real screen (AC 4's UI half): the section fails independently of the
+  // schedules list, and an offline submission's form is preserved.
+
+  it("loads offline: the proposals refusal surfaces in its own section while the schedules list refuses too (AC 4, section independence)", async () => {
+    const connectivity = createManualConnectivity(true);
+    const stub = createStubData({ connectivity });
+    const session = await makeSession(stub, "pm@groundwork.test");
+    connectivity.setOnline(false);
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    expect(
+      (await screen.findByTestId("schedules-load-error")).textContent,
+    ).toBe("Schedules are unavailable offline");
+    // The proposals section carries its own refusal, not the schedules'.
+    expect(
+      (await screen.findByTestId("proposals-load-error")).textContent,
+    ).toBe("Proposals are unavailable offline");
+    // The section's affordance still renders (refusal, not a crash).
+    expect(screen.queryByTestId("proposal-new")).not.toBeNull();
+    // No proposals were returned, so the empty-list message must NOT show
+    // (an empty list and a refused load are different states).
+    expect(screen.queryByTestId("proposal-list-empty")).toBeNull();
+  });
+
+  it("an offline proposal submission refuses with the form preserved (AC 4 through the UI)", async () => {
+    const connectivity = createManualConnectivity(true);
+    const stub = createStubData({ connectivity });
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        proposals={stub.proposals}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("proposal-new"));
+    fireEvent.change(screen.getByTestId("proposal-title-input"), {
+      target: { value: "Hedge trimming offline" },
+    });
+    fireEvent.change(screen.getByTestId("proposal-season-start"), {
+      target: { value: "2026-04-01" },
+    });
+    fireEvent.change(screen.getByTestId("proposal-season-end"), {
+      target: { value: "2026-09-30" },
+    });
+    fireEvent.click(screen.getByTestId("proposal-weekday-3"));
+    connectivity.setOnline(false);
+    fireEvent.click(screen.getByTestId("proposal-save"));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-action-error").textContent).toBe(
+        "Proposals are managed online; reconnect to continue",
+      ),
+    );
+    // The refused form stays open with the member's text — nothing lost.
+    expect(screen.queryByTestId("proposal-form")).not.toBeNull();
+    expect(
+      (screen.getByTestId("proposal-title-input") as HTMLInputElement).value,
+    ).toBe("Hedge trimming offline");
+  });
+});

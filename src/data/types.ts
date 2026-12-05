@@ -658,6 +658,14 @@ export type {
 } from "./zone-types";
 export { GROUNDWORK_ZONE_KINDS } from "./zone-types";
 
+/**
+ * §8/M6 member-proposal types (F-064) live in proposal-types.ts (the
+ * 700-line module budget, F-041) and are re-exported through the public
+ * barrel (src/data/index.ts); "./proposal-types" stays the one import path
+ * here.
+ */
+import type { GroundworkProposals } from "./proposal-types";
+
 export interface GroundworkData {
   auth: GroundworkAuth;
   accounts: GroundworkAccounts;
@@ -668,6 +676,8 @@ export interface GroundworkData {
   overlays: GroundworkOverlays;
   /** M6 schedules seam (F-062, §8): PM-gated CRUD + generation runs. */
   schedules: GroundworkSchedules;
+  /** M6 proposals seam (F-064, §8): member proposals + PM decisions. */
+  proposals: GroundworkProposals;
   /** M4 offline seam (F-033, §7.9): connectivity + the durable outbox. */
   offline: GroundworkOffline;
 }

@@ -149,7 +149,10 @@ export function createStubSchedules(deps: StubSchedulesDeps): GroundworkSchedule
       return { ok: true, schedule: copySchedule(schedule) };
     },
 
-    async createSchedule(input): Promise<GroundworkCreateScheduleResult> {
+    async createSchedule(
+      input,
+      options,
+    ): Promise<GroundworkCreateScheduleResult> {
       const user = currentUser();
       if (user === null) return signedOut("Sign in to define schedules");
       if (user.role !== "property-manager") {
@@ -174,6 +177,11 @@ export function createStubSchedules(deps: StubSchedulesDeps): GroundworkSchedule
         weekdays: validated.value.weekdays,
         createdBy: normalizeIdentity(user.email),
         createdAt: now(),
+        // F-064: the approving proposal's id, when the call came through
+        // the proposal flow's approval (absent for direct PM writes).
+        ...(options?.proposalId === undefined
+          ? {}
+          : { originProposalId: options.proposalId }),
         retired: false,
       };
       schedules.push(schedule);
@@ -183,6 +191,7 @@ export function createStubSchedules(deps: StubSchedulesDeps): GroundworkSchedule
     async updateSchedule(
       id,
       update,
+      options,
     ): Promise<GroundworkUpdateScheduleResult> {
       const user = currentUser();
       if (user === null) return signedOut("Sign in to edit schedules");
@@ -241,6 +250,12 @@ export function createStubSchedules(deps: StubSchedulesDeps): GroundworkSchedule
       }
       schedule.editedBy = normalizeIdentity(user.email);
       schedule.editedAt = now();
+      // F-064: an approval-applied change stamps the proposal's id on the
+      // schedule's audit provenance; direct PM edits leave any prior
+      // provenance untouched.
+      if (options?.proposalId !== undefined) {
+        schedule.originProposalId = options.proposalId;
+      }
       return { ok: true, schedule: copySchedule(schedule) };
     },
 
