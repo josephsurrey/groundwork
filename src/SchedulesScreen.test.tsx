@@ -314,7 +314,96 @@ describe("schedules screen (F-063)", () => {
     expect(screen.getAllByTestId("ahead-task")).toHaveLength(4);
   });
 
-  it("pins the schedules screen's 360px-safe CSS contract (AC 3; the live viewport check is F-065's scenario)", () => {
+  it("re-clicking Generate now never duplicates instances (deliverable 4's deterministic run id)", async () => {
+    // The build report pins `runId: auto-<scheduleId>` as the screen's
+    // idempotence mechanism; this test pins the BEHAVIOR — a second Generate
+    // now on the same horizon skips every already-materialized occurrence.
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const created = await stub.schedules.createSchedule(WEEKLY_SCHEDULE);
+    if (!created.ok) throw new Error("stub schedule creation failed");
+    const scheduleId = created.schedule.id;
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    await screen.findByTestId(`schedule-row-${scheduleId}`);
+
+    fireEvent.click(screen.getByTestId(`schedule-generate-${scheduleId}`));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-confirmation").textContent).toBe(
+        "Generated 4 tasks",
+      ),
+    );
+    // The first run's instances are on screen (load settled) before the
+    // re-click, so the busy gate cannot swallow the second attempt.
+    await screen.findByTestId("ahead-week-2026-12-07");
+    fireEvent.click(screen.getByTestId(`schedule-generate-${scheduleId}`));
+    await waitFor(() =>
+      expect(screen.getByTestId("schedules-confirmation").textContent).toBe(
+        "Generated 0 tasks (4 already generated)",
+      ),
+    );
+    expect(screen.getAllByTestId("ahead-task")).toHaveLength(4);
+  });
+
+  it("edits a schedule online: rename + untag map to the seam's null clear (§7.17 correct-forward)", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const scheduleId = await seedWeeklySchedule(stub);
+    render(
+      <SchedulesScreen
+        session={session}
+        schedules={stub.schedules}
+        tasks={stub.tasks}
+        today={TODAY}
+      />,
+    );
+    await screen.findByTestId(`schedule-row-${scheduleId}`);
+
+    fireEvent.click(screen.getByTestId(`schedule-edit-${scheduleId}`));
+    // The edit form opens pre-filled from the stored schedule.
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
+      "Rose bed watering",
+    );
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Rose bed feeding" },
+    });
+    // "" (Untagged) maps to the seam's explicit null clear — the
+    // updateTaskTags convention the build report claims for edits.
+    fireEvent.change(screen.getByLabelText("Team"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByTestId("schedule-save"));
+
+    expect(
+      (await screen.findByTestId("schedules-confirmation")).textContent,
+    ).toBe("Schedule updated");
+    const row = screen.getByTestId(`schedule-row-${scheduleId}`);
+    expect(
+      within(row).getByTestId(`schedule-row-${scheduleId}-title`).textContent,
+    ).toBe("Rose bed feeding");
+    expect(
+      within(row).getByTestId(`schedule-row-${scheduleId}-detail`).textContent,
+    ).toContain("Team: untagged");
+    // The seam holds the corrected record: team cleared, not "".
+    const stored = await stub.schedules.getSchedule(scheduleId);
+    expect(stored.ok && stored.schedule.team).toBeUndefined();
+    // Already-materialized tasks keep the title they were generated with —
+    // correct-forward happens through the M3 task surfaces, never
+    // retroactively (the build report's flag 2 consequence).
+    expect(
+      within(screen.getByTestId("ahead-week-2026-12-07")).getByTestId(
+        "ahead-task-link",
+      ).textContent,
+    ).toBe("Rose bed watering");
+  });
+
+  it("pins the schedules screen's 360px-safe CSS contract (AC 3; the live viewport check runs in the e2e harness: schedules-pm-gating)", () => {
     // cwd-relative like the file-text guards (jsdom's import.meta.url is
     // http-scheme, so new URL() cannot address the stylesheet here); CRLF
     // normalized so the assertions are line-ending agnostic.
