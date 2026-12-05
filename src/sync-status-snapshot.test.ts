@@ -94,4 +94,28 @@ describe("sameSnapshot (the SyncStatus poll bail-out)", () => {
     const next = summarizeOutbox(true, [record("pending", "task-1")]);
     expect(sameSnapshot(prev, next)).toBe(true);
   });
+
+  it("a pending record failing in place changes the failed count even when the waiting count and task list are unchanged (F-067 tester: the failed-scalar comparison is load-bearing)", () => {
+    // task-1 already has a failed record; a SECOND record for the SAME task
+    // transitions pending → failed: waiting stays 2 and failedTasks stays
+    // [task-1] (same id + label, first-seen), only `failed` changes — the
+    // sync-failed-marker count line ("2 changes failed to sync:") renders
+    // from that scalar, so the comparison is load-bearing and pinned here:
+    // dropping `a.failed !== b.failed` from sameSnapshot would swallow this
+    // real change and stale the marker count (verified by mutation).
+    const before = [
+      record("failed", "task-1", "Rose bed pruning"),
+      record("pending", "task-1"),
+    ];
+    const after = [
+      record("failed", "task-1", "Rose bed pruning"),
+      record("failed", "task-1"),
+    ];
+    const prev = summarizeOutbox(true, before);
+    const next = summarizeOutbox(true, after);
+    expect(prev.waiting).toBe(next.waiting);
+    expect(prev.failedTasks).toEqual(next.failedTasks);
+    expect(prev.failed).not.toBe(next.failed);
+    expect(sameSnapshot(prev, next)).toBe(false);
+  });
 });
