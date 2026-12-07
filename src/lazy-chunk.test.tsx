@@ -54,6 +54,81 @@ it("renders the role=alert affordance (not a white screen) when the chunk fails 
   expect(screen.queryByTestId("lazy-screen")).toBeNull();
 });
 
+// gv-tester additions (F-072): two adversarial pins beyond the builder's
+// three render states — (1) Retry is not one-shot: a retry that fails AGAIN
+// returns to the alert affordance (no stuck loading, no white screen) and a
+// later retry still recovers, and while a retry is in flight the loading
+// state replaces the alert; (2) the documented stable-identity contract — a
+// re-render with the SAME load function must not re-fetch (a caller passing
+// an inline loader would otherwise churn the network on every render; App
+// and CaptureScreen both pass module-level loaders to honor this).
+
+it("a retry that fails again re-arms the alert; a later retry still recovers; the loading state shows while a retry is in flight", async () => {
+  const resolves: Array<
+    (module: { default: ComponentType<{ label: string }> }) => void
+  > = [];
+  const rejects: Array<(error: Error) => void> = [];
+  const load: Load = vi.fn(
+    () =>
+      new Promise((res, rej) => {
+        resolves.push(res);
+        rejects.push(rej);
+      }),
+  );
+  renderLazy(load);
+
+  rejects[0](new Error("chunk 404"));
+  await screen.findByRole("alert");
+  expect(load).toHaveBeenCalledTimes(1);
+
+  (screen.getByTestId("lazy-error-retry") as HTMLButtonElement).click();
+  // While the second attempt is in flight the plain loading state replaces
+  // the alert (failed resets before the outcome lands) — never a stuck
+  // error UI, never a white screen. Race-free: the gated promise stays
+  // pending until rejects[1] fires below.
+  expect(await screen.findByTestId("lazy-loading")).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  rejects[1](new Error("still 404"));
+  await screen.findByRole("alert");
+  expect(load).toHaveBeenCalledTimes(2);
+
+  (screen.getByTestId("lazy-error-retry") as HTMLButtonElement).click();
+  expect(await screen.findByTestId("lazy-loading")).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+  resolves[2]({ default: FakeScreen });
+  expect(await screen.findByTestId("lazy-screen")).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("a re-render with the same load identity does not re-fetch (module-level loaders stay single-flight)", async () => {
+  let resolve!: (module: { default: ComponentType<{ label: string }> }) => void;
+  const load: Load = vi.fn(
+    () => new Promise((res) => (resolve = res)),
+  );
+  const { rerender } = render(
+    <LazyChunk
+      load={load}
+      render={(Screen) => <Screen label="first" />}
+      loading={<p data-testid="lazy-loading">Loading map…</p>}
+      errorTestid="lazy-error"
+      errorText="The map could not be loaded."
+    />,
+  );
+  rerender(
+    <LazyChunk
+      load={load}
+      render={(Screen) => <Screen label="second" />}
+      loading={<p data-testid="lazy-loading">Loading map…</p>}
+      errorTestid="lazy-error"
+      errorText="The map could not be loaded."
+    />,
+  );
+  resolve({ default: FakeScreen });
+  await screen.findByTestId("lazy-screen");
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
 it("Retry re-runs the failed import and renders the screen when it then succeeds", async () => {
   const load: Load = vi
     .fn<Load>()
