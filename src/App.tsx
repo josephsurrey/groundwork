@@ -4,7 +4,7 @@ import LoginScreen from "./LoginScreen";
 import AccountsScreen from "./AccountsScreen";
 import CaptureScreen from "./CaptureScreen";
 import BoardScreen from "./BoardScreen";
-import MapScreen from "./MapScreen";
+import { LazyChunk } from "./lazy-chunk";
 import SchedulesScreen from "./SchedulesScreen";
 import TaskDetailScreen from "./TaskDetailScreen";
 import RecentTasks from "./RecentTasks";
@@ -17,6 +17,13 @@ import {
   ROUTE_HASHES,
 } from "./routes";
 import type { GroundworkSession } from "./data/types";
+
+// F-072 (PROP-46): the map seam (Leaflet + the map-only modules) loads via
+// dynamic import — off the critical path for every non-map screen. The
+// module-level loader keeps a stable identity so LazyChunk's effect only
+// re-runs it on an explicit retry.
+const loadMapScreen = (): Promise<typeof import("./MapScreen")> =>
+  import("./MapScreen");
 
 /**
  * Signed-in home (F-002): identity line with the current user's display name
@@ -150,7 +157,16 @@ export default function App() {
           ) : route === "board" ? (
             <BoardScreen session={session} />
           ) : route === "map" ? (
-            <MapScreen session={session} />
+            // F-072: the map screen rides an async chunk; the plain loading
+            // state shows while it fetches, the role="alert" affordance on
+            // chunk-load failure (the SW precache serves both offline, §7.9).
+            <LazyChunk
+              load={loadMapScreen}
+              render={(MapScreen) => <MapScreen session={session} />}
+              loading={<p data-testid="map-loading">Loading map…</p>}
+              errorTestid="map-load-error"
+              errorText="The map could not be loaded."
+            />
           ) : route === "schedules" ? (
             <SchedulesScreen session={session} />
           ) : route === "task" ? (

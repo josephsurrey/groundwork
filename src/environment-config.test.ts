@@ -66,6 +66,7 @@ function filesWithJsdomPragma(): string[] {
 // F-060 adds src/CaptureZoneMap.test.tsx (renders React components) to the set.
 // F-063 adds src/SchedulesScreen.test.tsx (renders React components) to the set.
 // F-064 adds src/ScheduleRow.test.tsx (renders a React component) to the set.
+// F-072 adds src/lazy-chunk.test.tsx (renders React components) to the set.
 const EXPECTED_JSDOM_SUITES = [
   "src/AccountsScreen.test.tsx",
   "src/App.test.tsx",
@@ -73,6 +74,7 @@ const EXPECTED_JSDOM_SUITES = [
   "src/CaptureScreen.test.tsx",
   "src/CaptureZoneMap.test.tsx",
   "src/LoginScreen.test.tsx",
+  "src/lazy-chunk.test.tsx",
   "src/MapScreen.test.tsx",
   "src/RecentTasks.test.tsx",
   "src/ScheduleRow.test.tsx",
