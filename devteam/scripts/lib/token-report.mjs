@@ -28,6 +28,14 @@
  * rather than mis-summed) -- non-finite inputs (NaN/Infinity, e.g. from a
  * corrupt usage reading) are malformed too and are skipped the same way;
  * a single one would otherwise poison the window sums.
+ * F-070 (PROP-55 + PROP-50 + PROP-53 accounting half): entries may also carry
+ * `turnKind` ("normal" | "retry" | "nudge" | "breaker-continuation") and
+ * `durationMs` (the recorded attempt's wall-clock ms), stamped by turn()/
+ * recordTurnTokens after F-070 ships. Legacy entries without them roll up as
+ * normal/unknown without error (the F-055 convention): the replay-tax line
+ * renders "unavailable" rather than an understated share, while the
+ * nudge-premium and cycle-accounting lines keep working from the phase
+ * suffix (the `-nudge` identification predates the stamp).
  */
 export const DEFAULT_DEFECT_INPUT_LINE = 2_000_000;
 
@@ -51,6 +59,14 @@ export const DEFAULT_BREAKER_THRESHOLDS = { builder: 3_000_000, tester: 3_000_00
 export const DEFAULT_BREAKER_MATCH_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 const NUDGE_SUFFIX = "-nudge";
+
+/** F-070: the cycle trio renders first, in cycle order; everything else after. */
+const CYCLE_PHASE_ORDER = ["build", "test", "pm"];
+
+function cyclePhaseOrder(phase) {
+  const i = CYCLE_PHASE_ORDER.indexOf(phase);
+  return i === -1 ? CYCLE_PHASE_ORDER.length : i;
+}
 
 function dayKey(at) {
   return at.slice(0, 10);
@@ -207,6 +223,77 @@ export function buildTokenReport(entries, options = {}) {
     }
   }
 
+  // F-070 (PROP-55): the replay-tax rollup — the input and share spent in
+  // non-normal turns (retry / nudge / breaker-continuation, the replay shapes
+  // PROP-55 names). turnKind exists only on entries recorded after F-070
+  // ships, so the numbers are built for rendering only when EVERY entry in
+  // the window carries the stamp: a mixed window would understate the share
+  // (legacy turns include unmarked nudges/retries), and "unavailable" beats a
+  // wrong number (the F-055 convention). An unrecognized turnKind string is
+  // still non-normal — it buckets under itself rather than vanishing.
+  const unstamped = list.filter((e) => typeof e.turnKind !== "string").length;
+  const kindTotals = new Map();
+  let replayInput = 0;
+  let replayTurns = 0;
+  for (const e of list) {
+    if (typeof e.turnKind !== "string" || e.turnKind === "normal") continue;
+    const k = kindTotals.get(e.turnKind) ?? { kind: e.turnKind, input: 0, turns: 0 };
+    k.input += e.input;
+    k.turns += 1;
+    kindTotals.set(e.turnKind, k);
+    replayInput += e.input;
+    replayTurns += 1;
+  }
+  const replayTax = {
+    present: list.length > 0 && unstamped === 0,
+    input: replayInput,
+    turns: replayTurns,
+    kinds: [...kindTotals.values()].sort((a, b) => b.input - a.input || byString(a.kind, b.kind)),
+    unstamped,
+    sharePct: window.input > 0 ? Math.round((replayInput / window.input) * 1000) / 10 : 0,
+  };
+
+  // F-070 (PROP-50): the nudge-premium line — every nudge turn whose input is
+  // >= its parent turn's (parent = the turn that triggered the verdict: the
+  // closest earlier same-agent/same-feature turn of the base phase), with the
+  // ratio. Nudge turns are identified by the `-nudge` phase suffix — the same
+  // identification the nudgeHeavy defect and consecutiveVerdictTurns use, so
+  // legacy windows stay covered without the F-070 stamp. The flagged turns
+  // ARE the nudgeHeavy defect list plus the ratio: one detection, two named
+  // consumers (the F-051 defect records stay byte-compatible for its pins).
+  const nudgeTurns = list.filter((e) => typeof e.phase === "string" && e.phase.endsWith(NUDGE_SUFFIX)).length;
+  const nudgePremium = {
+    nudgeTurns,
+    flagged: nudgeHeavy.map((t) => ({ ...t, ratio: t.phaseTurnInput > 0 ? t.input / t.phaseTurnInput : null })),
+  };
+
+  // F-070 (PROP-53 accounting half): per-feature cycle accounting — input per
+  // phase with each nudge folded into its base phase ("pm-nudge" -> "pm"),
+  // plus the feature total, the denominator a future park-at-cycle policy
+  // decides from. Attribution is by the entry's own feature field (the
+  // orchestrator records a nudge under the same feature as the turn that
+  // triggered it), so every turn counts for exactly one feature and once in
+  // its total — interleaved features never cross-contaminate.
+  const cycleMap = new Map();
+  for (const e of list) {
+    const key = typeof e.feature === "string" && e.feature ? e.feature : "(unknown)";
+    const phase = typeof e.phase === "string" && e.phase ? e.phase : "(unknown)";
+    const base = phase.endsWith(NUDGE_SUFFIX) ? phase.slice(0, phase.length - NUDGE_SUFFIX.length) : phase;
+    const c = cycleMap.get(key) ?? { feature: key, total: 0, phases: new Map() };
+    c.total += e.input;
+    c.phases.set(base, (c.phases.get(base) ?? 0) + e.input);
+    cycleMap.set(key, c);
+  }
+  const cycleAccounting = [...cycleMap.values()]
+    .map((c) => ({
+      feature: c.feature,
+      total: c.total,
+      phases: [...c.phases.entries()]
+        .map(([phase, input]) => ({ phase, input }))
+        .sort((a, b) => cyclePhaseOrder(a.phase) - cyclePhaseOrder(b.phase) || byString(a.phase, b.phase)),
+    }))
+    .sort((a, b) => b.total - a.total || byString(a.feature, b.feature));
+
   const perRequestAgents = new Map();
   for (const e of list) {
     const rc = e.requestCount;
@@ -241,7 +328,7 @@ export function buildTokenReport(entries, options = {}) {
   };
   const cached = cachedInputSummary(list, window);
 
-  return { window, features, agents, perRequest, cached, defects: { overLine, nudgeHeavy, thresholdNoBreaker } };
+  return { window, features, agents, perRequest, cached, replayTax, nudgePremium, cycleAccounting, defects: { overLine, nudgeHeavy, thresholdNoBreaker } };
 }
 
 /**
@@ -423,6 +510,53 @@ export function renderTokenReportSection(report) {
   lines.push(`- threshold-crossing without a recorded breaker firing: ${d.thresholdNoBreaker.length} turn(s)`);
   for (const t of d.thresholdNoBreaker) {
     lines.push(`  - ${shortAt(t.at)} ${t.agent}/${t.feature} ${t.phase} ${m(t.input)} (${t.agent} threshold ${m(t.threshold)})`);
+  }
+  // F-070 (PROP-55 + PROP-50 + PROP-53 accounting half): the replay-tax,
+  // nudge-premium, and cycle-accounting lines. The replay tax renders numbers
+  // only when every window entry carries the F-070 turnKind stamp — a mixed
+  // window renders "unavailable" rather than an understated share (legacy
+  // turns include unmarked nudges/retries); the premium and cycle lines keep
+  // working on legacy windows via the -nudge phase suffix.
+  const rt = report?.replayTax ?? { present: false, unstamped: w.turns, kinds: [], sharePct: 0, input: 0, turns: 0 };
+  if (w.turns === 0) {
+    lines.push("- Replay tax (PROP-55, F-070): no turns in this window");
+  } else if (rt.present) {
+    const kinds = rt.kinds.length ? rt.kinds.map((k) => `${k.kind} ${m(k.input)} (${k.turns} turn(s))`).join(", ") : "none";
+    lines.push(
+      `- Replay tax (PROP-55, F-070): ${rt.sharePct}% of window input (${m(rt.input)} of ${m(w.input)}) went to ` +
+        `non-normal turn(s) — ${kinds} — ${rt.turns} of ${w.turns} turn(s)`,
+    );
+  } else {
+    lines.push(
+      `- Replay tax (PROP-55, F-070): unavailable — ${rt.unstamped} of ${w.turns} turn(s) in this window lack the ` +
+        `F-070 turnKind stamp (legacy entries; a share would understate the tax)`,
+    );
+  }
+  const np = report?.nudgePremium ?? { nudgeTurns: 0, flagged: [] };
+  if (np.nudgeTurns === 0) {
+    lines.push("- Nudge premium (PROP-50, F-070): no nudge turns in this window");
+  } else if (np.flagged.length === 0) {
+    lines.push(`- Nudge premium (PROP-50, F-070): none — all ${np.nudgeTurns} nudge turn(s) cost < their parent turn's input`);
+  } else {
+    lines.push(`- Nudge premium (PROP-50, F-070): ${np.flagged.length} of ${np.nudgeTurns} nudge turn(s) cost >= their parent turn's input:`);
+    for (const t of np.flagged) {
+      const ratio = t.ratio === null ? "(parent input 0)" : `${t.ratio.toFixed(2)}x`;
+      lines.push(
+        `  - ${shortAt(t.at)} ${t.agent}/${t.feature} ${t.phase} ${m(t.input)} vs parent ${t.basePhase} ` +
+          `${m(t.phaseTurnInput)} at ${shortAt(t.phaseTurnAt)} — ${ratio}`,
+      );
+    }
+  }
+  lines.push("");
+  lines.push(
+    "Cycle accounting (PROP-53 accounting half, F-070; per feature: input per phase with each nudge folded into its base phase; " +
+      "the total is the denominator a future park-at-cycle policy decides from):",
+  );
+  lines.push("");
+  const cycles = report?.cycleAccounting ?? [];
+  if (cycles.length === 0) lines.push("- (no turns in window)");
+  for (const c of cycles) {
+    lines.push(`- ${c.feature}: total ${m(c.total)} — ${c.phases.map((p) => `${p.phase} ${m(p.input)}`).join(", ")}`);
   }
   lines.push("");
   return lines;

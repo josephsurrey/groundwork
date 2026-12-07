@@ -573,6 +573,11 @@ function appendTokenRecord(entry, context = {}) {
  * auditable from the data; unknown stays absent, never recorded as "fresh".
  * F-069 (deliverable 1): the same record is appended to the append-only
  * tokenLog sidecar — the monotonic record the capped window cannot be.
+ * F-070 (PROP-55 + PROP-50 + PROP-53): the record carries `turnKind`
+ * ("normal" | "retry" | "nudge" | "breaker-continuation" — classified by the
+ * caller where the paths are already distinguished) and `durationMs` (the
+ * recorded attempt's wall-clock ms). Both stay absent when the caller does
+ * not know them — legacy tolerance, never a guessed value.
  * Injectable `context` (sessionTokens/loadState/saveState/log/writeReviewNote)
  * follows the breakerReading pattern so tests drive the recording without the
  * real API; legacy tokenLog entries (without the new fields) pass through the
@@ -586,6 +591,11 @@ export function recordTurnTokens(agentId, featureId, phase, sessionId, context =
     const s = (context.loadState ?? loadState)();
     const entry = { at: new Date().toISOString(), agent: agentId, feature: featureId, phase, ...t };
     if (context.sessionContinuity) entry.sessionContinuity = context.sessionContinuity;
+    // F-070: turnKind stamps only a non-empty string (the caller's
+    // classification); durationMs stamps only a finite number — 0 is a valid
+    // reading, NaN/string stay absent (tolerated as unknown downstream).
+    if (typeof context.turnKind === "string" && context.turnKind !== "") entry.turnKind = context.turnKind;
+    if (typeof context.durationMs === "number" && Number.isFinite(context.durationMs)) entry.durationMs = context.durationMs;
     s.tokenLog = [...(s.tokenLog ?? []).slice(-49), entry];
     s.tokensSinceOptimizer = (s.tokensSinceOptimizer ?? 0) + t.input + t.output;
     grantAccount(s, sessionId, t);
@@ -822,7 +832,21 @@ export async function turn(agent, feature, prompt, previousSessionId, phase) {
       // F-069 (deliverable 3): the turn's session continuity rides along so
       // PROP-48's fresh-per-phase fix is auditable from the tokenLog data
       // (feeds F-070's replay-tax line).
-      recordTurnTokens(agentId, feature.id ?? feature, phase, result.sessionId, { sessionContinuity: continuity });
+      // F-070 (deliverable 1): the turn's kind — the replay shape the rollups
+      // separate. Precedence: a breaker continuation reshaped the turn (the
+      // dominant fact), then the nudge phase (known up front, PROP-50's
+      // flag), then any attempt > 1 (the retry ladder: same-session resume,
+      // context fresh-retry, rate limit, network). durationMs is the
+      // recorded attempt's wall-clock — the number the ✓ log line above
+      // already prints; earlier failed attempts of this turn() call are
+      // covered by the turnKind, not this number.
+      const turnKind =
+        breakerContinuations > 0 ? "breaker-continuation" : phase.endsWith("-nudge") ? "nudge" : attempt > 1 ? "retry" : "normal";
+      recordTurnTokens(agentId, feature.id ?? feature, phase, result.sessionId, {
+        sessionContinuity: continuity,
+        turnKind,
+        durationMs: result.durationMs,
+      });
       // F-032 (PROP-13): after each completed model call, check the
       // within-session input breaker. A trip retires the deep session and
       // finishes the turn via one fresh-session continuation, whose result is
