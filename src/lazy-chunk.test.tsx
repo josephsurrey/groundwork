@@ -70,7 +70,7 @@ it("a retry that fails again re-arms the alert; a later retry still recovers; th
   const rejects: Array<(error: Error) => void> = [];
   const load: Load = vi.fn(
     () =>
-      new Promise((res, rej) => {
+      new Promise<{ default: ComponentType<{ label: string }> }>((res, rej) => {
         resolves.push(res);
         rejects.push(rej);
       }),
@@ -104,7 +104,10 @@ it("a retry that fails again re-arms the alert; a later retry still recovers; th
 it("a re-render with the same load identity does not re-fetch (module-level loaders stay single-flight)", async () => {
   let resolve!: (module: { default: ComponentType<{ label: string }> }) => void;
   const load: Load = vi.fn(
-    () => new Promise((res) => (resolve = res)),
+    () =>
+      new Promise<{ default: ComponentType<{ label: string }> }>(
+        (res) => (resolve = res),
+      ),
   );
   const { rerender } = render(
     <LazyChunk
