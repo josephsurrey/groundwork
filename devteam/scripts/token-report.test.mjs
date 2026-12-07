@@ -507,3 +507,180 @@ describe("per-request + cachedInput rollup (F-055, PROP-31/37)", () => {
     );
   });
 });
+
+// --------------------------------------------------------------------
+// F-070 (PROP-55 + PROP-50 + PROP-53 accounting half): replay-tax,
+// nudge-premium, and cycle-accounting rollups. STAMPED is a fully-stamped
+// window with two features' turns INTERLEAVED (the AC 3 attribution case);
+// the committed FIXTURE above is legacy-shaped (no turnKind) and pins the
+// tolerance lines. Hand-computed numbers, same oracle as above.
+// --------------------------------------------------------------------
+describe("replay-tax + nudge-premium + cycle accounting (F-070, PROP-55/50/53)", () => {
+  const STAMPED = [
+    { at: "2026-12-06T09:00:00.000Z", agent: "gv-builder", feature: "F-070", phase: "build", input: 2_000_000, output: 20_000, turnKind: "normal", durationMs: 60_000 },
+    { at: "2026-12-06T10:00:00.000Z", agent: "gv-pm", feature: "F-069", phase: "pm", input: 800_000, output: 6_000, turnKind: "normal", durationMs: 15_000 },
+    { at: "2026-12-06T11:00:00.000Z", agent: "gv-builder", feature: "F-070", phase: "build", input: 1_500_000, output: 10_000, turnKind: "retry", durationMs: 30_000 },
+    { at: "2026-12-06T12:00:00.000Z", agent: "gv-pm", feature: "F-069", phase: "pm-nudge", input: 400_000, output: 2_000, turnKind: "nudge", durationMs: 8_000 },
+    { at: "2026-12-06T13:00:00.000Z", agent: "gv-tester", feature: "F-070", phase: "test", input: 1_000_000, output: 8_000, turnKind: "normal", durationMs: 25_000 },
+    { at: "2026-12-06T14:00:00.000Z", agent: "gv-builder", feature: "F-069", phase: "build", input: 3_100_000, output: 30_000, turnKind: "breaker-continuation", durationMs: 90_000 },
+    { at: "2026-12-06T15:00:00.000Z", agent: "gv-tester", feature: "F-070", phase: "test-nudge", input: 1_200_000, output: 9_000, turnKind: "nudge", durationMs: 10_000 },
+  ];
+
+  it("replay tax: correct input/share/kind split on a fully-stamped window", () => {
+    const r = buildTokenReport(STAMPED);
+    // Non-normal: retry 1.5M, nudge 0.4M + 1.2M, breaker-continuation 3.1M.
+    expect(r.replayTax).toEqual({
+      present: true,
+      input: 6_200_000,
+      turns: 4,
+      kinds: [
+        { kind: "breaker-continuation", input: 3_100_000, turns: 1 },
+        { kind: "nudge", input: 1_600_000, turns: 2 },
+        { kind: "retry", input: 1_500_000, turns: 1 },
+      ],
+      unstamped: 0,
+      sharePct: 62, // 6.2M of the 10.0M window
+    });
+  });
+
+  it("replay tax: an all-normal window renders a 0% share, not unavailable", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-06T09:00:00.000Z", agent: "gv-builder", feature: "F-070", phase: "build", input: 1_000_000, output: 1_000, turnKind: "normal" },
+    ]);
+    expect(r.replayTax).toEqual({
+      present: true, input: 0, turns: 0, kinds: [], unstamped: 0, sharePct: 0,
+    });
+  });
+
+  it("replay tax: a fully-legacy window is unavailable, never treated as normal (AC 2 legacy tolerance)", () => {
+    const r = fixtureReport();
+    // Treating the 15 unmarked turns as normal would understate the tax —
+    // the present:false gate is what keeps the line honest.
+    expect(r.replayTax).toEqual({
+      present: false, input: 0, turns: 0, kinds: [], unstamped: 15, sharePct: 0,
+    });
+  });
+
+  it("replay tax: a mixed window is unavailable too (stamped-only numbers would understate the share)", () => {
+    const r = buildTokenReport([...STAMPED.slice(0, 2), { at: "2026-12-06T16:00:00.000Z", agent: "gv-pm", feature: "F-069", phase: "pm-nudge", input: 900_000, output: 2_000 }]);
+    expect(r.replayTax.present).toBe(false);
+    expect(r.replayTax.unstamped).toBe(1);
+  });
+
+  it("nudge premium: fires exactly on the >=-parent cases, with the ratio", () => {
+    const r = buildTokenReport(STAMPED);
+    expect(r.nudgePremium.nudgeTurns).toBe(2);
+    // test-nudge 1.2M >= its test parent 1.0M (found across the interleaved
+    // F-069 turns): fires. pm-nudge 0.4M < its pm parent 0.8M: does not.
+    expect(r.nudgePremium.flagged).toEqual([
+      {
+        at: "2026-12-06T15:00:00.000Z",
+        agent: "gv-tester",
+        feature: "F-070",
+        phase: "test-nudge",
+        input: 1_200_000,
+        basePhase: "test",
+        phaseTurnAt: "2026-12-06T13:00:00.000Z",
+        phaseTurnInput: 1_000_000,
+        ratio: 1.2,
+      },
+    ]);
+  });
+
+  it("nudge premium: an exactly-equal nudge fires at ratio 1.00x (legacy window, phase-suffix identification)", () => {
+    // The committed fixture's F-047 pm-nudge (0.8M) equals its pm turn (0.8M)
+    // and carries no turnKind — the -nudge phase suffix is the identifier.
+    const r = fixtureReport();
+    expect(r.nudgePremium.nudgeTurns).toBe(3);
+    expect(r.nudgePremium.flagged).toHaveLength(1);
+    expect(r.nudgePremium.flagged[0]).toMatchObject({ feature: "F-047", phase: "pm-nudge", input: 800_000, phaseTurnInput: 800_000, ratio: 1 });
+  });
+
+  it("tester probe: a flagged nudge over a 0-input parent carries ratio null (never Infinity/NaN)", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-06T09:00:00.000Z", agent: "gv-tester", feature: "F-070", phase: "test", input: 0, output: 0, turnKind: "normal" },
+      { at: "2026-12-06T10:00:00.000Z", agent: "gv-tester", feature: "F-070", phase: "test-nudge", input: 500_000, output: 1_000, turnKind: "nudge" },
+    ]);
+    expect(r.nudgePremium.flagged).toHaveLength(1);
+    expect(r.nudgePremium.flagged[0].ratio).toBeNull();
+  });
+
+  it("cycle accounting: interleaved turns attribute each turn to exactly one feature; nudges fold into their parent's feature (AC 3)", () => {
+    const r = buildTokenReport(STAMPED);
+    expect(r.cycleAccounting).toEqual([
+      // F-070: build 2.0 + 1.5, test 1.0 + its 1.2M nudge folded in.
+      { feature: "F-070", total: 5_700_000, phases: [{ phase: "build", input: 3_500_000 }, { phase: "test", input: 2_200_000 }] },
+      // F-069: pm 0.8 + its 0.4M nudge folded in, build 3.1M (cycle-trio order).
+      { feature: "F-069", total: 4_300_000, phases: [{ phase: "build", input: 3_100_000 }, { phase: "pm", input: 1_200_000 }] },
+    ]);
+    // Exactly-once counting: the per-feature totals partition the window.
+    const sum = r.cycleAccounting.reduce((s, c) => s + c.total, 0);
+    expect(sum).toBe(r.window.input);
+  });
+
+  it("cycle accounting: the legacy fixture folds its nudges the same way", () => {
+    const r = fixtureReport();
+    // F-045: build 1.5+1.8+1.9, test 0.9, pm 0.7 + its 0.65M nudge.
+    expect(r.cycleAccounting[0]).toEqual({
+      feature: "F-045",
+      total: 7_450_000,
+      phases: [{ phase: "build", input: 5_200_000 }, { phase: "test", input: 900_000 }, { phase: "pm", input: 1_350_000 }],
+    });
+    expect(r.cycleAccounting.map((c) => c.total)).toEqual([7_450_000, 6_350_000, 6_300_000, 300_000]);
+    expect(r.cycleAccounting.reduce((s, c) => s + c.total, 0)).toBe(20_400_000);
+  });
+
+  it("rendered section: the three lines render correct numbers from the stamped window", () => {
+    const text = renderTokenReportSection(buildTokenReport(STAMPED)).join("\n");
+    expect(text).toContain(
+      "- Replay tax (PROP-55, F-070): 62% of window input (6.20M of 10.00M) went to non-normal turn(s) — " +
+        "breaker-continuation 3.10M (1 turn(s)), nudge 1.60M (2 turn(s)), retry 1.50M (1 turn(s)) — 4 of 7 turn(s)",
+    );
+    expect(text).toContain("- Nudge premium (PROP-50, F-070): 1 of 2 nudge turn(s) cost >= their parent turn's input:");
+    expect(text).toContain(
+      "  - 2026-12-06T15:00:00Z gv-tester/F-070 test-nudge 1.20M vs parent test 1.00M at 2026-12-06T13:00:00Z — 1.20x",
+    );
+    expect(text).toContain("- F-070: total 5.70M — build 3.50M, test 2.20M");
+    expect(text).toContain("- F-069: total 4.30M — build 3.10M, pm 1.20M");
+  });
+
+  it("rendered section: the legacy fixture renders the unavailable replay tax while premium/cycle keep working", () => {
+    const text = renderTokenReportSection(fixtureReport()).join("\n");
+    expect(text).toContain(
+      "- Replay tax (PROP-55, F-070): unavailable — 15 of 15 turn(s) in this window lack the F-070 turnKind stamp (legacy entries; a share would understate the tax)",
+    );
+    expect(text).toContain("- Nudge premium (PROP-50, F-070): 1 of 3 nudge turn(s) cost >= their parent turn's input:");
+    expect(text).toContain(
+      "  - 2026-12-03T12:30:00Z pm/F-047 pm-nudge 0.80M vs parent pm 0.80M at 2026-12-03T12:00:00Z — 1.00x",
+    );
+    expect(text).toContain("- F-045: total 7.45M — build 5.20M, test 0.90M, pm 1.35M");
+    expect(text).toContain("- (repo): total 0.30M — optimize 0.30M");
+  });
+
+  it("rendered section: an all-below-parent window renders the none-firing line", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-06T09:00:00.000Z", agent: "gv-pm", feature: "F-070", phase: "pm", input: 900_000, output: 1_000, turnKind: "normal" },
+      { at: "2026-12-06T10:00:00.000Z", agent: "gv-pm", feature: "F-070", phase: "pm-nudge", input: 400_000, output: 1_000, turnKind: "nudge" },
+    ]);
+    expect(renderTokenReportSection(r).join("\n")).toContain(
+      "- Nudge premium (PROP-50, F-070): none — all 1 nudge turn(s) cost < their parent turn's input",
+    );
+  });
+
+  it("rendered section: an empty window renders the no-turns tolerance lines", () => {
+    const text = renderTokenReportSection(buildTokenReport([])).join("\n");
+    expect(text).toContain("- Replay tax (PROP-55, F-070): no turns in this window");
+    expect(text).toContain("- Nudge premium (PROP-50, F-070): no nudge turns in this window");
+    expect(text).toContain("- (no turns in window)");
+  });
+
+  it("rendered section: a ratio-null flag renders the parent-input-0 note, never Infinity", () => {
+    const r = buildTokenReport([
+      { at: "2026-12-06T09:00:00.000Z", agent: "gv-tester", feature: "F-070", phase: "test", input: 0, output: 0, turnKind: "normal" },
+      { at: "2026-12-06T10:00:00.000Z", agent: "gv-tester", feature: "F-070", phase: "test-nudge", input: 500_000, output: 1_000, turnKind: "nudge" },
+    ]);
+    expect(renderTokenReportSection(r).join("\n")).toContain(
+      "  - 2026-12-06T10:00:00Z gv-tester/F-070 test-nudge 0.50M vs parent test 0.00M at 2026-12-06T09:00:00Z — (parent input 0)",
+    );
+  });
+});
