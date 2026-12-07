@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { defineConfig, configDefaults } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { groundworkSwPlugin } from "./scripts/vite-plugin-sw";
@@ -47,6 +47,48 @@ export default defineConfig({
         execArgv: ["--disable-warning=ExperimentalWarning"],
       },
     },
+    projects: [
+      {
+        // PROP-51 (F-071): run-agents-stamp.test.mjs spawns REAL git/pnpm
+        // children (its own F-062/F-063 load history: 91–98 s wall under
+        // sibling-orchestrator load) — inside the parallel pool its worker
+        // competes with ~60 other files and vitest's fixed 5 s birpc
+        // onTaskUpdate timeout fires with every assertion passing. A project
+        // of its own with a single fork routes the file through vitest's
+        // dedicated serial wave (the pool runs singleFork specs in a
+        // separate sequential wave, isolated from the parallel one) — the
+        // same one-worker-at-a-time family as F-054's coverage
+        // --maxWorkers=1 pin, while the rest of the suite stays parallel
+        // (the unit project below keeps the default include).
+        test: {
+          name: "agents-stamp-serial",
+          pool: "forks",
+          include: ["devteam/scripts/run-agents-stamp.test.mjs"],
+          poolOptions: {
+            forks: {
+              singleFork: true,
+            },
+          },
+        },
+      },
+      {
+        // The rest of the suite, unchanged: vitest's default include, with
+        // the serial file excluded so it never runs twice per gate.
+        test: {
+          name: "unit",
+          include: configDefaults.include,
+          exclude: [
+            ...configDefaults.exclude,
+            "devteam/scripts/run-agents-stamp.test.mjs",
+          ],
+        },
+      },
+    ],
+    // PROP-49 (F-071): the coverage-artifact globalSetup hook persists the
+    // istanbul json-summary as a commit-keyed artifact in the dev-team
+    // workspace after every coverage run (its teardown no-ops without
+    // coverage — a plain `pnpm test` never writes an artifact).
+    globalSetup: ["devteam/scripts/coverage-artifact.mjs"],
     coverage: {
       // F-054 rework (2026-12-04): the v8 provider is nondeterministic on
       // this suite — it merges per-file V8 delta snapshots through
@@ -58,7 +100,11 @@ export default defineConfig({
       // by source AST, so the same merge is order-independent by
       // construction. Measured: identical numbers on consecutive runs.
       provider: "istanbul",
-      reporter: ["text", "html"],
+      // json-summary (F-071, PROP-49): the machine-readable per-file summary
+      // the coverage-artifact teardown copies into the dev-team workspace
+      // measurements, keyed by commit — disposition turns cite the artifact
+      // instead of re-running the serial coverage.
+      reporter: ["text", "html", "json-summary"],
       // The istanbul HTML reporter writes PNG assets (favicon, sort arrow)
       // next to the report. node_modules/ is gitignored AND skipped by the text-only
       // repo guard (docs.test.ts), so the generated assets never land in the
@@ -96,6 +142,16 @@ export default defineConfig({
         functions: 90,
         "src/**": { lines: 92 },
         "src/data/**": { lines: 90 },
+        // F-071 (PROP-54, 2026-12-08): M6 left supabase-schedules.ts at
+        // 62.25% branches — the repo's worst file — invisible to the global
+        // floors. Its failure paths are now adversarially covered (measured
+        // 97.48) and the first per-glob BRANCH floor is set on the supabase
+        // adapter family with the F-042/F-054 headroom pattern: measured
+        // aggregate 90.23% (868/962 across the 11 covered supabase-* files,
+        // artifact measurements/coverage/402d7c8-summary.json) → floor 89,
+        // 1.23 headroom at a new enforcement point. F-054's floors stay
+        // untouched.
+        "src/data/supabase-*": { branches: 89 },
       },
     },
   },
