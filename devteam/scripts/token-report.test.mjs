@@ -683,4 +683,23 @@ describe("replay-tax + nudge-premium + cycle accounting (F-070, PROP-55/50/53)",
       "  - 2026-12-06T10:00:00Z gv-tester/F-070 test-nudge 0.50M vs parent test 0.00M at 2026-12-06T09:00:00Z — (parent input 0)",
     );
   });
+
+  it("tester probe: the three F-070 blocks render after the defects block, the cycle list closing the section (order regression)", () => {
+    // The report lane is read top-to-bottom each morning (§7.13); the builder's
+    // tests pin each line's text but not the block ORDER — a future insertion
+    // (or a paste mishap) could reorder the report without any toContain
+    // noticing. toContain-based text pins above cover wording; this pins place.
+    const lines = renderTokenReportSection(buildTokenReport(STAMPED));
+    const idxOf = (prefix) => lines.findIndex((l) => l.startsWith(prefix));
+    const idxDefects = idxOf("Defects (");
+    const idxReplay = idxOf("- Replay tax (PROP-55, F-070):");
+    const idxPremium = idxOf("- Nudge premium (PROP-50, F-070):");
+    const idxCycleIntro = idxOf("Cycle accounting (PROP-53 accounting half, F-070;");
+    const idxCycleLine = idxOf("- F-070: total");
+    expect(idxDefects).toBeGreaterThanOrEqual(0);
+    expect(idxReplay).toBeGreaterThan(idxDefects);
+    expect(idxPremium).toBeGreaterThan(idxReplay);
+    expect(idxCycleIntro).toBeGreaterThan(idxPremium);
+    expect(idxCycleLine).toBeGreaterThan(idxCycleIntro);
+  });
 });

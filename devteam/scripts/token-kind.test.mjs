@@ -238,4 +238,28 @@ describe("turn() drives — turnKind per path (F-070, AC 1)", () => {
     expect(entry.turnKind).toBe("normal");
     expect(entry.durationMs).toBeUndefined();
   });
+
+  it("tester probe (F-070 precedence flag): a breaker'd nudge records 'breaker-continuation', the retired deep turn 'nudge'", async () => {
+    // The builder's precedence interpretation (breaker-continuation > nudge)
+    // was pinned by no test: K5's breaker drive runs a base phase, K3/K4's
+    // nudge drives never trip the breaker — so swapping the first two terms of
+    // the ternary chain would pass every existing test while re-stamping a
+    // breaker'd nudge as plain "nudge" (the premium line would still catch it
+    // via the phase suffix, but the replay-tax kind split would lie). This
+    // drive pins the flagged interpretation on the only path that shows it.
+    h.calls = [];
+    h.results = [
+      { ok: true, sessionId: "ses_k_bn", text: "deep nudge", durationMs: 9_000 },
+      { ok: true, sessionId: "ses_k_bn2", text: "recovered", durationMs: 4_000 },
+    ];
+    // ses_k_bn is over the pm's 1M session breaker (real config thresholds);
+    // the continuation's fresh session is not.
+    h.sessionTokens = (sid) =>
+      sid === "ses_k_bn" ? { input: 1_500_000, output: 5_000, reasoning: 0 } : { input: 300_000, output: 1_000, reasoning: 0 };
+    await run.turn("pm", { id: "F-070-K7", title: "drive" }, "nudge prompt", null, "pm-nudge");
+    const entries = recorded("F-070-K7");
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ turnKind: "nudge", phase: "pm-nudge", durationMs: 9_000 });
+    expect(entries[1]).toMatchObject({ turnKind: "breaker-continuation", phase: "pm-nudge", durationMs: 4_000 });
+  });
 });
