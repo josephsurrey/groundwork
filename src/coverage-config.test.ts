@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseCLI } from "vitest/node";
 
@@ -90,10 +90,23 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
 });
 
 describe("coverage config shape (F-015 deliverable 2)", () => {
-  it("vite.config.ts uses the istanbul provider with text + html reporters", () => {
+  it("vite.config.ts uses the istanbul provider with text + html + json-summary reporters", () => {
     const config = read("vite.config.ts");
     expect(config).toMatch(/provider:\s*"istanbul"/);
-    expect(config).toMatch(/reporter:\s*\[\s*"text",\s*"html"\s*\]/);
+    // json-summary (F-071, PROP-49) feeds the persisted per-commit artifact.
+    expect(config).toMatch(/reporter:\s*\[\s*"text",\s*"html",\s*"json-summary"\s*\]/);
+  });
+
+  it("the coverage run persists a commit-keyed artifact via the coverage-artifact globalSetup hook (F-071, PROP-49)", () => {
+    // The hook is wired in vite.config.ts and its writer lives in
+    // devteam/scripts — both pinned here so the persistence the PROP-49
+    // disposition turns rely on cannot be silently unwired.
+    const config = read("vite.config.ts");
+    expect(config).toMatch(
+      /globalSetup:\s*\[\s*"devteam\/scripts\/coverage-artifact\.mjs"\s*\]/,
+    );
+    expect(existsSync(new URL("devteam/scripts/coverage-artifact.mjs", repoRoot))).toBe(true);
+    expect(existsSync(new URL("devteam/scripts/lib/coverage-artifact.mjs", repoRoot))).toBe(true);
   });
 
   it("include is scoped to src/** and excludes test files and declaration-only files", () => {
