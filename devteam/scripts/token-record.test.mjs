@@ -127,14 +127,24 @@ describe("recordTurnTokens (F-055 recording)", () => {
     const saved = [];
     const notes = [];
     const logs = [];
+    // F-069 tester: the append-only sidecar is a REAL file write when
+    // appendTokenLog is not injected — without this seam these tests appended
+    // their fixture lines to the production devteam/state/tokenLog.jsonl on
+    // every suite run (observed live: 25 F-055 fixture lines in the real
+    // sidecar, one batch per full-suite run, permanent because the sidecar is
+    // append-only). Captured here so isolation is auditable and future
+    // assertions can pin the sidecar record too.
+    const sidecar = [];
     return {
       saved,
       notes,
       logs,
+      sidecar,
       context: {
         sessionTokens: () => usage,
         loadState: () => state,
         saveState: (s) => saved.push(s),
+        appendTokenLog: (line) => sidecar.push(line),
         writeReviewNote: (title, message, detail) => {
           notes.push({ title, message, detail });
         },
@@ -146,7 +156,7 @@ describe("recordTurnTokens (F-055 recording)", () => {
   it("records the new fields onto the tokenLog entry (3M input is at/above the 2.5M heavy threshold: the token-heavy note also fires)", () => {
     const legacy = { at: "2026-12-03T09:00:00.000Z", agent: "gv-builder", feature: "F-054", phase: "build", input: 1_000, output: 10 };
     const state = { tokenLog: [legacy] };
-    const { saved, notes, logs, context } = harness(state);
+    const { saved, notes, logs, sidecar, context } = harness(state);
     recordTurnTokens("gv-builder", "F-055", "build", "ses_x", context);
     expect(saved).toHaveLength(1);
     const entry = saved[0].tokenLog.at(-1);
@@ -167,6 +177,10 @@ describe("recordTurnTokens (F-055 recording)", () => {
     expect(notes[0].message).toBe("gv-builder/F-055 build session reached 3.0M input tokens");
     expect(notes[0].detail).toContain("consumed 3000000 input / 40000 output tokens");
     expect(logs).toEqual(["  tokens (gv-builder/build, session cumulative): in 3000000, out 40000, 5 req"]);
+    // F-069: the sidecar seam is exercised — the same self-contained record
+    // was handed to it and NOT to the production tokenLog.jsonl file.
+    expect(sidecar).toHaveLength(1);
+    expect(sidecar[0]).toEqual(entry);
   });
 
   it("below the heavy threshold no token-heavy note fires and the log line carries the request count", () => {

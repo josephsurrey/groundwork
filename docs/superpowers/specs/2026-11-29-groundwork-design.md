@@ -573,3 +573,5 @@ enforces).
   implementers. The residual concurrent-decider race remains the known M6
   stage-review item (F-064 rework; the seam refuses rather than overwrites
   — no data loss). Source: features/F-066/pm-verdict.json.
+- **2026-12-06 — (F-069, PROP-47 + PROP-48) tokenLog/session instrumentation:** the per-turn record gains an append-only
+  sidecar `state/tokenLog.jsonl` (one self-contained JSON line per turn, incl. the new `sessionContinuity` field); state.json's capped tokenLog stays the display window and legacy states roll up unbroken (F-032's canonical-source naming stands), and the `sessions[key]` phase-start fallback is removed — a phase starts fresh. Source: features/F-069/.

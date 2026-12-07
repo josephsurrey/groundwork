@@ -524,6 +524,39 @@ function grantAccount(s, sessionId, t) {
   s.grant.reasoning += dRe;
 }
 
+// ---------------------------------------------------------------- tokenLog sidecar (F-069, PROP-47)
+
+/** The append-only tokenLog sidecar: one JSON line per recorded turn. */
+const tokenLogPath = join(config.state, "tokenLog.jsonl");
+
+function appendTokenLogLine(entry) {
+  appendFileSync(tokenLogPath, `${JSON.stringify(entry)}\n`, "utf8");
+}
+
+/**
+ * F-069 (PROP-47): append one turn record to the append-only tokenLog
+ * sidecar (state/tokenLog.jsonl — one self-contained JSON line per turn,
+ * the same shape as the state.json tokenLog entry). Appends never rewrite
+ * existing lines, so two interleaved read-modify-writes can never lose an
+ * already-recorded turn — the failure the state.json tokenLog window
+ * cannot survive (it is read, trimmed, and rewritten whole between turns;
+ * the ledger's PROP-47 row records the under-counted rollups). Any window
+ * reconstructs by scanning the lines: the file never shrinks, so its
+ * cumulative totals only ever grow — no read-back stamp that could
+ * time-of-check the race. Legacy states (no sidecar yet) start the file on
+ * the first recorded turn (deliverable 4). Best-effort: a sidecar failure
+ * never breaks the state.json recording above it. Injectable
+ * `context.appendTokenLog` follows the breakerReading pattern so tests
+ * simulate the file in memory.
+ */
+function appendTokenRecord(entry, context = {}) {
+  try {
+    (context.appendTokenLog ?? appendTokenLogLine)(entry);
+  } catch {
+    /* the sidecar is best-effort */
+  }
+}
+
 /**
  * Attribute a finished turn's token usage (cumulative for its session) to the
  * team's ledger in state.json. Feeds the dashboard, the optimizer's token
@@ -535,6 +568,11 @@ function grantAccount(s, sessionId, t) {
  * observability fields sumSessionUsage computes (requestCount,
  * maxRequestInput, cachedInput) — session-cumulative exactly like
  * input/output/reasoning, spread onto the tokenLog entry in one place.
+ * F-069 (deliverable 3): the record carries `sessionContinuity`
+ * ("fresh" | "continued") when the caller knows it — PROP-48's fix is
+ * auditable from the data; unknown stays absent, never recorded as "fresh".
+ * F-069 (deliverable 1): the same record is appended to the append-only
+ * tokenLog sidecar — the monotonic record the capped window cannot be.
  * Injectable `context` (sessionTokens/loadState/saveState/log/writeReviewNote)
  * follows the breakerReading pattern so tests drive the recording without the
  * real API; legacy tokenLog entries (without the new fields) pass through the
@@ -546,10 +584,13 @@ export function recordTurnTokens(agentId, featureId, phase, sessionId, context =
     const t = (context.sessionTokens ?? sessionTokens)(sessionId);
     if (!t) return;
     const s = (context.loadState ?? loadState)();
-    s.tokenLog = [...(s.tokenLog ?? []).slice(-49), { at: new Date().toISOString(), agent: agentId, feature: featureId, phase, ...t }];
+    const entry = { at: new Date().toISOString(), agent: agentId, feature: featureId, phase, ...t };
+    if (context.sessionContinuity) entry.sessionContinuity = context.sessionContinuity;
+    s.tokenLog = [...(s.tokenLog ?? []).slice(-49), entry];
     s.tokensSinceOptimizer = (s.tokensSinceOptimizer ?? 0) + t.input + t.output;
     grantAccount(s, sessionId, t);
     (context.saveState ?? saveState)(s);
+    appendTokenRecord(entry, context);
     const heavy = (config.tokenHeavyTurnInput ?? 2_500_000);
     if (t.input >= heavy) {
       (context.writeReviewNote ?? writeReviewNote)(
@@ -663,6 +704,21 @@ export function inputBreakerContinuation(agent, phase, feature, sessions, key, s
   return prompt;
 }
 
+/**
+ * F-069 (PROP-48): the session id a phase start runs in — ALWAYS
+ * previousSessionId or null. The removed `sessions[key]` fallback handed a
+ * phase a previous phase's session id (a re-test resumed the first test's
+ * session; a restarted phase resumed its dead predecessor), so
+ * fresh-per-phase never actually held and turns re-paid full context — the
+ * measured >=2M-input cause. The explicit previousSessionId (the F-044
+ * verdict-nudge continuation, the planner queue nudge) is the one legitimate
+ * in-session continuation. Pure and exported so the no-fallback contract is
+ * testable in isolation.
+ */
+export function phaseStartSession(previousSessionId) {
+  return previousSessionId ?? null;
+}
+
 async function sleepInterruptible(ms) {
   const step = 15_000;
   let waited = 0;
@@ -678,12 +734,26 @@ async function sleepInterruptible(ms) {
  * Retries resume the SAME session (no duplicated side effects); rate limits
  * back off exponentially; auth/context errors halt the pipeline for a human.
  * Exported for test-input-breaker.mjs (F-032's controlled breaker run).
+ * F-069 (PROP-48): a phase starts fresh — the sessions[key] fallback is
+ * gone (phaseStartSession); the persisted ids below are observability only.
  */
 export async function turn(agent, feature, prompt, previousSessionId, phase) {
   const agentId = config.agents[agent] ?? agent;
   const sessions = feature.sessions ?? (feature.sessions = {});
   const key = `${agent}Session`;
-  let sessionId = previousSessionId ?? sessions[key] ?? null;
+  // F-069 (PROP-48): a phase starts fresh — previousSessionId is the whole
+  // resolution. The old `sessions[key]` fallback handed a phase a previous
+  // phase's session id (a re-test resumed the first test's session; a
+  // restarted phase resumed its dead predecessor), so fresh-per-phase never
+  // actually held and turns re-paid full context — the measured >=2M-input
+  // cause. Explicit in-session continuations (the F-044 verdict nudge, the
+  // planner queue nudge) pass previousSessionId — the one legitimate
+  // continuation, preserved.
+  let sessionId = phaseStartSession(previousSessionId);
+  // F-069 (deliverable 3): how the RECORDED session started — fresh, or
+  // continued from an explicit in-session continuation. Stamped onto the
+  // tokenLog entry so PROP-48's fix is auditable from the data.
+  let continuity = sessionId ? "continued" : "fresh";
   let errorsSeen = 0;
   let resumeCount = 0;
   let contextRetries = 0;
@@ -699,6 +769,7 @@ export async function turn(agent, feature, prompt, previousSessionId, phase) {
     if (!trip) return false;
     breakerContinuations++;
     sessionId = null; // the continuation MUST be a fresh session
+    continuity = "fresh"; // ...and it records as one (F-069 deliverable 3)
     prompt = trip;
     return true;
   };
@@ -714,8 +785,11 @@ export async function turn(agent, feature, prompt, previousSessionId, phase) {
       heartbeat(config, { action: `${feature.id}/${phase}`, agent: agentId, at: new Date().toISOString(), sleeping: false });
     log(`  → ${agentId} turn (session: ${sessionId ?? "new"})…`);
 
-    // Persist the session id the moment it is known, so a hard kill (power
-    // loss, timeout) never loses the resumable session.
+    // Record the session id the moment it is known. F-069 (PROP-48): the
+    // persisted id is observability only — the rework retirement log and
+    // post-mortems read it; nothing resumes from it (a restarted phase
+    // starts fresh by design). Mid-turn retries still resume the SAME
+    // session through the local variable.
     const onFirstSession = (evt) => {
       if (!sessionId && evt.sessionID) {
         sessionId = evt.sessionID;
@@ -745,7 +819,10 @@ export async function turn(agent, feature, prompt, previousSessionId, phase) {
     if (result.ok) {
       backoffLevel = 0;
       log(`  ✓ ${agentId} finished in ${Math.round(result.durationMs / 1000)}s`);
-      recordTurnTokens(agentId, feature.id ?? feature, phase, result.sessionId);
+      // F-069 (deliverable 3): the turn's session continuity rides along so
+      // PROP-48's fresh-per-phase fix is auditable from the tokenLog data
+      // (feeds F-070's replay-tax line).
+      recordTurnTokens(agentId, feature.id ?? feature, phase, result.sessionId, { sessionContinuity: continuity });
       // F-032 (PROP-13): after each completed model call, check the
       // within-session input breaker. A trip retires the deep session and
       // finishes the turn via one fresh-session continuation, whose result is
