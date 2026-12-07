@@ -195,6 +195,7 @@ describe("coverage-artifact globalSetup hook (F-071 tester, PROP-49)", () => {
     configure(tree, workspace);
     writeSummary(tree, istanbulSummary(tree));
     const outDir = join(workspace, "measurements", "coverage");
+    console.log = vi.fn(); // the wrapper's "wrote" line must not pollute gate stdout
 
     const hook = await freshHook();
     hook.setup({ config: { coverage: { enabled: true } } });
