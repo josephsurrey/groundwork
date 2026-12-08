@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useState } from "react";
+import { data } from "./data";
+import type {
+  GroundworkNotificationPreferences,
+  GroundworkNotificationPreferencesUpdate,
+  GroundworkNotifications,
+} from "./data/notification-types";
+import type { GroundworkSession } from "./data/types";
+
+/** The three §7.10 toggles, with the field name as the write key. */
+type PreferenceField =
+  | "pushEnabled"
+  | "teamQueuePush"
+  | "digestEnabled";
+
+/** Read-back confirmation label per toggle (the F-036 status-surface). */
+const FIELD_LABELS: Record<PreferenceField, string> = {
+  pushEnabled: "Push notifications",
+  teamQueuePush: "Team queue pushes",
+  digestEnabled: "Daily digest",
+};
+
+interface SettingsScreenProps {
+  session: GroundworkSession;
+  /** Injectable for tests; defaults to the app's data layer. */
+  notifications?: GroundworkNotifications;
+  /**
+   * Injectable web-push capability for tests; defaults to runtime
+   * detection ("PushManager" in window — absent on iOS before install,
+   * §3 line 82, and in the jsdom test forks). The default is read at
+   * render time so a test can stub the global between renders.
+   */
+  pushSupported?: boolean;
+}
+
+/** Runtime web-push capability (the sw-register.ts typeof-guard pattern). */
+function detectPushSupport(): boolean {
+  return typeof window !== "undefined" && "PushManager" in window;
+}
+
+/**
+ * Builds the single-field update for one toggle (explicit branches so the
+ * computed key never widens past the seam's update type).
+ */
+function updateFor(
+  field: PreferenceField,
+  checked: boolean,
+): GroundworkNotificationPreferencesUpdate {
+  if (field === "pushEnabled") return { pushEnabled: checked };
+  if (field === "teamQueuePush") return { teamQueuePush: checked };
+  return { digestEnabled: checked };
+}
+
+/**
+ * Settings screen (F-075, §7.10): per-user notification tuning — push and
+ * team-queue toggles for every signed-in user, the digest toggle visible
+ * and editable to the property manager only (§7.10(c) sends the digest to
+ * the PM; staff never see it). Values load from the seam; every change
+ * writes through and the seam's read-back row is what renders (the F-036
+ * status-surface pattern — the seam's truth, never optimistic guesses).
+ * Notifications are online-managed (F-074, the F-045 zones precedent), so
+ * a refused read or write surfaces the seam's deterministic `unavailable`
+ * refusal — no silent failure, no outbox. Where push is unsupported (no
+ * PushManager), the push toggle is disabled beside a plain text hint; the
+ * rest of the app stays fully usable (§3 line 82).
+ */
+export default function SettingsScreen({
+  session,
+  notifications = data.notifications,
+  pushSupported,
+}: SettingsScreenProps) {
+  const isPM = session.user.role === "property-manager";
+  const [preferences, setPreferences] =
+    useState<GroundworkNotificationPreferences | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const result = await notifications.getMyNotificationPreferences();
+    if (result.ok) {
+      setPreferences(result.preferences);
+      setLoadError(null);
+    } else {
+      // A refused read (offline, signed out) leaves nothing to render —
+      // the refusal is the screen's content, per the schedules precedent.
+      setPreferences(null);
+      setLoadError(result.message);
+    }
+  }, [notifications]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function handleToggle(field: PreferenceField, checked: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    setConfirmation(null);
+    try {
+      const result = await notifications.updateMyNotificationPreferences(
+        updateFor(field, checked),
+      );
+      if (!result.ok) {
+        // No optimistic flip: the checkbox keeps the seam's last-known
+        // value and the refusal renders (the F-004 honesty rule).
+        setActionError(result.message);
+        return;
+      }
+      setPreferences(result.preferences);
+      setConfirmation(
+        `${FIELD_LABELS[field]} saved ${
+          result.preferences[field] ? "on" : "off"
+        }`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pushAvailable = pushSupported ?? detectPushSupport();
+
+  return (
+    <section data-testid="settings-screen" aria-labelledby="settings-heading">
+      <h1 id="settings-heading">Settings</h1>
+      {loadError !== null ? (
+        <p role="alert" data-testid="settings-load-error">
+          {loadError}
+        </p>
+      ) : null}
+      {actionError !== null ? (
+        <p role="alert" data-testid="settings-action-error">
+          {actionError}
+        </p>
+      ) : null}
+      {confirmation !== null ? (
+        <p role="status" data-testid="settings-confirmation">
+          {confirmation}
+        </p>
+      ) : null}
+      {preferences === null && loadError === null ? (
+        <p data-testid="settings-loading">Loading settings…</p>
+      ) : null}
+      {preferences !== null ? (
+        <fieldset data-testid="notification-settings">
+          <legend>Notifications</legend>
+          {!pushAvailable ? (
+            <p data-testid="push-unsupported-hint">
+              Push is not available on this device. The app works fully
+              without push.
+            </p>
+          ) : null}
+          <p data-testid="settings-row-push">
+            <input
+              id="settings-push-toggle"
+              type="checkbox"
+              data-testid="settings-push-toggle"
+              checked={preferences.pushEnabled}
+              disabled={busy || !pushAvailable}
+              onChange={(event) =>
+                void handleToggle("pushEnabled", event.target.checked)
+              }
+            />
+            <label htmlFor="settings-push-toggle">Push notifications</label>
+          </p>
+          <p data-testid="settings-row-team-queue">
+            <input
+              id="settings-team-queue-toggle"
+              type="checkbox"
+              data-testid="settings-team-queue-toggle"
+              checked={preferences.teamQueuePush}
+              disabled={busy}
+              onChange={(event) =>
+                void handleToggle("teamQueuePush", event.target.checked)
+              }
+            />
+            <label htmlFor="settings-team-queue-toggle">
+              New tasks in my team&apos;s queue
+            </label>
+          </p>
+          {isPM ? (
+            <p data-testid="settings-row-digest">
+              <input
+                id="settings-digest-toggle"
+                type="checkbox"
+                data-testid="settings-digest-toggle"
+                checked={preferences.digestEnabled}
+                disabled={busy}
+                onChange={(event) =>
+                  void handleToggle("digestEnabled", event.target.checked)
+                }
+              />
+              <label htmlFor="settings-digest-toggle">Daily digest email</label>
+            </p>
+          ) : null}
+        </fieldset>
+      ) : null}
+    </section>
+  );
+}

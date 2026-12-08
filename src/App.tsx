@@ -6,6 +6,7 @@ import CaptureScreen from "./CaptureScreen";
 import BoardScreen from "./BoardScreen";
 import { LazyChunk } from "./lazy-chunk";
 import SchedulesScreen from "./SchedulesScreen";
+import SettingsScreen from "./SettingsScreen";
 import TaskDetailScreen from "./TaskDetailScreen";
 import RecentTasks from "./RecentTasks";
 import SyncStatus from "./SyncStatus";
@@ -144,6 +145,12 @@ export default function App() {
             <a href={ROUTE_HASHES.schedules} data-testid="nav-schedules">
               Schedules
             </a>
+            {/* F-075: per-user notification settings are staff-wide (§7.10
+                tunes per-user) — every signed-in role gets the link; the
+                digest toggle is gated inside the screen. */}
+            <a href={ROUTE_HASHES.settings} data-testid="nav-settings">
+              Settings
+            </a>
             {/* §7.12: account management is property-manager only, so the
                 link is visible to nobody else. */}
             {session.user.role === "property-manager" ? (
@@ -169,6 +176,8 @@ export default function App() {
             />
           ) : route === "schedules" ? (
             <SchedulesScreen session={session} />
+          ) : route === "settings" ? (
+            <SettingsScreen session={session} />
           ) : route === "task" ? (
             // F-023: the id comes from the hash; resolveRoute only returned
             // "task" when a well-formed id was present.
