@@ -28,6 +28,7 @@ import { createSupabaseSchedules } from "./supabase-schedules";
 import { createSupabaseZones } from "./supabase-zones";
 import { createSupabaseOverlays } from "./supabase-overlays";
 import { createSupabaseProposals } from "./supabase-proposals";
+import { createSupabaseNotifications } from "./supabase-notifications";
 import type {
   DataProviderConfig,
   GroundworkConnectivity,
@@ -196,6 +197,14 @@ export function createSupabaseData(
     currentUser,
     schedules,
   });
+
+  /**
+   * M7 (F-074, §7.10): per-user notification preferences + web-push
+   * subscriptions — owner-only rows (migration 0009's RLS), online-managed
+   * like schedules/proposals; nothing here rides the outbox.
+   */
+  const notifications: GroundworkData["notifications"] =
+    createSupabaseNotifications({ client, connectivity, currentUser });
 
   /**
    * The Supabase sync backend (F-035 deliverable 1): replays outbox records
@@ -523,6 +532,13 @@ export function createSupabaseData(
     schedules,
     proposals,
     auth,
+
+    /**
+     * M7 (F-074, §7.10): per-user notification preferences + web-push
+     * subscriptions — owner-only rows (migration 0009's RLS), online-managed
+     * like schedules/proposals; nothing here rides the outbox.
+     */
+    notifications,
 
     /**
      * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view

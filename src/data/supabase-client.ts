@@ -429,6 +429,148 @@ export interface SupabaseProposalsTable {
 }
 
 /**
+ * The notification_preferences-table row this adapter writes and reads
+ * (F-074; migration 0009_notifications.sql). One row per user — user_id is
+ * the PRIMARY KEY and the owner key the RLS policies compare to
+ * auth.email() (the 0001/0002 identity precedent).
+ */
+export interface SupabaseNotificationPreferencesRow {
+  user_id: string;
+  village_key: string;
+  push_enabled: boolean | null;
+  team_queue_push: boolean | null;
+  digest_enabled: boolean | null;
+  updated_at: string | null;
+}
+
+/** The notification_preferences-table row this adapter writes (0009). */
+export interface SupabaseNotificationPreferencesInsert {
+  user_id: string;
+  village_key: string;
+  push_enabled: boolean;
+  team_queue_push: boolean;
+  digest_enabled: boolean;
+  updated_at: string;
+}
+
+/** The notification_preferences columns a settings write changes (F-074). */
+export type SupabaseNotificationPreferencesUpdate =
+  Partial<SupabaseNotificationPreferencesInsert>;
+
+/** The notification_preferences select-builder slice (F-074: getMy). */
+export interface SupabaseNotificationPreferencesSelectQuery
+  extends PromiseLike<{
+    data: SupabaseNotificationPreferencesRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(
+    column: string,
+    value: string,
+  ): SupabaseNotificationPreferencesSelectQuery;
+}
+
+/** The notification_preferences update-builder slice (F-074: updateMy). */
+export interface SupabaseNotificationPreferencesUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(
+    column: string,
+    value: string,
+  ): SupabaseNotificationPreferencesUpdateQuery;
+}
+
+/** The notification_preferences table slice (F-074): upsert-shaped. */
+export interface SupabaseNotificationPreferencesTable {
+  insert(row: SupabaseNotificationPreferencesInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabaseNotificationPreferencesSelectQuery;
+  update(
+    row: SupabaseNotificationPreferencesUpdate,
+  ): SupabaseNotificationPreferencesUpdateQuery;
+}
+
+/**
+ * The push_subscriptions-table row this adapter writes and reads (F-074;
+ * migration 0009_notifications.sql). endpoint is UNIQUE — the adapter
+ * resolves it before insert (refresh-instead-of-duplicate); user_agent is
+ * advisory metadata (§7.7).
+ */
+export interface SupabasePushSubscriptionRow {
+  id: string;
+  user_id: string;
+  village_key: string;
+  endpoint: string | null;
+  p256dh: string | null;
+  auth: string | null;
+  user_agent: string | null;
+  created_at: string | null;
+}
+
+/** The push_subscriptions-table row this adapter writes (0009). */
+export interface SupabasePushSubscriptionInsert {
+  id: string;
+  user_id: string;
+  village_key: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string | null;
+  created_at: string;
+}
+
+/** The push_subscriptions columns a re-registration refreshes (F-074). */
+export type SupabasePushSubscriptionUpdate =
+  Partial<SupabasePushSubscriptionInsert>;
+
+/** The push_subscriptions select-builder slice (F-074: listMy/get-by-endpoint). */
+export interface SupabasePushSubscriptionsSelectQuery
+  extends PromiseLike<{
+    data: SupabasePushSubscriptionRow[] | null;
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(
+    column: string,
+    value: string,
+  ): SupabasePushSubscriptionsSelectQuery;
+  order(
+    column: string,
+    options: { ascending?: boolean },
+  ): SupabasePushSubscriptionsSelectQuery;
+}
+
+/** The push_subscriptions update-builder slice (F-074: key refresh). */
+export interface SupabasePushSubscriptionsUpdateQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabasePushSubscriptionsUpdateQuery;
+}
+
+/** The push_subscriptions delete-builder slice (F-074: unsubscribe). */
+export interface SupabasePushSubscriptionsDeleteQuery
+  extends PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }> {
+  eq(column: string, value: string): SupabasePushSubscriptionsDeleteQuery;
+}
+
+/**
+ * The push_subscriptions table slice: insert + select + update + delete —
+ * delete backs unsubscribe (F-074 deliverable 1), the one sanctioned
+ * deletion in the schema, scoped owner-only by the migration's policy.
+ */
+export interface SupabasePushSubscriptionsTable {
+  insert(row: SupabasePushSubscriptionInsert): PromiseLike<{
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  select(): SupabasePushSubscriptionsSelectQuery;
+  update(row: SupabasePushSubscriptionUpdate): SupabasePushSubscriptionsUpdateQuery;
+  delete(): SupabasePushSubscriptionsDeleteQuery;
+}
+
+/**
  * The map_overlays-table row this adapter writes and reads (F-047;
  * migration 0005_map_overlays.sql). bounds is jsonb
  * {south, west, north, east}; image_ref is the storage path in the
@@ -539,6 +681,8 @@ export interface SupabaseDataClient extends SupabaseAuthClient {
   from(table: "schedules"): SupabaseSchedulesTable;
   from(table: "proposals"): SupabaseProposalsTable;
   from(table: "map_overlays"): SupabaseOverlaysTable;
+  from(table: "notification_preferences"): SupabaseNotificationPreferencesTable;
+  from(table: "push_subscriptions"): SupabasePushSubscriptionsTable;
   from(table: string): SupabaseTasksTable;
   storage: SupabaseStorageClient;
 }

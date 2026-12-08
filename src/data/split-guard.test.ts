@@ -211,6 +211,23 @@ const EXPECTED_INDEX_EXPORTS = [
   "GroundworkProposalStatus",
   "GroundworkProposals",
   "PROPOSAL_REASON_MAX_LENGTH",
+  // F-074 (2026-12-09): the notification seam's types/constants/validators
+  // join the public barrel (the proposal-types re-export precedent, F-064).
+  "GroundworkDeletePushSubscriptionResult",
+  "GroundworkGetNotificationPreferencesResult",
+  "GroundworkListPushSubscriptionsResult",
+  "GroundworkNewPushSubscription",
+  "GroundworkNotificationPreferences",
+  "GroundworkNotificationPreferencesUpdate",
+  "GroundworkNotifications",
+  "GroundworkPushSubscription",
+  "GroundworkSavePushSubscriptionResult",
+  "GroundworkUpdateNotificationPreferencesResult",
+  "PUSH_ENDPOINT_MAX_LENGTH",
+  "PUSH_KEY_MAX_LENGTH",
+  "USER_AGENT_MAX_LENGTH",
+  "validateNewPushSubscription",
+  "validateNotificationPreferencesUpdate",
 ].sort();
 
 // supabase.ts: 15 type re-exports + SupabaseAdapterDeps + createSupabaseData
@@ -284,8 +301,12 @@ describe("supabase seam split invariants (F-041, PROP-23)", () => {
     // seam's validators (same pattern, same reasons). F-062 (2026-12-05):
     // the schedule seam's types/validators and the expansion engine join
     // them (same pattern, same reasons). F-064 (2026-12-05): the proposal
-    // seam's types join them (same pattern, same reasons).
+    // seam's types join them (same pattern, same reasons). F-074
+    // (2026-12-09): the notification seam's types/validators join them
+    // (same pattern, same reasons).
     expect([...new Set(specifiers)].sort()).toEqual([
+      "./notification-types",
+      "./notification-validation",
       "./overlay-validation",
       "./proposal-types",
       "./schedule-expansion",
