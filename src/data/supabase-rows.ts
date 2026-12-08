@@ -88,6 +88,18 @@ export function newScheduleId(): string {
   return `schedule-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
 
+/** Subscription ids are client-generated like task ids (F-074; migration
+ * 0009 stores them as the push_subscriptions primary key). */
+export function newSubscriptionId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `sub-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
 /** The private map-overlay bucket this adapter uploads to (F-047; migration
  * 0005). Private because a marked-up village map can name villas — the
  * photo bucket's privacy reasoning. */

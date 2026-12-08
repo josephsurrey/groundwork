@@ -161,6 +161,32 @@ export type {
 } from "./proposal-types";
 export { PROPOSAL_REASON_MAX_LENGTH } from "./proposal-types";
 
+/**
+ * §8/M7 notifications (F-074): the seam types live in notification-types.ts
+ * (the 700-line module budget, F-041) and are re-exported here so the barrel
+ * stays the one import path for every seam type, like the schedule/proposal
+ * types are.
+ */
+export type {
+  GroundworkDeletePushSubscriptionResult,
+  GroundworkGetNotificationPreferencesResult,
+  GroundworkListPushSubscriptionsResult,
+  GroundworkNewPushSubscription,
+  GroundworkNotificationPreferences,
+  GroundworkNotificationPreferencesUpdate,
+  GroundworkNotifications,
+  GroundworkPushSubscription,
+  GroundworkSavePushSubscriptionResult,
+  GroundworkUpdateNotificationPreferencesResult,
+} from "./notification-types";
+export {
+  PUSH_ENDPOINT_MAX_LENGTH,
+  PUSH_KEY_MAX_LENGTH,
+  USER_AGENT_MAX_LENGTH,
+  validateNewPushSubscription,
+  validateNotificationPreferencesUpdate,
+} from "./notification-validation";
+
 export type DataProviderName = "stub" | "supabase";
 
 /**

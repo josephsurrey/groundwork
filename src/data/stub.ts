@@ -5,6 +5,7 @@ import { createSyncEngine } from "./sync";
 import { createStubAuth } from "./stub-auth";
 import type { StubSeedUser } from "./stub-auth";
 import { createStubOverlays } from "./stub-overlays";
+import { createStubNotifications } from "./stub-notifications";
 import { createStubProposals } from "./stub-proposals";
 import { createStubSchedules } from "./stub-schedules";
 import { createStubTasks } from "./stub-tasks";
@@ -366,6 +367,13 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
       connectivity,
       schedules,
     }),
+
+    /**
+     * M7 (F-074, §7.10): per-user notification preferences + web-push
+     * subscriptions — owner-only rows (migration 0009's RLS), online-managed
+     * like schedules/proposals; the injectable connectivity gates them.
+     */
+    notifications: createStubNotifications({ currentUser, now, connectivity }),
 
     /**
      * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view
