@@ -166,6 +166,21 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("boundary (F-073 tester): the pragma is detected wherever vitest itself detects it — not only line 1", () => {
+    // Live-probed on vitest 3.2.7 (the pinned version): a `.test.tsx` with
+    // the pragma on line 3 (after an import) and one with it on the LAST
+    // line both ran in jsdom (`typeof document === "object"`), so the
+    // multiline-anywhere check matches the runtime's own semantics. The
+    // guard must NOT demand a first-line pragma the runtime doesn't need.
+    const violations = pragmaViolations([
+      {
+        path: "src/Probe.test.tsx",
+        text: "import { describe } from 'vitest';\n// @vitest-environment jsdom\ndescribe('x', () => {});\n",
+      },
+    ]);
+    expect(violations).toEqual([]);
+  });
+
   it("the F-045 rework: vitest testTimeout stays at least 15000ms (the 5000ms default starved under parallel fork load)", () => {
     // F-045 rework (2026-12-03): the orchestrator's independent test-gate run
     // failed with a 5094ms timeout in run-verdict-nudge-miss-guard.test.mjs —

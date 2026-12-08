@@ -184,4 +184,65 @@ describe("AGENTS.md structural regrowth guard (F-073, PROP-56 — replaces the P
     const pruned = `${body}${AMENDMENT_HEADER}\n\n- **2026-12-08 — F-996 (fixture): the record compacted to one pointer.** → features/F-996/\n`;
     expect(regrowthViolations(base, pruned)).toEqual([]);
   });
+
+  // F-073 tester boundaries: at-cap passes, +1 fails, for each of the three
+  // caps. The fixtures are built FROM the constants (never literals), so a
+  // gv-pm-ratified cap change re-derives these boundaries automatically —
+  // the same anti-churn discipline the guard itself installs. Entries are
+  // ASCII-only, so char count == contentBytes.
+  /** An ASCII-only fixture entry whose appended footprint (entry text +
+   * terminating newline) is exactly `appendedBytes` bytes. */
+  function fixtureEntry(tag: string, appendedBytes: number): string {
+    const head = `- **2026-12-08 - ${tag} (fixture): `;
+    const tail = `** -> features/${tag}/`;
+    const padLen = appendedBytes - 1 - head.length - tail.length;
+    if (padLen < 0) {
+      throw new Error(`fixture entry ${tag} cannot fit ${appendedBytes} B`);
+    }
+    return head + "x".repeat(padLen) + tail + "\n";
+  }
+
+  it("boundary: a per-entry size exactly at MAX_ENTRY_BYTES passes; one byte over fails", () => {
+    const base = readFileSync("AGENTS.md", "utf8").replace(/\n*$/, "\n");
+    // Entry text = MAX_ENTRY_BYTES bytes (the +1 is the terminating newline).
+    const atCap = base + fixtureEntry("F-995", MAX_ENTRY_BYTES + 1);
+    expect(regrowthViolations(base, atCap)).toEqual([]);
+    const over = base + fixtureEntry("F-995b", MAX_ENTRY_BYTES + 2);
+    const violations = regrowthViolations(base, over);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/per-entry cap|entry is \d+ B/);
+  });
+
+  it("boundary: a record delta exactly at MAX_RECORD_GROWTH_BYTES (four individually-legal entries) passes; one byte over fails on the delta alone", () => {
+    const base = readFileSync("AGENTS.md", "utf8").replace(/\n*$/, "\n");
+    // 4 entries of (MAX_ENTRY_BYTES - 1) text + newline each: 4 × 768 = 3072.
+    const four = [
+      fixtureEntry("F-994-a", MAX_ENTRY_BYTES),
+      fixtureEntry("F-994-b", MAX_ENTRY_BYTES),
+      fixtureEntry("F-994-c", MAX_ENTRY_BYTES),
+      fixtureEntry("F-994-d", MAX_ENTRY_BYTES),
+    ].join("");
+    expect(regrowthViolations(base, base + four)).toEqual([]);
+    // 3 × 768 + 1 × 769 = 3073 — over the record delta while every entry
+    // stays ≤ MAX_ENTRY_BYTES: only the per-merge delta catches it.
+    const over =
+      fixtureEntry("F-994-a", MAX_ENTRY_BYTES) +
+      fixtureEntry("F-994-b", MAX_ENTRY_BYTES) +
+      fixtureEntry("F-994-c", MAX_ENTRY_BYTES) +
+      fixtureEntry("F-994-d", MAX_ENTRY_BYTES + 1);
+    const violations = regrowthViolations(base, base + over);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/amendment record grew/);
+  });
+
+  it("boundary: a body append exactly at MAX_BODY_GROWTH_BYTES passes; one byte over fails", () => {
+    const base = readFileSync("AGENTS.md", "utf8");
+    const { body, record } = splitAgents(base);
+    const atCap = body + "b".repeat(MAX_BODY_GROWTH_BYTES) + record;
+    expect(regrowthViolations(base, atCap)).toEqual([]);
+    const over = body + "b".repeat(MAX_BODY_GROWTH_BYTES + 1) + record;
+    const violations = regrowthViolations(base, over);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/body grew/);
+  });
 });

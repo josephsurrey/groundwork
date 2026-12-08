@@ -128,6 +128,18 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
     expect(violations.some((v) => v.includes("--coverage"))).toBe(true);
   });
 
+  // F-073 tester boundaries: the semantic pin must tolerate benign script
+  // evolution and flag-spelling variants vitest's own parser accepts
+  // (live-probed on vitest 3.2.7: `--maxWorkers 1` and `--maxWorkers=1`
+  // both parse to 1; extra flags ride along). The invariant is the two
+  // properties, never the flag list — the churn PROP-56 removes.
+  it("boundary: extra benign flags and either maxWorkers spelling pass the semantic pin", () => {
+    expect(
+      coverageScriptViolations("vitest run --coverage --maxWorkers=1 --reporter=dot"),
+    ).toEqual([]);
+    expect(coverageScriptViolations("vitest run --coverage --maxWorkers 1")).toEqual([]);
+  });
+
   it("the lockfile resolves vitest and @vitest/coverage-istanbul to the SAME version (matched, no mixed-versions warning)", () => {
     const lock = read("pnpm-lock.yaml");
     const vitest = lock.match(/^  vitest@(\d+\.\d+\.\d+):/m);
