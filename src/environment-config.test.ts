@@ -50,39 +50,59 @@ function allTestFiles(): string[] {
 
 const JSDOM_PRAGMA = /^\s*\/\/\s*@vitest-environment\s+jsdom\s*$/m;
 
-function filesWithJsdomPragma(): string[] {
-  return allTestFiles().filter((file) => JSDOM_PRAGMA.test(read(file)));
-}
+// The F-029 classification, structurally expressed (F-073, PROP-56): jsdom
+// is scoped to suites that render React or touch browser globals — exactly
+// the invariant the old exact-filename list (`EXPECTED_JSDOM_SUITES`)
+// approximated. The list churned on every new component suite (the F-036,
+// F-046, F-060, F-063, F-064, F-072 "adds <file> to the set" pin moves); the
+// structural form needs no maintenance:
+//
+//   * every `.test.tsx` (component suite) MUST carry the pragma;
+//   * every `.test.ts` carrying the pragma MUST name a browser global in its
+//     own text — the justification for leaving the node default (the
+//     stub-auth.test.ts class: tests exercising the real localStorage
+//     global);
+//   * everything else stays node — the F-029 regression (task-summary) is
+//     the canary below.
+//
+// `pragmaViolations` is pure and fixture-driven: the benign/mutation
+// scenarios below (F-066 mutation-sensitivity convention) run it against
+// synthetic file lists, so a benign NEW `.test.tsx` passes without touching
+// any pin. src/data/stub-auth.test.ts (the F-059 split of data/stub.test.ts)
+// stays jsdom because two of its tests exercise the real localStorage global
+// (absent in node without --localstorage-file, so those tests would newly
+// skip in node — an environment-dependent skip F-029's AC1 forbids).
+const BROWSER_GLOBAL =
+  /\b(document|window|localStorage|sessionStorage|navigator|HTMLElement|requestAnimationFrame|matchMedia)\b/;
 
-// The F-029 classification: suites that render React or touch browser
-// globals stay jsdom; everything else runs in node. src/data/stub-auth.test.ts
-// (the F-059 split of data/stub.test.ts) stays jsdom because two of its tests
-// exercise the real localStorage global (absent in node without
-// --localstorage-file, so those tests would newly skip in node — an
-// environment-dependent skip F-029's AC1 forbids); the task suites that
-// moved out in the same split inject map-backed storage and run in node.
-// F-036 adds src/SyncStatus.test.tsx (renders React components) to the set.
-// F-046 adds src/MapScreen.test.tsx (renders React components) to the set.
-// F-060 adds src/CaptureZoneMap.test.tsx (renders React components) to the set.
-// F-063 adds src/SchedulesScreen.test.tsx (renders React components) to the set.
-// F-064 adds src/ScheduleRow.test.tsx (renders a React component) to the set.
-// F-072 adds src/lazy-chunk.test.tsx (renders React components) to the set.
-const EXPECTED_JSDOM_SUITES = [
-  "src/AccountsScreen.test.tsx",
-  "src/App.test.tsx",
-  "src/BoardScreen.test.tsx",
-  "src/CaptureScreen.test.tsx",
-  "src/CaptureZoneMap.test.tsx",
-  "src/LoginScreen.test.tsx",
-  "src/lazy-chunk.test.tsx",
-  "src/MapScreen.test.tsx",
-  "src/RecentTasks.test.tsx",
-  "src/ScheduleRow.test.tsx",
-  "src/SchedulesScreen.test.tsx",
-  "src/SyncStatus.test.tsx",
-  "src/TaskDetailScreen.test.tsx",
-  "src/data/stub-auth.test.ts",
-].sort();
+type SuiteText = { path: string; text: string };
+
+/**
+ * The F-029 classification as violations: every component suite (`.test.tsx`)
+ * opts into jsdom; every non-component suite carrying the pragma justifies it
+ * by touching a browser global; nothing else leaves node.
+ */
+function pragmaViolations(files: SuiteText[]): string[] {
+  const violations: string[] = [];
+  for (const file of files) {
+    const hasPragma = JSDOM_PRAGMA.test(file.text);
+    if (file.path.endsWith(".tsx")) {
+      if (!hasPragma) {
+        violations.push(
+          `${file.path} renders React components and must carry the ` +
+            "`// @vitest-environment jsdom` pragma on its first line",
+        );
+      }
+    } else if (hasPragma && !BROWSER_GLOBAL.test(file.text)) {
+      violations.push(
+        `${file.path} carries the jsdom pragma but touches no browser ` +
+          "global — jsdom is scoped to suites that render React or touch " +
+          "browser globals (the F-029 classification); drop the pragma",
+      );
+    }
+  }
+  return violations;
+}
 
 describe("vitest environment scoping (F-029, PROP-5)", () => {
   it("the default test environment in vite.config.ts is node (the scoping foundation)", () => {
@@ -97,20 +117,53 @@ describe("vitest environment scoping (F-029, PROP-5)", () => {
     expect(config).not.toMatch(/environmentMatchGlobs/);
   });
 
-  it("the jsdom pragma set is exactly the F-029 classification plus F-036/F-046/F-060/F-063/F-064's component suites and the F-059 split of data/stub (localStorage)", () => {
-    expect(filesWithJsdomPragma()).toEqual(EXPECTED_JSDOM_SUITES);
+  it("the jsdom pragma set matches the F-029 classification itself (F-073, PROP-56 — replaces the exact filename list)", () => {
+    // Every .test.tsx carries the pragma; every .test.ts carrying the pragma
+    // justifies it with a browser global; nothing else left node. A benign
+    // new component suite now passes without touching this guard.
+    const files = allTestFiles().map((path) => ({ path, text: read(path) }));
+    expect(pragmaViolations(files)).toEqual([]);
+    // Sanity that the walk actually found the component suites (the floor
+    // the F-029 era set — a silently-broken walk must fail loudly).
+    const componentSuites = files.filter((f) => f.path.endsWith(".tsx"));
+    expect(componentSuites.length).toBeGreaterThanOrEqual(8);
   });
 
-  it("every component suite (.test.tsx) opts into jsdom — a new one without the pragma would run in node and silently change skip counts", () => {
-    const componentSuites = allTestFiles().filter((f) => f.endsWith(".tsx"));
-    for (const suite of componentSuites) {
-      expect(
-        JSDOM_PRAGMA.test(read(suite)),
-        `${suite} renders React components and must carry the ` +
-          "`// @vitest-environment jsdom` pragma on its first line",
-      ).toBe(true);
-    }
-    expect(componentSuites.length).toBeGreaterThanOrEqual(8);
+  it("fixture: a benign NEW component suite (.test.tsx with the pragma) passes without touching any pin (AC 2)", () => {
+    const fixtures: SuiteText[] = [
+      { path: "src/Existing.test.tsx", text: "// @vitest-environment jsdom\n" },
+      {
+        path: "src/NewFeature.test.tsx",
+        text: "// @vitest-environment jsdom\nimport { describe, it } from 'vitest';\n",
+      },
+    ];
+    expect(pragmaViolations(fixtures)).toEqual([]);
+  });
+
+  it("mutation: a new component suite WITHOUT the pragma fails the classification", () => {
+    const violations = pragmaViolations([
+      { path: "src/NewFeature.test.tsx", text: "import { describe } from 'vitest';\n" },
+    ]);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/must carry the/);
+  });
+
+  it("mutation: a .test.ts with the pragma but no browser global fails the classification", () => {
+    const violations = pragmaViolations([
+      { path: "src/pure-logic.test.ts", text: "// @vitest-environment jsdom\nconst x = 1;\n" },
+    ]);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/touches no browser global/);
+  });
+
+  it("fixture: the stub-auth class (.test.ts touching a real browser global) keeps its pragma", () => {
+    const violations = pragmaViolations([
+      {
+        path: "src/data/stub-auth.test.ts",
+        text: "// @vitest-environment jsdom\nconst HAS = typeof localStorage !== 'undefined';\n",
+      },
+    ]);
+    expect(violations).toEqual([]);
   });
 
   it("the F-045 rework: vitest testTimeout stays at least 15000ms (the 5000ms default starved under parallel fork load)", () => {
