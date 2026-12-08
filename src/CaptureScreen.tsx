@@ -11,9 +11,9 @@ import type {
   GroundworkZone,
   GroundworkZones,
 } from "./data/types";
-import CaptureZoneMap from "./CaptureZoneMap";
 import { browserGeo, formatGeoFix, getCurrentFix } from "./geo";
 import type { GeoFix, GeoReader } from "./geo";
+import { LazyChunk } from "./lazy-chunk";
 import { browserCodec, compressPhoto } from "./photo";
 import type { PhotoCodec, PhotoSize } from "./photo";
 import SyncStatus from "./SyncStatus";
@@ -26,6 +26,13 @@ import { formatLocationSummary } from "./task-summary";
 import { createZoneCache } from "./zone-cache";
 import type { ZoneCache } from "./zone-cache";
 import { resolveNearestZone } from "./zone-resolve";
+
+// F-072 (PROP-46): the capture map pulls Leaflet, so it loads via dynamic
+// import — the capture-first phone flow never pays for the map bundle. The
+// module-level loader keeps a stable identity for LazyChunk's effect; the
+// chunk only fetches once the picker is opened.
+const loadCaptureZoneMap = (): Promise<typeof import("./CaptureZoneMap")> =>
+  import("./CaptureZoneMap");
 
 interface CaptureScreenProps {
   /** Injectable for tests; defaults to the app's data layer. */
@@ -536,7 +543,17 @@ export default function CaptureScreen({
           </p>
         )}
         {mapOpen ? (
-          <CaptureZoneMap zones={sortedZones} onResolve={handleMapResolve} />
+          // F-072: the zone map rides an async chunk; the plain loading state
+          // shows while it fetches, the role="alert" affordance on failure.
+          <LazyChunk
+            load={loadCaptureZoneMap}
+            render={(CaptureZoneMap) => (
+              <CaptureZoneMap zones={sortedZones} onResolve={handleMapResolve} />
+            )}
+            loading={<p data-testid="capture-map-loading">Loading map…</p>}
+            errorTestid="capture-map-load-error"
+            errorText="The map could not be loaded."
+          />
         ) : null}
         <input
           id="capture-resident-toggle"

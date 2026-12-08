@@ -58,6 +58,27 @@ export function buildPrecachePlan(
 }
 
 /**
+ * F-072 (PROP-46): build-time check that every async (dynamic-entry) chunk
+ * made it into the precache manifest — the silent M4 regression this feature
+ * must not introduce (an offline hash-navigation to the map screen would
+ * fetch a chunk the SW never cached and fail dead, §7.9). The planner already
+ * covers every emitted file; this guard pins that invariant at the build site
+ * and fails the build loudly if it ever drifts.
+ */
+export function assertAsyncChunksPrecached(
+  plan: PrecachePlan,
+  dynamicEntryFileNames: ReadonlyArray<string>,
+): void {
+  for (const fileName of dynamicEntryFileNames) {
+    if (!plan.urls.includes(`/${fileName}`)) {
+      throw new Error(
+        `groundwork-sw: async chunk ${fileName} is missing from the precache manifest — offline navigation to it would fail (§7.9)`,
+      );
+    }
+  }
+}
+
+/**
  * Rewrites the two placeholder literals in the bundled sw chunk source.
  * Throws when a marker is missing or occurs more than once — a drifted
  * entry file must fail the build loudly, not ship a SW with placeholder
@@ -125,6 +146,15 @@ export function groundworkSwPlugin(): Plugin {
         content: readFileSync(join(publicDir, fileName)),
       }));
       const plan = buildPrecachePlan(emitted, publicFiles);
+      // F-072: the async chunk(s) must ride the precache (AC 3) — the
+      // planner's all-emitted-files invariant, checked against the real
+      // bundle's dynamic entries so a drift fails the build loudly.
+      assertAsyncChunksPrecached(
+        plan,
+        Object.values(bundle).flatMap((file) =>
+          file.type === "chunk" && file.isDynamicEntry ? [file.fileName] : [],
+        ),
+      );
       const swChunk = Object.values(bundle).find(
         (file): file is Extract<(typeof bundle)[string], { type: "chunk" }> =>
           file.type === "chunk" && file.fileName === SW_FILE_NAME,

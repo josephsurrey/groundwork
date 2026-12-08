@@ -5,6 +5,7 @@ import {
   PRECACHE_URLS_PLACEHOLDER,
   SW_FILE_NAME,
   applyPrecachePlaceholders,
+  assertAsyncChunksPrecached,
   buildPrecachePlan,
 } from "../scripts/vite-plugin-sw";
 
@@ -91,5 +92,34 @@ describe("applyPrecachePlaceholders (F-034)", () => {
     const swEntry = readFileSync("src/sw.ts", "utf8");
     expect(swEntry.split(CACHE_NAME_PLACEHOLDER).length - 1).toBe(1);
     expect(swEntry.split(PRECACHE_URLS_PLACEHOLDER).length - 1).toBe(1);
+  });
+});
+
+// F-072 (PROP-46): the async map chunk must ride the precache manifest —
+// offline hash-navigation to the map screen is served from it (§7.9), and a
+// chunk missing from the manifest is exactly the silent M4 regression this
+// feature must not introduce.
+describe("assertAsyncChunksPrecached (F-072)", () => {
+  const withAsyncChunk = [
+    { fileName: "index.html", content: "<!doctype html><title>Groundwork</title>" },
+    { fileName: "assets/main-abc12345.js", content: "console.log(1)" },
+    { fileName: "assets/MapScreen-abc12345.js", content: "console.log(2)" },
+  ];
+  const plan = buildPrecachePlan(withAsyncChunk, []);
+
+  it("passes when every async chunk is in the precache manifest", () => {
+    expect(plan.urls).toContain("/assets/MapScreen-abc12345.js");
+    expect(() =>
+      assertAsyncChunksPrecached(plan, ["assets/MapScreen-abc12345.js"]),
+    ).not.toThrow();
+  });
+
+  it("fails the build when an async chunk is missing from the manifest", () => {
+    expect(() =>
+      assertAsyncChunksPrecached(plan, [
+        "assets/MapScreen-abc12345.js",
+        "assets/Missing-def67890.js",
+      ]),
+    ).toThrow(/missing from the precache manifest/);
   });
 });
