@@ -42,6 +42,44 @@ function docThresholdLines(): number {
   return Number(match[1]);
 }
 
+// The semantic pin (F-073, PROP-56): F-054's exact-text pin
+// (`toBe("vitest run --coverage --maxWorkers=1")`) moved with the script
+// once already (the F-054 rework), and any benign flag addition or reorder
+// would force another pin move. The invariant is what the script RUNS, so
+// the properties are verified through vitest's own CLI parser (the F-054
+// mechanism): coverage ON and a serial run (--maxWorkers=1, F-054 —
+// parallel coverage runs flake on this machine, F-045). The istanbul
+// provider is pinned by the devDependency pin plus the config's provider
+// pin below. A typo'd or ignored flag now fails here instead of passing a
+// string comparison while re-arming the F-045 flake.
+// vitest's CLI parser normalizes `--coverage` to `{ enabled: true }` (a
+// boolean `true` also accepted on older parses), so the coverage property is
+// read through both shapes.
+function coverageEnabled(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === "object" && value !== null) {
+    return (value as { enabled?: unknown }).enabled === true;
+  }
+  return false;
+}
+
+function coverageScriptViolations(script: string): string[] {
+  const violations: string[] = [];
+  const parsed = parseCLI(script);
+  if (!coverageEnabled(parsed.options.coverage)) {
+    violations.push(
+      "the coverage script must enable --coverage (it measures the suite)",
+    );
+  }
+  if (parsed.options.maxWorkers !== 1) {
+    violations.push(
+      "the coverage script must run serially (--maxWorkers=1; parallel " +
+        "coverage runs flake on this machine, F-045/F-054)",
+    );
+  }
+  return violations;
+}
+
 /** The measured overall lines % the baseline doc records (e.g. "95.79"). */
 function docMeasuredLines(): number {
   const doc = read("docs/coverage-baseline.md");
@@ -57,24 +95,49 @@ describe("coverage tooling script and dependency (F-015 deliverable 1)", () => {
       scripts: Record<string, string>;
       devDependencies: Record<string, string>;
     };
-    // F-054 (PROP-41): the script pins --maxWorkers=1 — serial coverage runs
-    // are deterministic on this machine (parallel runs flake, F-045 note).
-    expect(pkg.scripts.coverage).toBe("vitest run --coverage --maxWorkers=1");
+    expect(pkg.scripts.coverage).toBeDefined();
     expect(pkg.devDependencies["@vitest/coverage-istanbul"]).toBeDefined();
   });
 
-  it("the pinned coverage script parses to a serial run (maxWorkers=1) via vitest's own CLI parser (F-054)", () => {
-    // The exact-text guard above pins the string, not its validity: a typo'd
-    // or ignored flag would still pass `toBe` while coverage silently ran
-    // parallel again (the F-045 flake re-armed). This guard asks vitest's
-    // own CLI parser what the pinned script means.
+  it("the coverage script runs the suite over coverage, serially — assert the properties, not the string (F-073, PROP-56)", () => {
+    // See coverageScriptViolations above for the invariant the F-054
+    // exact-text pin approximated.
     const pkg = JSON.parse(read("package.json")) as {
       scripts: Record<string, string>;
     };
-    const script = pkg.scripts.coverage;
-    expect(script.startsWith("vitest ")).toBe(true);
-    const parsed = parseCLI(`vitest ${script.slice("vitest ".length)}`);
-    expect(parsed.options.maxWorkers).toBe(1);
+    expect(coverageScriptViolations(pkg.scripts.coverage)).toEqual([]);
+  });
+
+  it("fixture (AC 2): a benign flag reorder passes the semantic pin untouched", () => {
+    expect(coverageScriptViolations("vitest run --maxWorkers=1 --coverage")).toEqual([]);
+  });
+
+  it("mutation: dropping the serial pin fails (the F-045 parallel flake would re-arm)", () => {
+    const violations = coverageScriptViolations("vitest run --coverage");
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/serially/);
+  });
+
+  it("mutation: a raised maxWorkers fails", () => {
+    const violations = coverageScriptViolations("vitest run --coverage --maxWorkers=4");
+    expect(violations.some((v) => v.includes("serially"))).toBe(true);
+  });
+
+  it("mutation: dropping --coverage fails (the script no longer measures the suite)", () => {
+    const violations = coverageScriptViolations("vitest run --maxWorkers=1");
+    expect(violations.some((v) => v.includes("--coverage"))).toBe(true);
+  });
+
+  // F-073 tester boundaries: the semantic pin must tolerate benign script
+  // evolution and flag-spelling variants vitest's own parser accepts
+  // (live-probed on vitest 3.2.7: `--maxWorkers 1` and `--maxWorkers=1`
+  // both parse to 1; extra flags ride along). The invariant is the two
+  // properties, never the flag list — the churn PROP-56 removes.
+  it("boundary: extra benign flags and either maxWorkers spelling pass the semantic pin", () => {
+    expect(
+      coverageScriptViolations("vitest run --coverage --maxWorkers=1 --reporter=dot"),
+    ).toEqual([]);
+    expect(coverageScriptViolations("vitest run --coverage --maxWorkers 1")).toEqual([]);
   });
 
   it("the lockfile resolves vitest and @vitest/coverage-istanbul to the SAME version (matched, no mixed-versions warning)", () => {

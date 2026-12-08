@@ -668,36 +668,9 @@ describe("M5 stage checkpoint doc guards (F-053)", () => {
     }
   });
 
-  it("PROP-38: worktree AGENTS.md stays ≤12288 B of content (re-pinned 2026-12-05 for the F-063 ratification transcription; was PROP-40's ~10 KB budget)", () => {
-    // Measured on line-ending-normalized bytes: this checkout is LF, but
-    // core.autocrlf=true (no .gitattributes) rewrites the file to CRLF on a
-    // future checkout, inflating the raw disk size by one byte per line —
-    // the PROP-38 budget is about content, not checkout line endings.
-    // (AC 4's Get-Item measure on this LF checkout is the same number.)
-    // Normalization removes one byte (0x0D) per CRLF pair; the file carries
-    // no lone CRs.
-    // F-054 tester re-pin (2026-12-04): the original pin (≤7168 B, the
-    // F-053 checkpoint size) left 15 B of headroom, so the working
-    // agreement's mandatory dated amendment append could never fit — any
-    // entry breached it. The guard's own comment names the regrow path:
-    // PROP-40's ~10 KB threshold "applies only if the record regrows", and
-    // the record regrew with F-054's mandated AC-4 entry (7153 → 7463 B).
-    // Pinned at PROP-40's documented budget so the record stays appendable
-    // and the guard still bites (7.46 KB today; silent doubling fails).
-    // Flagged for gv-pm review. → features/F-054/test-report.md
-    // F-063 rework re-pin (2026-12-05): the PM's mandated transcription of
-    // the five F-063 ratifications could not fit the 183 B of headroom left
-    // at 10057 B (the F-054 precedent: re-pin when a mandated amendment
-    // append cannot fit). Re-pinned at 12 KB so M6's remaining features
-    // (F-064..F-066: proposals, E2E scenarios, m6 guide + stage-review
-    // entries) keep append room and the guard still bites (11.2 KB today;
-    // silent doubling fails). Flagged for gv-pm review.
-    // → features/F-063/build-report.md
-    const raw = readFileSync(new URL("AGENTS.md", repoRoot));
-    let crBytes = 0;
-    for (const byte of raw) if (byte === 13) crBytes += 1;
-    expect(raw.length - crBytes).toBeLessThanOrEqual(12288);
-  });
+  // The PROP-38 ≤12288 B byte cap became the structural regrowth guard
+  // (F-073, PROP-56): AGENTS.md may grow only via bounded amendment-record
+  // appends — see src/agents-regrowth-guard.test.ts.
 
   it("the five F-053 checkpoint entries (a)-(e) are present, dated 2026-12-04, and the F-046 entry's 'pending gv-pm review' state is resolved (AC 2, AC 3)", () => {
     // (a) F-046 ratification transcription; AC 3: a dated entry records it.
