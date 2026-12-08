@@ -357,4 +357,58 @@ describe("stub notifications (F-074, spec AC 1/2/3/4)", () => {
     });
     expect(await layer.offline.listRecords()).toHaveLength(0);
   });
+
+  it("preference rows are per-user: one account's toggles never leak into another's, same layer (tester addition, 2026-12-09)", async () => {
+    const layer = await signInAs(await layerWith(), GARDENER);
+    await layer.notifications.updateMyNotificationPreferences({
+      pushEnabled: true,
+    });
+    await layer.auth.signOut();
+    await signInAs(layer, LAWN);
+    const lawnView = await layer.notifications.getMyNotificationPreferences();
+    expect(lawnView).toMatchObject({
+      ok: true,
+      preferences: {
+        userId: LAWN,
+        pushEnabled: false,
+        teamQueuePush: false,
+        digestEnabled: false,
+      },
+    });
+    await layer.notifications.updateMyNotificationPreferences({
+      digestEnabled: true,
+    });
+    await layer.auth.signOut();
+    await signInAs(layer, GARDENER);
+    const gardenerView =
+      await layer.notifications.getMyNotificationPreferences();
+    expect(gardenerView).toMatchObject({
+      ok: true,
+      preferences: { userId: GARDENER, pushEnabled: true, digestEnabled: false },
+    });
+  });
+
+  it("returned records are copies: mutating a result never reaches the store (tester addition, 2026-12-09)", async () => {
+    const layer = await signInAs(await layerWith(), PM);
+    const saved = await layer.notifications.savePushSubscription(subscription());
+    if (!saved.ok) throw new Error("save failed");
+    saved.subscription.p256dh = "TAMPERED";
+    saved.subscription.endpoint = "https://evil.example/tampered";
+    const updated = await layer.notifications.updateMyNotificationPreferences({
+      pushEnabled: true,
+    });
+    if (!updated.ok) throw new Error("update failed");
+    updated.preferences.pushEnabled = false;
+    const listed = await layer.notifications.listMyPushSubscriptions();
+    if (!listed.ok) throw new Error("list failed");
+    expect(listed.subscriptions[0]?.p256dh).toBe(
+      "BOrnIslgT2d8M5KZ5G7lV1nI4A2cRlYYbUh6xcaKNR1K",
+    );
+    expect(listed.subscriptions[0]?.endpoint).toBe(
+      "https://fcm.googleapis.com/fcm/send/abc123",
+    );
+    const readBack = await layer.notifications.getMyNotificationPreferences();
+    if (!readBack.ok) throw new Error("read-back failed");
+    expect(readBack.preferences.pushEnabled).toBe(true);
+  });
 });

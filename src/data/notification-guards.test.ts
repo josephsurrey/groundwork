@@ -90,4 +90,15 @@ describe("migration 0009 guard (F-074 — the 0004/0007 schema-inspection preced
     expect(text).not.toMatch(/drop /);
     expect(text).not.toMatch(/alter table public\.\w+ add column/);
   });
+
+  it("scopes EVERY policy to the authenticated role (tester addition, 2026-12-09)", () => {
+    // A Postgres policy without an explicit `to` clause applies to PUBLIC —
+    // anon included. Nothing else in this guard would catch a policy whose
+    // `to authenticated` clause was dropped (the owner predicate alone does
+    // not re-scope the role), so the role target is pinned exactly: 8
+    // policies, 8 `to authenticated` clauses, no policy left unscoped.
+    const text = NOTIFICATIONS_SQL();
+    expect(text.match(/create policy "/g)?.length).toBe(8);
+    expect(text.match(/to authenticated/g)?.length).toBe(8);
+  });
 });

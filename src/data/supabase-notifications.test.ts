@@ -299,6 +299,24 @@ describe("supabase notifications adapter (F-074, mocked client)", () => {
     expect(result.subscription.createdAt).toBe("2026-12-09T09:00:00.000Z");
   });
 
+  it("a re-registration without the device hint clears the stored user_agent (tester addition, 2026-12-09 — the stub's clearing path, mirrored)", async () => {
+    const { layer, mock } = signedInLayer(pmSession(), {
+      subscriptionRows: [subscriptionRow()],
+    });
+    const result = await layer.notifications.savePushSubscription(
+      subscription({ userAgent: undefined }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(mock.subUpdate).toHaveBeenCalledTimes(1);
+    expect(mock.subUpdate.mock.calls[0]?.[0]).toEqual({
+      p256dh: "BOrnIslgT2d8M5KZ5G7lV1nI4A2cRlYYbUh6xcaKNR1K",
+      auth: "aBcDeFgHiJkLmNoPqRsTuV",
+      user_agent: null,
+    });
+    expect(result.subscription.userAgent).toBeUndefined();
+  });
+
   it("getMy reports the stored row, and the all-false defaults when none exists (§3)", async () => {
     const withRow = signedInLayer(pmSession(), {
       preferenceRows: [

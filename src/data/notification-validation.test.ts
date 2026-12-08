@@ -199,3 +199,88 @@ describe("validateNewPushSubscription (F-074)", () => {
     });
   });
 });
+
+describe("F-074 tester boundaries (2026-12-09) — exact caps and scheme edges", () => {
+  const VALID = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/abc123",
+    p256dh: "BOrnIslgT2d8M5KZ5G7lV1nI4A2cRlYYbUh6xcaKNR1K",
+    auth: "aBcDeFgHiJkLmNoPqRsTuV",
+    userAgent: "Mozilla/5.0 (iPhone)",
+  };
+
+  it("accepts values AT the caps — the refusals are strictly OVER them", () => {
+    // The refusal predicates are `length > CAP`, so a value exactly at the
+    // cap must pass (off-by-one would silently reject real subscriptions).
+    const prefix = "https://fcm.googleapis.com/";
+    const atEndpointCap = validateNewPushSubscription({
+      ...VALID,
+      endpoint: prefix + "a".repeat(PUSH_ENDPOINT_MAX_LENGTH - prefix.length),
+    });
+    expect(atEndpointCap).toEqual({
+      ok: true,
+      value: {
+        endpoint: prefix + "a".repeat(PUSH_ENDPOINT_MAX_LENGTH - prefix.length),
+        p256dh: VALID.p256dh,
+        auth: VALID.auth,
+        userAgent: VALID.userAgent,
+      },
+    });
+    expect(
+      validateNewPushSubscription({
+        ...VALID,
+        p256dh: "k".repeat(PUSH_KEY_MAX_LENGTH),
+        auth: "a".repeat(PUSH_KEY_MAX_LENGTH),
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateNewPushSubscription({
+        ...VALID,
+        userAgent: "M".repeat(USER_AGENT_MAX_LENGTH),
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("refuses non-https schemes that still parse as URLs (javascript:, ws:, data:)", () => {
+    // The URL-parse step must not become a bypass: a `javascript:` endpoint
+    // parses fine as a URL and must still die on the https check.
+    for (const endpoint of [
+      "javascript:alert(1)",
+      "ws://fcm.googleapis.com",
+      "data:text/plain,hi",
+    ]) {
+      expect(validateNewPushSubscription({ ...VALID, endpoint })).toEqual({
+        ok: false,
+        message: "The subscription endpoint must be a secure (https) URL",
+      });
+    }
+  });
+
+  it("accepts an uppercase HTTPS scheme (URL normalization is correct here)", () => {
+    const result = validateNewPushSubscription({
+      ...VALID,
+      endpoint: "HTTPS://fcm.googleapis.com/fcm/send/abc123",
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("refuses whitespace-only key material as missing, not as over-length", () => {
+    expect(
+      validateNewPushSubscription({ ...VALID, p256dh: "   " }),
+    ).toEqual({ ok: false, message: "The subscription key is missing" });
+    expect(
+      validateNewPushSubscription({ ...VALID, auth: "   " }),
+    ).toEqual({ ok: false, message: "The subscription auth secret is missing" });
+  });
+
+  it("refuses a null toggle (present but not coercible) instead of treating it as absent", () => {
+    // `null !== undefined`: the field IS provided, so the refusal — not the
+    // default — must win.
+    const result = validateNotificationPreferencesUpdate({
+      pushEnabled: null,
+    });
+    expect(result).toEqual({
+      ok: false,
+      message: "Choose on or off for push",
+    });
+  });
+});
