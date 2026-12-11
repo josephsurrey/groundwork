@@ -54,7 +54,7 @@ import { runAgentTurn, backoffMs, killAllChildren, sessionTokens } from "./lib/o
 import { ensureKeepAwake, stopKeepAwake } from "./lib/keepawake.mjs";
 import { runGates, gatesSummary, allGatesOk } from "./lib/gates.mjs";
 import { buildTokenReport, parseBreakerFirings, renderTokenReportSection } from "./lib/token-report.mjs";
-import { ensureWorktree, mergeApprovedFeature, pushOriginMain } from "./lib/worktree.mjs";
+import { ensureWorktree, mergeApprovedFeature, pushOriginMain, gitCmd } from "./lib/worktree.mjs";
 import {
   plannerPrompt,
   plannerQueueNudgePrompt,
@@ -135,6 +135,12 @@ setInterval(() => {
 // ---------------------------------------------------------------- state
 
 const statePath = join(config.state, "state.json");
+
+// A merge failure at an unchanged branch head is retried mechanically at most
+// this many times. After that the pipeline hard-stops with exact remediation
+// instead of re-running PM/gates/E2E or parking forever (the F-045 loop: 8
+// identical cycles on an uncommitted AGENTS.md amendment).
+const MAX_MERGE_ATTEMPTS = 3;
 
 function loadState() {
   return (
@@ -1171,6 +1177,20 @@ function parkVerdictLoop(agent, feature, kind, turns, context = {}) {
   logFn(`  verdict loop (${agent}/${id}): ${turns} consecutive ${kind} turns without a verdict — parked (F-057, PROP-36)`);
 }
 
+/**
+ * A verdict file only counts when it carries the decision field its agent was
+ * told to write. Shape is checked separately from the decision value so a
+ * malformed file (e.g. the tester-shaped pm-verdict.json F-075 looped on for
+ * 173 retries, 2026-12-11) is treated as "rewrite it", never as a REJECT.
+ */
+function testVerdictOk(verdict) {
+  return Boolean(verdict) && (verdict.verdict === "PASS" || verdict.verdict === "FAIL");
+}
+
+function pmVerdictOk(verdict) {
+  return Boolean(verdict) && (verdict.decision === "APPROVE" || verdict.decision === "REJECT" || verdict.decision === "ESCALATE");
+}
+
 /** Fetch the agent's verdict file, extracting it from the final message first. */
 export async function getVerdict(agent, feature, kind, finalMessage, context = {}) {
   const cfg = context.config ?? config;
@@ -1470,14 +1490,30 @@ async function runFeature(state, feature) {
       return false;
     }
 
+    if (!testVerdictOk(verdict)) {
+      feature.invalidVerdictCount = (feature.invalidVerdictCount ?? 0) + 1;
+      // Same pathology as F-075's PM loop: a malformed verdict cannot be
+      // fixed by re-prompting a session that never produced a valid one.
+      // Retire it so the retry starts from a bounded context.
+      if (feature.sessions?.testerSession) {
+        delete feature.sessions.testerSession;
+      }
+      saveQueue(queue);
+      if (feature.invalidVerdictCount >= (config.maxInvalidVerdicts ?? 3)) {
+        return exhaustRework(
+          feature,
+          `Tester wrote a malformed test-verdict.json ${feature.invalidVerdictCount} times (last verdict=${JSON.stringify(verdict.verdict)}; expected PASS/FAIL).`,
+        );
+      }
+      await halt(`Tester wrote an invalid verdict ("${verdict.verdict}") for ${feature.id}.`, "verdict-invalid");
+      return false;
+    }
+    feature.invalidVerdictCount = 0;
+
     if (verdict.verdict === "PASS") {
       feature.status = "pm";
       saveQueue(queue);
       break;
-    }
-    if (verdict.verdict !== "FAIL") {
-      await halt(`Tester wrote an invalid verdict ("${verdict.verdict}") for ${feature.id}.`, "verdict-invalid");
-      return false;
     }
     feature.reworks = (feature.reworks ?? 0) + 1;
     if (feature.reworks > config.maxReworks) {
@@ -1495,9 +1531,39 @@ async function runFeature(state, feature) {
   if (feature.status === "pm") {
     const humanApproval = readJsonIfExists(join(dir, "human-approval.json"));
     let verdict = readJsonIfExists(join(dir, "pm-verdict.json"));
-    if (verdict && humanApproval) {
+    const mergeRetryFile = join(dir, "merge-retry.json");
+    const mergeRetry = readJsonIfExists(mergeRetryFile);
+    const branchHead = gitCmd(config.tree, ["rev-parse", "--verify", `devteam/${feature.id}`]);
+    const headSha = branchHead.ok ? branchHead.out.trim() : "";
+    // A prior merge attempt failed while this exact branch head was already
+    // PM-approved. Re-running PM + gates + E2E against unchanged code is pure
+    // token burn (seen live: 8 identical PM cycles on F-045). Retry only the
+    // mechanical merge. A changed branch head invalidates the record, so real
+    // rework still goes through PM review.
+    const retryingMerge =
+      Boolean(verdict) &&
+      verdict.decision === "APPROVE" &&
+      verdict.humanReviewNeeded !== true &&
+      Boolean(mergeRetry?.branchHead) &&
+      mergeRetry.branchHead === headSha;
+    if (retryingMerge) {
+      log(`  PM APPROVE already on file for ${headSha.slice(0, 12)} — retrying the merge directly (no PM/gates/E2E re-run).`);
+    } else if (verdict && humanApproval && pmVerdictOk(verdict)) {
       log("  PM verdict already on file; human approval recorded — skipping PM re-run.");
     } else {
+      // A malformed verdict can never be approved, and re-firing the same PM
+      // session cannot fix it: the F-075 incident (2026-12-11) re-ran a 3.3M
+      // input-token PM session 173 times while the file never changed. Retire
+      // the session so the full review runs again with a fresh context.
+      if (verdict && !pmVerdictOk(verdict)) {
+        log(
+          `  pm-verdict.json has an invalid shape (decision=${JSON.stringify(verdict.decision)}) - retiring the PM session and re-reviewing in a fresh one.`,
+        );
+        if (feature.sessions?.pmSession) {
+          delete feature.sessions.pmSession;
+          saveQueue(queue);
+        }
+      }
       const result = await turn("pm", feature, pmPrompt(config, feature), null, "pm");
       if (!result.ok) return false;
       verdict = await getVerdict("pm", feature, "pm", result.text, { sessionId: result.sessionId });
@@ -1515,6 +1581,7 @@ async function runFeature(state, feature) {
         return exhaustRework(feature, `PM rejected ${feature.id} and the rework budget is exhausted. Rationale: ${verdict.rationale}`);
       }
       log(`  PM REJECT → builder rework #${feature.reworks}`);
+      rmSync(mergeRetryFile, { force: true }); // stale approval no longer matches the rework
       feature.status = "building";
       saveQueue(queue);
       return true; // continue processing this feature on the next pass
@@ -1538,14 +1605,24 @@ async function runFeature(state, feature) {
       }
     }
 
-    if (verdict.decision !== "APPROVE") {
+    if (!pmVerdictOk(verdict)) {
+      feature.invalidVerdictCount = (feature.invalidVerdictCount ?? 0) + 1;
+      saveQueue(queue);
+      if (feature.invalidVerdictCount >= (config.maxInvalidVerdicts ?? 3)) {
+        return exhaustRework(
+          feature,
+          `PM wrote a malformed pm-verdict.json ${feature.invalidVerdictCount} times (last decision=${JSON.stringify(verdict.decision)}; expected APPROVE/REJECT/ESCALATE).`,
+        );
+      }
       await halt(`PM wrote invalid decision "${verdict.decision}" for ${feature.id}.`, "verdict-invalid");
       return false;
     }
+    feature.invalidVerdictCount = 0;
+    saveQueue(queue);
 
     // APPROVE → orchestrator re-verifies gates mechanically, then merges.
     log("  PM APPROVE — orchestrator re-verifying gates before merge…");
-    if (config.verifyGatesOnApprove) {
+    if (!retryingMerge && config.verifyGatesOnApprove) {
       const gates = runGates(config.tree, "full");
       const summary = gatesSummary(gates);
       log(`  gate re-verification: ${summary.map((g) => `${g.name}=${g.ok ? "ok" : "FAIL"}`).join(", ")}`);
@@ -1558,7 +1635,7 @@ async function runFeature(state, feature) {
         return false;
       }
     }
-    if (config.e2eOnApprove && config.e2e?.enabled) {
+    if (!retryingMerge && config.e2eOnApprove && config.e2e?.enabled) {
       log("  running E2E suite before merge…");
       let e2e = await runE2eSuite();
       if (!e2e.ok) {
@@ -1614,9 +1691,54 @@ async function runFeature(state, feature) {
 
     const merge = mergeApprovedFeature(config, feature, log);
     if (!merge.ok) {
-      await halt(`Merge failed for ${feature.id}: ${merge.error}`, "merge-failed");
+      // A merge conflict is the builder's to resolve: the feature branch must
+      // absorb devteam/main. Route it back as a one-shot rework brief instead
+      // of halting and re-running the PM against the same conflict.
+      if (merge.code === "merge-conflict") {
+        const reason = `The orchestrator could not merge devteam/${feature.id} into devteam/main (conflict aborted):\n\n${merge.error}\n\nMerge devteam/main into devteam/${feature.id}, resolve every conflict, keep the feature's behavior intact, run the gates, commit, and report what you resolved. Do not drop or weaken feature work to make the merge clean.`;
+        writeJsonAtomic(join(dir, "rework-brief.json"), {
+          reason,
+          source: "merge conflict (mechanical merge)",
+          at: new Date().toISOString(),
+        });
+        feature.reworks = (feature.reworks ?? 0) + 1;
+        rmSync(mergeRetryFile, { force: true });
+        if (feature.reworks > config.maxReworks) {
+          return exhaustRework(feature, `Merge conflicts with devteam/main could not be resolved within ${config.maxReworks} rework cycles. Last conflict: ${String(merge.error).slice(0, 400)}`);
+        }
+        feature.status = "building";
+        saveQueue(queue);
+        log(`  merge conflict -> builder rework #${feature.reworks} (brief written)`);
+        return true;
+      }
+
+      // Dirty-worktree / infrastructure failure: count attempts at this exact
+      // branch head. After MAX_MERGE_ATTEMPTS, stop automatic retries and
+      // hard-stop with the exact paths and remediation instead of looping.
+      const headCheck = gitCmd(config.tree, ["rev-parse", "--verify", `devteam/${feature.id}`]);
+      const headNow = headCheck.ok ? headCheck.out.trim() : headSha;
+      const priorAttempts = mergeRetry && mergeRetry.branchHead === headNow ? mergeRetry.attempts ?? 0 : 0;
+      const attempts = priorAttempts + 1;
+      writeJsonAtomic(mergeRetryFile, {
+        feature: feature.id,
+        branchHead: headNow,
+        attempts,
+        code: merge.code ?? "merge-failed",
+        dirty: merge.dirty ?? [],
+        error: merge.error,
+        at: new Date().toISOString(),
+      });
+      if (attempts >= MAX_MERGE_ATTEMPTS) {
+        await halt(
+          `Merge blocked for ${feature.id} after ${attempts} attempts at unchanged branch ${headNow.slice(0, 12)}:\n\n${merge.error}\n\nThe orchestrator stopped automatic retries because the same failure reproduced without the branch changing. Resolve the listed paths (commit, stash, or remove them) or fix the merge, then resume with: node scripts/run.mjs --resume`,
+          "merge-blocked",
+        );
+        return false;
+      }
+      await halt(`Merge failed for ${feature.id} (attempt ${attempts}/${MAX_MERGE_ATTEMPTS}): ${merge.error}`, "merge-failed");
       return false;
     }
+    rmSync(mergeRetryFile, { force: true });
     // Post-merge backup push (carried over from the source machinery) — the
     // work only reaching GitHub when the human remembers to promote it was
     // why origin sat 5 days stale. Best-effort; never blocks the pipeline.
@@ -1865,7 +1987,7 @@ async function main() {
       // Genuine hard stops only: credentials a human must supply, or a PM
       // escalation the PM explicitly reserved for the human (hard-stop list,
       // human directive 2026-11-05).
-      const hardStop = kind === "auth" || kind === "pm-escalate";
+      const hardStop = kind === "auth" || kind === "pm-escalate" || kind === "merge-blocked";
       if (hardStop) {
         log(`Halted (${kind}) — hard stop, waiting for the human. Reason: ${reason}`);
         return;
@@ -2032,27 +2154,30 @@ async function main() {
     releaseLock(config);
     heartbeat(config, { action: "idle" });
   }
-  // Exit PROMPTLY. Merely returning from main() leaves the process hanging on
-  // leaked handles (surviving child pipes, undrained streams) with an idle
-  // heartbeat — seen live 2026-11-08: 17 min hung after a planner halt, and a
-  // 5h25m hang was only ended by the 2h watchdog on 2026-11-06. During the
-  // hang run.cmd cannot restart the pipeline, which reads as "the dev team is
-  // idle". process.exit() runs the exit handlers (killAllChildren,
-  // stopKeepAwake) synchronously; run.cmd then restarts the loop within 60 s.
-  process.exit(0);
 }
 
 // Run the orchestrator only when executed directly. Importing run.mjs (e.g.
 // test-deploy-hook.mjs exercising runDeployStep) must not start a pipeline —
 // this guard is the minimum needed to keep run.mjs importable without side
 // effects; behavior when run as a script is unchanged.
+// Exit PROMPTLY once main() resolves — including every early `return` inside
+// main (parked, hard-stop, status/approve/reject paths). A `return` inside the
+// body's try block skips any code after the try/finally, so the old
+// process.exit(0) there was unreachable on exactly the parked paths that need
+// the wrapper to restart the loop. Merely returning instead leaves the process
+// hanging on leaked handles (child pipes, keep-awake helper) with an idle
+// heartbeat — seen live 2026-11-08 and again 2026-12-03. process.exit() runs
+// the exit handlers (killAllChildren, stopKeepAwake) synchronously; run.cmd
+// then restarts the loop within 60 s.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((err) => {
-    logLine(config, `[run] FATAL unhandled: ${err?.stack ?? err}`);
-    killAllChildren();
-    releaseLock(config);
-    process.exit(1);
-  });
+  main()
+    .then(() => process.exit(0))
+    .catch((err) => {
+      logLine(config, `[run] FATAL unhandled: ${err?.stack ?? err}`);
+      killAllChildren();
+      releaseLock(config);
+      process.exit(1);
+    });
 }
 
 process.on("exit", () => {

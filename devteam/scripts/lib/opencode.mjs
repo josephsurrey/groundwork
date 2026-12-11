@@ -45,6 +45,11 @@ export function classifyError(text, exitCode) {
   return "unknown";
 }
 
+/** Quote one argv token for cmd.exe's command line. */
+function quoteForCmd(arg) {
+  return /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
+}
+
 export function backoffMs(config, errorClass, level) {
   const b = config.backoff ?? {};
   if (errorClass === "rate_limit") {
@@ -235,9 +240,18 @@ export function runAgentTurn(options) {
   if (modelId) args.push("--model", modelId);
 
   return new Promise((resolve) => {
-    const child = spawn("cmd", ["/c", ...args], {
+    // The process command line must carry the project path: the key-manager
+    // dashboard matches team processes by command line, and a bare
+    // `opencode run ...` is invisible to it (an orphaned agent session could
+    // then never be found or stopped). Build ONE cmd command string: passing
+    // `cd /d "..." &&` as a separate argv element made Node escape the inner
+    // quotes as `\"`, which cmd.exe rejects with "The filename, directory
+    // name, or volume label syntax is incorrect." (overnight halt 2026-12-01).
+    const command = `cd /d ${quoteForCmd(config.tree)} && ${args.map(quoteForCmd).join(" ")}`;
+    const child = spawn("cmd", ["/c", command], {
       cwd: config.tree,
       windowsHide: true,
+      windowsVerbatimArguments: true,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, GV_DEVTEAM_HEADLESS: "1" },
     });
