@@ -26,10 +26,16 @@
   "inactivityTimeoutMs": 1500000,
 
   "maxReworks": 4,
+  "maxInvalidVerdicts": 3,
   "maxFeaturesPerRun": 0,
 
   "optimizerTokenBudget": 20000000,
   "tokenHeavyTurnInput": 2500000,
+  "sessionInputBreaker": {
+    "builder": 3000000,
+    "tester": 3000000,
+    "pm": 1000000
+  },
   "plannerBlockedParkMs": 600000,
   "quotaParkMs": 600000,
 

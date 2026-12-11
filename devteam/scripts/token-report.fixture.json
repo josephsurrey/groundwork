@@ -1,0 +1,137 @@
+[
+  {
+    "at": "2026-12-02T09:00:00.000Z",
+    "agent": "builder",
+    "feature": "F-045",
+    "phase": "build",
+    "input": 1500000,
+    "output": 20000,
+    "reasoning": 8000
+  },
+  {
+    "at": "2026-12-02T10:00:00.000Z",
+    "agent": "builder",
+    "feature": "F-045",
+    "phase": "build",
+    "input": 1800000,
+    "output": 22000,
+    "reasoning": 9000
+  },
+  {
+    "at": "2026-12-02T11:00:00.000Z",
+    "agent": "tester",
+    "feature": "F-045",
+    "phase": "test",
+    "input": 900000,
+    "output": 15000,
+    "reasoning": 6000
+  },
+  {
+    "at": "2026-12-02T12:00:00.000Z",
+    "agent": "pm",
+    "feature": "F-045",
+    "phase": "pm",
+    "input": 700000,
+    "output": 10000,
+    "reasoning": 4000
+  },
+  {
+    "at": "2026-12-02T13:00:00.000Z",
+    "agent": "pm",
+    "feature": "F-045",
+    "phase": "pm-nudge",
+    "input": 650000,
+    "output": 9000,
+    "reasoning": 3000
+  },
+  {
+    "at": "2026-12-02T14:00:00.000Z",
+    "agent": "optimizer",
+    "feature": "(repo)",
+    "phase": "optimize",
+    "input": 300000,
+    "output": 5000,
+    "reasoning": 2000
+  },
+  {
+    "at": "2026-12-03T09:00:00.000Z",
+    "agent": "builder",
+    "feature": "F-046",
+    "phase": "build",
+    "input": 3200000,
+    "output": 40000,
+    "reasoning": 18000
+  },
+  {
+    "at": "2026-12-03T10:00:00.000Z",
+    "agent": "builder",
+    "feature": "F-046",
+    "phase": "build",
+    "input": 1000000,
+    "output": 12000,
+    "reasoning": 5000
+  },
+  {
+    "at": "2026-12-03T11:00:00.000Z",
+    "agent": "tester",
+    "feature": "F-046",
+    "phase": "test",
+    "input": 1100000,
+    "output": 14000,
+    "reasoning": 6000
+  },
+  {
+    "at": "2026-12-03T12:00:00.000Z",
+    "agent": "pm",
+    "feature": "F-047",
+    "phase": "pm",
+    "input": 800000,
+    "output": 11000,
+    "reasoning": 4000
+  },
+  {
+    "at": "2026-12-03T12:30:00.000Z",
+    "agent": "pm",
+    "feature": "F-047",
+    "phase": "pm-nudge",
+    "input": 800000,
+    "output": 11000,
+    "reasoning": 4000
+  },
+  {
+    "at": "2026-12-03T13:00:00.000Z",
+    "agent": "tester",
+    "feature": "F-046",
+    "phase": "test-nudge",
+    "input": 1050000,
+    "output": 13000,
+    "reasoning": 5000
+  },
+  {
+    "at": "2026-12-03T14:00:00.000Z",
+    "agent": "builder",
+    "feature": "F-047",
+    "phase": "build",
+    "input": 3500000,
+    "output": 45000,
+    "reasoning": 20000
+  },
+  {
+    "at": "2026-12-03T15:00:00.000Z",
+    "agent": "pm",
+    "feature": "F-047",
+    "phase": "pm",
+    "input": 1200000,
+    "output": 16000,
+    "reasoning": 7000
+  },
+  {
+    "at": "2026-12-03T16:00:00.000Z",
+    "agent": "builder",
+    "feature": "F-045",
+    "phase": "build",
+    "input": 1900000,
+    "output": 25000,
+    "reasoning": 10000
+  }
+]
