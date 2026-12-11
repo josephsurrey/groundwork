@@ -7,6 +7,9 @@ import {
   isExcludedRequestUrl,
   networkFirstNavigation,
   normalizeStoredResponse,
+  pushClickTargetUrl,
+  pushPayloadToNotification,
+  sanitizePushRoute,
 } from "./sw-core";
 
 // F-034: unit behavior tests for the service worker body (src/sw-core.ts).
@@ -102,7 +105,14 @@ function makeHost(origin = ORIGIN) {
       handlers.set(type, listener);
     },
     skipWaiting: vi.fn(async () => undefined),
-    clients: { claim: vi.fn(async () => undefined) },
+    // F-076: the push events render through registration.showNotification
+    // and steer window clients (matchAll/openWindow) — mocks per test.
+    registration: { showNotification: vi.fn(async () => undefined) },
+    clients: {
+      claim: vi.fn(async () => undefined),
+      matchAll: vi.fn(async () => []),
+      openWindow: vi.fn(async () => undefined),
+    },
     location: { origin },
   };
   return { host, handlers };
@@ -540,5 +550,233 @@ describe("sw-core normalizeStoredResponse (F-034)", () => {
     const stored = await normalizeStoredResponse(plain);
     expect(stored.headers.get("content-type")).toBe("text/javascript");
     expect(await stored.text()).toBe("body");
+  });
+});
+
+describe("sw-core pushPayloadToNotification (F-076 AC 1)", () => {
+  it("maps a well-formed payload: title, body, tag from the taskId, and the route in data", () => {
+    const shape = pushPayloadToNotification(
+      JSON.stringify({
+        title: "Task assigned to you",
+        body: "Trim the hedge",
+        taskId: "task-0001",
+        route: "#/task/task-0001",
+      }),
+    );
+    expect(shape.title).toBe("Task assigned to you");
+    expect(shape.options.body).toBe("Trim the hedge");
+    expect(shape.options.tag).toBe("task-0001");
+    expect(shape.options.data).toEqual({
+      taskId: "task-0001",
+      route: "#/task/task-0001",
+    });
+  });
+
+  it.each([
+    ["not json at all"],
+    ["[1,2,3]"],
+    ["42"],
+    ["null"],
+    ['"a bare string"'],
+    [""],
+    [JSON.stringify({ title: 7, body: false, taskId: {}, route: [] })],
+    [JSON.stringify({ title: "   ", body: "", taskId: null, route: "" })],
+  ])("malformed payload (%j) yields the safe fallback options and never throws", (raw) => {
+    const shape = pushPayloadToNotification(raw);
+    expect(shape.title).toBe("Groundwork");
+    expect(shape.options.body).toBe("New update from Groundwork");
+    expect(shape.options.tag).toBe("groundwork");
+    expect(shape.options.data).toEqual({ taskId: null, route: "#/" });
+  });
+
+  it("a payload with only some fields falls back per field", () => {
+    const shape = pushPayloadToNotification(
+      JSON.stringify({ title: "Task assigned to you", route: "#/task/t9" }),
+    );
+    expect(shape.title).toBe("Task assigned to you");
+    expect(shape.options.body).toBe("New update from Groundwork");
+    expect(shape.options.tag).toBe("groundwork");
+    expect(shape.options.data).toEqual({ taskId: null, route: "#/task/t9" });
+  });
+
+  it("null/undefined data is the fallback path (the push event carried nothing readable)", () => {
+    expect(pushPayloadToNotification(null).title).toBe("Groundwork");
+    expect(pushPayloadToNotification(undefined).options.body).toBe(
+      "New update from Groundwork",
+    );
+  });
+});
+
+describe("sw-core push route sanitization (F-076)", () => {
+  it("only same-origin hash routes survive; anything else falls back to the root", () => {
+    expect(sanitizePushRoute("#/task/task-0001")).toBe("#/task/task-0001");
+    expect(sanitizePushRoute("#/board")).toBe("#/board");
+    expect(sanitizePushRoute("https://evil.example.test/phish")).toBe("#/");
+    expect(sanitizePushRoute("/absolute/path")).toBe("#/");
+    expect(sanitizePushRoute("")).toBe("#/");
+  });
+
+  it("the click target URL resolves the sanitized route against the worker's origin", () => {
+    expect(
+      pushClickTargetUrl("#/task/task-0001", "http://127.0.0.1:4173"),
+    ).toBe("http://127.0.0.1:4173/#/task/task-0001");
+    // An off-origin route in a push payload can never steer the worker.
+    expect(
+      pushClickTargetUrl("https://evil.example.test/", "http://127.0.0.1:4173"),
+    ).toBe("http://127.0.0.1:4173/#/");
+  });
+});
+
+describe("sw-core push + notificationclick events (F-076 deliverable 1)", () => {
+  async function firePush(
+    handlers: Map<string, (event: unknown) => void>,
+    data: { text(): Promise<string> } | null,
+  ) {
+    const pending: Array<Promise<unknown>> = [];
+    handlers.get("push")?.({
+      data,
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    });
+    await Promise.all(pending);
+  }
+
+  async function fireClick(
+    handlers: Map<string, (event: unknown) => void>,
+    notification: { close(): void; data?: unknown },
+  ) {
+    const pending: Array<Promise<unknown>> = [];
+    handlers.get("notificationclick")?.({
+      notification,
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    });
+    await Promise.all(pending);
+  }
+
+  function makeWindow(url: string, withNavigate = true) {
+    return {
+      url,
+      focus: vi.fn(async () => undefined),
+      navigate: withNavigate ? vi.fn(async () => undefined) : undefined,
+    };
+  }
+
+  it("a push event renders the shaped notification through registration.showNotification", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    await firePush(handlers, {
+      text: async () =>
+        JSON.stringify({
+          title: "Task assigned to you",
+          body: "Trim the hedge",
+          taskId: "task-0001",
+          route: "#/task/task-0001",
+        }),
+    });
+    expect(host.registration.showNotification).toHaveBeenCalledWith(
+      "Task assigned to you",
+      {
+        body: "Trim the hedge",
+        tag: "task-0001",
+        data: { taskId: "task-0001", route: "#/task/task-0001" },
+      },
+    );
+  });
+
+  it("a push event with unreadable data still renders the fallback notification (no throw)", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    await firePush(handlers, null);
+    expect(host.registration.showNotification).toHaveBeenCalledWith(
+      "Groundwork",
+      {
+        body: "New update from Groundwork",
+        tag: "groundwork",
+        data: { taskId: null, route: "#/" },
+      },
+    );
+  });
+
+  it("a push event whose text() rejects falls back — a broken payload never breaks the worker", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    await firePush(handlers, {
+      text: async () => {
+        throw new Error("stream gone");
+      },
+    });
+    expect(host.registration.showNotification).toHaveBeenCalledWith(
+      "Groundwork",
+      expect.objectContaining({ body: "New update from Groundwork" }),
+    );
+  });
+
+  it("a click focuses an existing window and steers it to the task route", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    const window = makeWindow("http://127.0.0.1:4173/#/board");
+    host.clients.matchAll = vi.fn(async () => [window]);
+    const close = vi.fn();
+    await fireClick(handlers, {
+      close,
+      data: { taskId: "task-0001", route: "#/task/task-0001" },
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(window.focus).toHaveBeenCalledTimes(1);
+    expect(window.navigate).toHaveBeenCalledWith(
+      "http://127.0.0.1:4173/#/task/task-0001",
+    );
+    expect(host.clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it("a click on a window already at the route focuses without navigating", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    const target = "http://127.0.0.1:4173/#/task/task-0001";
+    const window = makeWindow(target);
+    host.clients.matchAll = vi.fn(async () => [window]);
+    await fireClick(handlers, {
+      close: vi.fn(),
+      data: { taskId: "task-0001", route: "#/task/task-0001" },
+    });
+    expect(window.focus).toHaveBeenCalledTimes(1);
+    expect(window.navigate).not.toHaveBeenCalled();
+  });
+
+  it("a window without navigate (older browsers) is focused only — no throw", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    const window = makeWindow("http://127.0.0.1:4173/#/board", false);
+    host.clients.matchAll = vi.fn(async () => [window]);
+    await fireClick(handlers, {
+      close: vi.fn(),
+      data: { taskId: "task-0001", route: "#/task/task-0001" },
+    });
+    expect(window.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("a click with no open window opens one at the route", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    host.clients.matchAll = vi.fn(async () => []);
+    await fireClick(handlers, {
+      close: vi.fn(),
+      data: { taskId: "task-0001", route: "#/task/task-0001" },
+    });
+    expect(host.clients.openWindow).toHaveBeenCalledWith(
+      "http://127.0.0.1:4173/#/task/task-0001",
+    );
+  });
+
+  it("a click whose payload data is malformed or off-origin lands on the app root", async () => {
+    const { host, handlers } = makeHost();
+    bindServiceWorker(host as SwScope, { cacheName: CACHE_NAME, precache: [] });
+    host.clients.matchAll = vi.fn(async () => []);
+    await fireClick(handlers, {
+      close: vi.fn(),
+      data: { route: "https://evil.example.test/phish" },
+    });
+    expect(host.clients.openWindow).toHaveBeenCalledWith(
+      "http://127.0.0.1:4173/#/",
+    );
   });
 });

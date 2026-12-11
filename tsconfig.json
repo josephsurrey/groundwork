@@ -15,5 +15,5 @@
     "noEmit": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "scripts/vite-plugin-sw.ts", "vite.config.ts", "supabase/functions/create-staff/handler.ts", "supabase/functions/create-staff/handler.test.ts"]
+  "include": ["src", "scripts/vite-plugin-sw.ts", "vite.config.ts", "supabase/functions/create-staff/handler.ts", "supabase/functions/create-staff/handler.test.ts", "supabase/functions/notify-assignment/handler.ts", "supabase/functions/notify-assignment/handler.test.ts"]
 }
