@@ -80,6 +80,7 @@ describe("route table (F-008)", () => {
       ["board", "board"],
       ["map", "map"],
       ["schedules", "schedules"],
+      ["settings", "settings"],
     ];
     for (const [routeName, expectedRoute] of declared) {
       expect(resolveRoute(ROUTE_HASHES[routeName])).toBe(expectedRoute);

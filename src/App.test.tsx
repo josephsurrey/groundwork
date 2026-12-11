@@ -244,6 +244,40 @@ it("routes #/schedules to the schedules screen for any signed-in staff member (F
   expect(screen.getByTestId("schedules-screen")).toBeDefined();
 });
 
+it("shows the Settings nav link to every signed-in role (F-075)", async () => {
+  await signInAs("gardener@groundwork.test");
+  expect(screen.getByTestId("nav-settings")).toBeDefined();
+
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  expect(screen.getByTestId("nav-settings")).toBeDefined();
+
+  resetBetween();
+  await signInAs("pm@groundwork.test");
+  expect(screen.getByTestId("nav-settings")).toBeDefined();
+});
+
+it("routes #/settings to the settings screen for any signed-in staff member (F-075)", async () => {
+  await signInAs("gardener@groundwork.test");
+  fireEvent.click(screen.getByTestId("nav-settings"));
+  await screen.findByRole("heading", { level: 1, name: "Settings" });
+  expect(screen.getByTestId("settings-screen")).toBeDefined();
+  // Staff-wide: a direct deep link works the same as the nav link.
+  resetBetween();
+  await signInAs("lawn@groundwork.test");
+  window.location.hash = "#/settings";
+  await screen.findByRole("heading", { level: 1, name: "Settings" });
+  expect(screen.getByTestId("settings-screen")).toBeDefined();
+});
+
+it("gates #/settings behind sign-in like every other route (F-075)", async () => {
+  window.location.hash = "#/settings";
+  render(<App />);
+  await screen.findByTestId("login-screen");
+  expect(screen.queryByTestId("settings-screen")).toBeNull();
+  expect(screen.queryByTestId("signed-in-home")).toBeNull();
+});
+
 it("gates #/schedules behind sign-in like every other route (F-063)", async () => {
   window.location.hash = "#/schedules";
   render(<App />);

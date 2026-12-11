@@ -760,3 +760,60 @@ nav[aria-label="Primary"] a {
 [data-testid="map-screen"] li p {
   margin: 0.25rem 0 0;
 }
+
+/* Settings (F-075): per-user notification toggles — plain rows, 44px tap
+ * targets in wrapping rows (the F-017 no-horizontal-overflow mechanism). */
+[data-testid="settings-screen"] {
+  border: 1px solid #1a1a1a;
+  padding: 1rem;
+}
+
+[data-testid="settings-screen"] h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+[data-testid="settings-screen"] p {
+  margin: 0 0 0.25rem;
+}
+
+[data-testid="settings-screen"] fieldset {
+  margin: 0 0 1rem;
+  padding: 0.5rem;
+  border: 1px solid #1a1a1a;
+}
+
+[data-testid="settings-screen"] fieldset legend {
+  padding: 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="settings-screen"] [data-testid="settings-row-push"],
+[data-testid="settings-screen"] [data-testid="settings-row-team-queue"],
+[data-testid="settings-screen"] [data-testid="settings-row-digest"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0.75rem 0 0;
+}
+
+[data-testid="settings-screen"] input[type="checkbox"] {
+  display: inline-block;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin: 0;
+  accent-color: #1a1a1a;
+}
+
+[data-testid="settings-screen"] label {
+  display: inline-block;
+  margin: 0 0.75rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
