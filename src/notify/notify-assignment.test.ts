@@ -305,3 +305,64 @@ describe("sendNotificationEvent: no VAPID configured (AC 3's recorded skip)", ()
     expect(fixture.log).not.toHaveBeenCalled();
   });
 });
+
+// Tester adversarial additions (gv-tester, F-076): failure-isolation corners
+// the builder's suite did not pin — a sender that throws SYNCHRONOUSLY (not
+// a rejected promise), a prune whose delete itself fails, and cross-recipient
+// isolation when one recipient's subscription is gone.
+describe("tester additions: send-path failure corners (F-076)", () => {
+  it("a sender that throws SYNCHRONOUSLY (not a rejected promise) is caught - no throw escapes the dispatcher", async () => {
+    const fixture = makeDeps({
+      subscriptions: [makeSubscription("sub-1", GARDENER)],
+    });
+    // A plain (non-async) function that throws: the await must still route
+    // the throw into the report, not out of sendNotificationEvent.
+    fixture.deps.sender = {
+      send: () => {
+        throw new Error("sync boom");
+      },
+    };
+    const report = await sendNotificationEvent(assignment, fixture.deps);
+    expect(report.sent).toBe(0);
+    expect(report.errors).toEqual(["sync boom"]);
+    expect(fixture.log).toHaveBeenCalledWith("sync boom");
+    // Not pruned: a sync throw carries no HTTP status.
+    expect(report.pruned).toEqual([]);
+    expect(await fixture.deps.listSubscriptions(GARDENER)).toHaveLength(1);
+  });
+
+  it("a prune whose deleteSubscription rejects is recorded as an error - no throw, no phantom prune, the row stays", async () => {
+    const fixture = makeDeps({
+      subscriptions: [makeSubscription("sub-stuck", GARDENER)],
+      senderOutcomes: [{ ok: false, statusCode: 410, message: "gone" }],
+    });
+    fixture.deps.deleteSubscription = async () => {
+      throw new Error("delete failed");
+    };
+    const report = await sendNotificationEvent(assignment, fixture.deps);
+    expect(report.pruned).toEqual([]); // the prune did NOT complete
+    expect(report.errors).toEqual(["delete failed"]);
+    expect(fixture.log).toHaveBeenCalledWith("delete failed");
+    expect(await fixture.deps.listSubscriptions(GARDENER)).toHaveLength(1);
+  });
+
+  it("one recipient's 404 prune does not stop the next recipient's send (cross-recipient isolation)", async () => {
+    const fixture = makeDeps({
+      subscriptions: [
+        makeSubscription("sub-gone", GARDENER),
+        makeSubscription("sub-lawn", LAWN),
+      ],
+      senderOutcomes: [{ ok: false, statusCode: 404, message: "gone" }],
+    });
+    const event: NotifyPushEvent = {
+      ...assignment,
+      recipients: [GARDENER, LAWN],
+    };
+    const report = await sendNotificationEvent(event, fixture.deps);
+    expect(report.pruned).toEqual(["sub-gone"]);
+    expect(report.sent).toBe(1);
+    expect(report.errors).toEqual([]);
+    expect(await fixture.deps.listSubscriptions(GARDENER)).toHaveLength(0);
+    expect(await fixture.deps.listSubscriptions(LAWN)).toHaveLength(1);
+  });
+});

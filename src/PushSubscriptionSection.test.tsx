@@ -63,9 +63,10 @@ function observedBrowserPush(
   return { adapter, calls };
 }
 
-/** A scripted adapter for the capability paths the stub double can't take. */
+/** A scripted adapter for the capability paths the stub double can't take.
+ * Any member may be overridden (gv-tester F-076: the subscribe-failure path). */
 function scriptedAdapter(
-  overrides: Partial<Pick<BrowserPushAdapter, "capability">> = {},
+  overrides: Partial<BrowserPushAdapter> = {},
 ): BrowserPushAdapter {
   return {
     capability: () => "ready",
@@ -314,5 +315,65 @@ describe("push subscription section (F-076 AC 2)", () => {
     expect(await screen.findByTestId("push-disable-button")).toBeDefined();
     expect(calls.subscribe).toBe(1);
     expect(saves).toBe(1);
+  });
+});
+
+// Tester adversarial additions (gv-tester, F-076): the enable flow's
+// rejection paths the builder's suite did not pin — the seam save and the
+// browser subscribe THROWING (vs returning !ok), landing in the catch that
+// must render the error and leave the device off with no seam write.
+describe("push subscription section - tester additions (F-076)", () => {
+  it("a THROWING seam save is caught: the error renders and the device stays off (no faked on-state)", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "gardener@groundwork.test");
+    const { adapter, calls } = observedBrowserPush();
+    const notifications: GroundworkNotifications = {
+      ...stub.notifications,
+      async savePushSubscription() {
+        throw new Error("seam storage exploded");
+      },
+    };
+    render(
+      <PushSubscriptionSection
+        notifications={notifications}
+        browserPush={adapter}
+        vapidPublicKey="stub-vapid-public-key"
+      />,
+    );
+    await screen.findByTestId("push-subscription-status");
+    fireEvent.click(screen.getByTestId("push-enable-button"));
+    const status = await screen.findByTestId("push-subscription-status");
+    expect(status.textContent).toBe("seam storage exploded");
+    // The affordance returns to enable: busy released, still not subscribed.
+    expect(screen.getByTestId("push-enable-button")).toBeDefined();
+    expect(screen.queryByTestId("push-disable-button")).toBeNull();
+    expect(calls.subscribe).toBe(1);
+    expect(calls.requestPermission).toBe(1);
+  });
+
+  it("a subscribe failure after granted permission is caught: the error renders and NO seam write happens", async () => {
+    const stub = createStubData();
+    await makeSession(stub, "gardener@groundwork.test");
+    const { notifications, calls } = spyNotifications(stub);
+    const adapter = scriptedAdapter({
+      subscribe: async () => {
+        throw new Error("push service unreachable");
+      },
+    });
+    render(
+      <PushSubscriptionSection
+        notifications={notifications}
+        browserPush={adapter}
+        vapidPublicKey="stub-vapid-public-key"
+      />,
+    );
+    await screen.findByTestId("push-subscription-status");
+    fireEvent.click(screen.getByTestId("push-enable-button"));
+    const status = await screen.findByTestId("push-subscription-status");
+    expect(status.textContent).toBe("push service unreachable");
+    expect(screen.getByTestId("push-enable-button")).toBeDefined();
+    expect(screen.queryByTestId("push-disable-button")).toBeNull();
+    expect(calls.saves).toBe(0);
+    expect(calls.deletes).toBe(0);
   });
 });
