@@ -174,7 +174,12 @@ export async function handleDailyDigestRequest(
         401,
       );
     }
-    if (roleOf(user) !== PROPERTY_MANAGER_ROLE) {
+    // Amendment 2026-11-30: the caller's role comes from app_metadata ONLY —
+    // user_metadata is self-editable, so it can never authorize a privileged
+    // action (the create-staff caller-gate rule; roleOf's display fallback is
+    // for mapping, never for this gate).
+    const appMetadata = user.app_metadata ?? {};
+    if (appMetadata.role !== PROPERTY_MANAGER_ROLE) {
       return json(
         {
           ok: false,

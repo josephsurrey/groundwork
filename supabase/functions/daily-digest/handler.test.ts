@@ -487,3 +487,51 @@ describe("daily-digest identity normalization (F-077 tester, F-025 convention)",
     expect(sender.seen[0].to).toBe("pm@groundwork.test");
   });
 });
+
+describe("daily-digest caller authorization (F-077 tester, Amendment 2026-11-30)", () => {
+  // create-staff's caller gate reads app_metadata ONLY: user_metadata is
+  // self-editable by the signed-in user (Supabase self-service profile
+  // update), so it can never authorize a privileged action. The digest
+  // handler's 403 gate used roleOf()'s display fallback (app_metadata.role
+  // ?? user_metadata.role), so a caller whose app_metadata.role is UNSET
+  // could pass the PM gate by self-setting user_metadata.role — the exact
+  // escalation the amendment forbids. The test path pins app_metadata-only.
+
+  function testPost(auth: string): Request {
+    return new Request("https://fn.test/daily-digest", {
+      method: "POST",
+      headers: { Authorization: auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "test" }),
+    });
+  }
+
+  it("a caller with NO app_metadata.role who self-sets user_metadata.role is 403 — the gate is app_metadata-only", async () => {
+    const { admin } = makeAdmin({
+      preferenceRows: [{ user_id: "gardener@groundwork.test", digest_enabled: true }],
+      taskRows: BASE_TASK_ROWS,
+    });
+    admin.auth.getUser = vi.fn(async () => ({
+      data: {
+        user: {
+          id: "gardener@groundwork.test",
+          email: "gardener@groundwork.test",
+          app_metadata: {},
+          user_metadata: { role: "property-manager" },
+        },
+      },
+      error: null,
+    }));
+    const sender = captureSender();
+    const deps = makeDeps(admin, {
+      env: { SUPABASE_ADMIN_KEY: "test-only-service-role", RESEND_API_KEY: "test-only-not-a-secret" },
+      sender,
+      now: () => `${TODAY}T08:00:00.000Z`,
+    });
+    const response = await handleDailyDigestRequest(testPost("Bearer staff-jwt"), deps);
+    expect(response.status).toBe(403);
+    const body = (await response.json()) as { ok: boolean; reason: string };
+    expect(body.ok).toBe(false);
+    expect(body.reason).toBe("unauthorized");
+    expect(sender.seen).toHaveLength(0);
+  });
+});
