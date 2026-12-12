@@ -112,6 +112,28 @@ export type SwFetchEvent = {
   respondWith: (response: Promise<Response> | Response) => void;
 };
 
+/**
+ * F-076 push events (the same minimal-sliver approach): the push payload
+ * arrives as event data text (the send-path's JSON), and a click carries
+ * the notification's data bag back to the worker.
+ */
+export type SwPushEvent = {
+  data: { text(): Promise<string> } | null;
+  waitUntil: (promise: Promise<unknown>) => void;
+};
+
+export type SwNotificationClickEvent = {
+  notification: { close(): void; data?: unknown };
+  waitUntil: (promise: Promise<unknown>) => void;
+};
+
+/** The window-client sliver notificationclick steers (focus/navigate). */
+export interface SwClientWindow {
+  url: string;
+  focus(): Promise<unknown>;
+  navigate?(url: string): Promise<unknown>;
+}
+
 export interface SwScope {
   addEventListener(
     type: "install",
@@ -125,9 +147,95 @@ export interface SwScope {
     type: "fetch",
     listener: (event: SwFetchEvent) => void,
   ): void;
+  addEventListener(
+    type: "push",
+    listener: (event: SwPushEvent) => void,
+  ): void;
+  addEventListener(
+    type: "notificationclick",
+    listener: (event: SwNotificationClickEvent) => void,
+  ): void;
   skipWaiting(): Promise<void>;
-  clients: { claim(): Promise<unknown> };
+  registration: {
+    showNotification(
+      title: string,
+      options?: NotificationOptions,
+    ): Promise<void>;
+  };
+  clients: {
+    claim(): Promise<unknown>;
+    matchAll(options?: {
+      type?: string;
+      includeUncontrolled?: boolean;
+    }): Promise<SwClientWindow[]>;
+    openWindow(url: string): Promise<unknown>;
+  };
   location: { origin: string };
+}
+
+/** F-076 deliverable 1: the notification shape the SW renders. */
+export interface PushNotificationShape {
+  title: string;
+  options: {
+    body: string;
+    /** One notification per task: a newer send replaces the stale one. */
+    tag: string;
+    data: { taskId: string | null; route: string };
+  };
+}
+
+const PUSH_FALLBACK_TITLE = "Groundwork";
+const PUSH_FALLBACK_BODY = "New update from Groundwork";
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+/**
+ * Only same-origin hash routes may be opened from a notification click —
+ * a push payload can never steer the worker off-origin (the sw-core
+ * exclusion rule's client-side twin). Anything else falls back to the root.
+ */
+export function sanitizePushRoute(route: string): string {
+  return route.startsWith("#/") ? route : "#/";
+}
+
+/** The URL a notification click navigates to (same-origin only). */
+export function pushClickTargetUrl(route: string, origin: string): string {
+  return new URL(sanitizePushRoute(route), origin).href;
+}
+
+/**
+ * F-076 deliverable 1 (pure, unit-tested without a browser): shapes a push
+ * payload into notification options. The payload is untrusted JSON from the
+ * push service — any malformed input (bad JSON, wrong types, empty strings)
+ * yields the safe fallback options and NEVER throws.
+ */
+export function pushPayloadToNotification(raw: unknown): PushNotificationShape {
+  let payload: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      payload = null; // malformed JSON → the safe fallback below
+    }
+  }
+  const record =
+    payload !== null && typeof payload === "object"
+      ? (payload as Record<string, unknown>)
+      : {};
+  const title = asNonEmptyString(record.title) ?? PUSH_FALLBACK_TITLE;
+  const body = asNonEmptyString(record.body) ?? PUSH_FALLBACK_BODY;
+  const taskId = asNonEmptyString(record.taskId);
+  const route = asNonEmptyString(record.route) ?? "#/";
+  return {
+    title,
+    options: {
+      body,
+      tag: taskId ?? "groundwork",
+      data: { taskId, route: sanitizePushRoute(route) },
+    },
+  };
 }
 
 export function bindServiceWorker(
@@ -191,5 +299,49 @@ export function bindServiceWorker(
       event.respondWith(cacheFirst(request, cacheName));
     }
     // Anything else: default network behavior — never cached.
+  });
+
+  // F-076 deliverable 1 (§7.10(b)): a push renders a notification from the
+  // send-path's JSON payload, shaped by the pure function above.
+  self.addEventListener("push", (event) => {
+    event.waitUntil(
+      (async () => {
+        const raw = event.data === null
+          ? null
+          : await event.data.text().catch(() => null);
+        const shape = pushPayloadToNotification(raw);
+        await self.registration.showNotification(shape.title, shape.options);
+      })(),
+    );
+  });
+
+  // F-076 deliverable 1: a click focuses an existing window (steering it to
+  // the task route when it is somewhere else) or opens one at that route.
+  self.addEventListener("notificationclick", (event) => {
+    event.waitUntil(
+      (async () => {
+        event.notification.close();
+        const data =
+          event.notification.data !== null &&
+          typeof event.notification.data === "object"
+            ? (event.notification.data as Record<string, unknown>)
+            : {};
+        const route = asNonEmptyString(data.route) ?? "#/";
+        const target = pushClickTargetUrl(route, self.location.origin);
+        const windows = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        const existing = windows[0];
+        if (existing !== undefined) {
+          await existing.focus();
+          if (existing.url !== target && existing.navigate !== undefined) {
+            await existing.navigate(target);
+          }
+          return;
+        }
+        await self.clients.openWindow(target);
+      })(),
+    );
   });
 }

@@ -6,6 +6,9 @@ import type {
   GroundworkNotifications,
 } from "./data/notification-types";
 import type { GroundworkSession } from "./data/types";
+import PushSubscriptionSection from "./PushSubscriptionSection";
+import { DEFAULT_BROWSER_PUSH } from "./push-browser";
+import type { BrowserPushAdapter } from "./push-browser";
 
 /** The three §7.10 toggles, with the field name as the write key. */
 type PreferenceField =
@@ -31,6 +34,14 @@ interface SettingsScreenProps {
    * render time so a test can stub the global between renders.
    */
   pushSupported?: boolean;
+  /**
+   * Injectable browser web-push layer for tests (F-076 deliverable 2);
+   * defaults to the app's adapter — the deterministic double in stub/E2E
+   * mode, the real Notification + PushManager flow otherwise.
+   */
+  pushBrowser?: BrowserPushAdapter;
+  /** The VAPID public key from env; absent = push not configured. */
+  vapidPublicKey?: string;
 }
 
 /** Runtime web-push capability (the sw-register.ts typeof-guard pattern). */
@@ -68,6 +79,8 @@ export default function SettingsScreen({
   session,
   notifications = data.notifications,
   pushSupported,
+  pushBrowser,
+  vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY,
 }: SettingsScreenProps) {
   const isPM = session.user.role === "property-manager";
   const [preferences, setPreferences] =
@@ -165,6 +178,13 @@ export default function SettingsScreen({
             />
             <label htmlFor="settings-push-toggle">Push notifications</label>
           </p>
+          {pushAvailable ? (
+            <PushSubscriptionSection
+              notifications={notifications}
+              browserPush={pushBrowser ?? DEFAULT_BROWSER_PUSH}
+              vapidPublicKey={vapidPublicKey}
+            />
+          ) : null}
           <p data-testid="settings-row-team-queue">
             <input
               id="settings-team-queue-toggle"

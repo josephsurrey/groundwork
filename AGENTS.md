@@ -26,6 +26,7 @@ F-068..F-073 infra riders. Still absent: reporting (M8); live
 notifications delivery (VAPID/Resend credentials) and deploy enablement
 remain human-credentialed steps.
 
+> Last merge: F-076 @7954e51 2026-12-12
 ## Working agreement
 
 - **No invented studies.** Agents must not fabricate research, statistics,

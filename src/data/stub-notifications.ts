@@ -30,6 +30,26 @@ export interface StubNotificationsDeps {
    * deterministic `unavailable` refusals the Supabase adapter returns.
    */
   connectivity: GroundworkConnectivity;
+  /**
+   * Optional shared state bag (F-076): the stub data layer passes one so
+   * its send-path wiring (the notify-assignment core) can read the SAME
+   * subscriptions/preferences the owner-only seam manages — the service
+   * role's RLS bypass, mirrored in memory. Defaults to a fresh bag.
+   */
+  state?: StubNotificationsState;
+}
+
+/**
+ * The in-memory §7.10 state (F-074) as a shareable bag (F-076): owner-keyed
+ * preference rows plus every subscription record.
+ */
+export interface StubNotificationsState {
+  preferences: Map<string, GroundworkNotificationPreferences>;
+  subscriptions: GroundworkPushSubscription[];
+}
+
+export function createStubNotificationsState(): StubNotificationsState {
+  return { preferences: new Map(), subscriptions: [] };
 }
 
 const NOTIFICATION_MESSAGES = {
@@ -54,12 +74,13 @@ export function createStubNotifications(
   deps: StubNotificationsDeps,
 ): GroundworkNotifications {
   const { currentUser, now, connectivity } = deps;
+  const state = deps.state ?? createStubNotificationsState();
 
   /** Stored preference rows, keyed by the owner's canonical identity. */
-  const preferences = new Map<string, GroundworkNotificationPreferences>();
+  const preferences = state.preferences;
 
   /** Stored subscription records (F-074), insertion-ordered; ids minted here. */
-  const subscriptions: GroundworkPushSubscription[] = [];
+  const subscriptions = state.subscriptions;
   let subscriptionSequence = 0;
 
   const signedOut = (message: string) =>

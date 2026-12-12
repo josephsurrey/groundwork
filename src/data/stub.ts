@@ -5,7 +5,15 @@ import { createSyncEngine } from "./sync";
 import { createStubAuth } from "./stub-auth";
 import type { StubSeedUser } from "./stub-auth";
 import { createStubOverlays } from "./stub-overlays";
-import { createStubNotifications } from "./stub-notifications";
+import {
+  createRecordingPushSender,
+  sendNotificationEvent,
+} from "../notify/notify-assignment";
+import type { NotifyPushDeps, NotifyPushReport } from "../notify/notify-assignment";
+import {
+  createStubNotifications,
+  createStubNotificationsState,
+} from "./stub-notifications";
 import { createStubProposals } from "./stub-proposals";
 import { createStubSchedules } from "./stub-schedules";
 import { createStubTasks } from "./stub-tasks";
@@ -15,6 +23,8 @@ import type {
   GroundworkData,
   GroundworkRole,
   GroundworkSession,
+  GroundworkTask,
+  GroundworkTasks,
   GroundworkUser,
   OfflineStore,
 } from "./types";
@@ -136,6 +146,27 @@ function defaultStorage(): StubStorage | undefined {
  * seeds. The isolated-data-dir hook (DataProviderConfig.backendUrl) stays
  * unused here by design.
  */
+/**
+ * F-076: a successful assignment fires the notify-assignment core with the
+ * assignee as the single recipient (deliverable 3's "on task assignment");
+ * every other lifecycle method passes through untouched.
+ */
+function withAssignmentPush(
+  tasks: GroundworkTasks,
+  notifyAssignment: (task: GroundworkTask, assignee: string) => void,
+): GroundworkTasks {
+  return {
+    ...tasks,
+    async assignTask(id, userId) {
+      const result = await tasks.assignTask(id, userId);
+      if (result.ok) {
+        notifyAssignment(result.task, result.task.ownerId ?? userId);
+      }
+      return result;
+    },
+  };
+}
+
 export function createStubData(options: StubDataOptions = {}): GroundworkData {
   const seedUsers = options.seedUsers ?? DEFAULT_SEED_USERS;
   const storage = options.storage ?? defaultStorage();
@@ -316,7 +347,66 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
     for (const listener of [...listeners]) listener(session);
   }
 
-  const tasks = createStubTasks({ currentUser, now, offlineStore, outbox });
+  // F-076 (deliverable 3, stub side): the send-path deps — the SAME
+  // in-memory notification state the owner-only seam manages (the service
+  // role's RLS bypass, mirrored in memory) and the RECORDING sender double:
+  // dev/E2E never sends real push (spec deliverable 4).
+  const notificationsState = createStubNotificationsState();
+  const recordingSender = createRecordingPushSender(now);
+  const pushDeps: NotifyPushDeps = {
+    vapidConfigured: () => true,
+    getPreferences: async (userId) =>
+      notificationsState.preferences.get(userId) ?? null,
+    listSubscriptions: async (userId) =>
+      notificationsState.subscriptions
+        .filter((subscription) => subscription.userId === userId)
+        .map((subscription) => ({ ...subscription })),
+    deleteSubscription: async (subscriptionId) => {
+      const index = notificationsState.subscriptions.findIndex(
+        (subscription) => subscription.id === subscriptionId,
+      );
+      if (index !== -1) notificationsState.subscriptions.splice(index, 1);
+    },
+    sender: recordingSender,
+  };
+  // Dev diagnostics surface (AC 4): the harness hook exposes the recorded
+  // sends as structured text. Guarded — stub.ts is imported under node too.
+  // F-076 rework (PM note b): the fire-and-forget's NotifyPushReport used to
+  // be discarded, so skips/prunes/errors were invisible to dev/E2E; the
+  // reports land in a sibling hook. Callers receive copies, never the buffer.
+  const pushReports: NotifyPushReport[] = [];
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>).__GW_PUSH_SENDS__ = () =>
+      recordingSender.sends();
+    (window as unknown as Record<string, unknown>).__GW_PUSH_REPORTS__ = () =>
+      pushReports.map((report) => ({
+        ...report,
+        skipped: report.skipped.map((skip) => ({ ...skip })),
+        pruned: [...report.pruned],
+        errors: [...report.errors],
+      }));
+  }
+  const tasks = withAssignmentPush(
+    createStubTasks({ currentUser, now, offlineStore, outbox }),
+    (task, assignee) => {
+      // Fire-and-forget: the notification is best-effort by design (§3
+      // line 82) — sendNotificationEvent never throws, and the assignment
+      // result returns without waiting on it. The resolved report (sent/
+      // skipped/pruned/errors) lands in the diagnostics buffer above instead
+      // of being discarded.
+      void sendNotificationEvent(
+        {
+          kind: "assigned",
+          taskId: task.id,
+          taskDescription: task.description,
+          recipients: [assignee],
+        },
+        pushDeps,
+      ).then((report) => {
+        pushReports.push(report);
+      });
+    },
+  );
 
   // Hoisted so the proposals slice below can apply through the SAME
   // schedule seam methods (F-064 — no side door).
@@ -373,7 +463,12 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
      * subscriptions — owner-only rows (migration 0009's RLS), online-managed
      * like schedules/proposals; the injectable connectivity gates them.
      */
-    notifications: createStubNotifications({ currentUser, now, connectivity }),
+    notifications: createStubNotifications({
+      currentUser,
+      now,
+      connectivity,
+      state: notificationsState,
+    }),
 
     /**
      * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view
