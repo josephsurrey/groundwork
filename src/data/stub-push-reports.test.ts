@@ -33,6 +33,7 @@ function subscription(): GroundworkNewPushSubscription {
 }
 
 const GARDENER = "gardener@groundwork.test";
+const LAWN = "lawn@groundwork.test";
 const PM = "pm@groundwork.test";
 
 /**
@@ -120,5 +121,143 @@ describe("stub push report diagnostics (F-076 rework)", () => {
     grabbed.sent = 999;
     grabbed.skipped.push({ recipient: "x", reason: "forged" });
     expect(pushReports()[0]).toMatchObject({ sent: 1, skipped: [] });
+  });
+});
+
+/**
+ * Re-test adversarial additions (gv-tester, 2026-12-12): the builder's two
+ * tests pin the all-clean sent:1 report and one copy-out mutation. These pin
+ * the OTHER report classes the hook exists to surface (PM note b named
+ * "skips/prunes/errors" — the reachable-in-stub classes are the sent:0
+ * no-subscription report, accumulation across assignments, and read
+ * stability) — a diagnostics hook that only ever showed the happy report
+ * would hide exactly the states it was built to expose.
+ */
+describe("stub push report diagnostics — re-test adversarial additions", () => {
+  it("an assignment to a user with NO subscription records a sent:0 report — and the sends hook stays empty (no phantom send)", async () => {
+    const layer = createStubData({ storage: fakeStorage() });
+    const pm = await layer.auth.signIn(PM, STUB_FIXTURE_PASSWORD);
+    if (!pm.ok) throw new Error("fixture PM sign-in failed");
+    const created = await layer.tasks.createTask({
+      description: "Sweep the potting shed",
+    });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    const assigned = await layer.tasks.assignTask(created.task.id, GARDENER);
+    if (!assigned.ok) throw new Error("assignTask refused a valid assignment");
+    await flushPush();
+
+    expect(pushReports()).toHaveLength(1);
+    expect(pushReports()[0]).toEqual({
+      kind: "assigned",
+      taskId: created.task.id,
+      recipients: [GARDENER],
+      sent: 0,
+      skipped: [],
+      pruned: [],
+      errors: [],
+    });
+    const sends = (
+      (window as unknown as Record<string, unknown>)[
+        "__GW_PUSH_SENDS__"
+      ] as () => unknown[]
+    )();
+    expect(sends).toHaveLength(0);
+  });
+
+  it("reports accumulate in assignment order across assignments (buffer appends, never replaces)", async () => {
+    const layer = await pmLayerWithGardenerSubscription();
+    const first = await layer.tasks.createTask({
+      description: "Turn the compost",
+    });
+    const second = await layer.tasks.createTask({
+      description: "Rake the orchard paths",
+    });
+    if (!first.ok || !second.ok) throw new Error("createTask refused a valid task");
+    const assignedFirst = await layer.tasks.assignTask(first.task.id, GARDENER);
+    const assignedSecond = await layer.tasks.assignTask(
+      second.task.id,
+      GARDENER,
+    );
+    if (!assignedFirst.ok || !assignedSecond.ok) {
+      throw new Error("assignTask refused a valid assignment");
+    }
+    await flushPush();
+
+    const reports = pushReports() as Array<{ taskId: string; sent: number }>;
+    expect(reports).toHaveLength(2);
+    expect(reports.map((report) => report.taskId)).toEqual([
+      first.task.id,
+      second.task.id,
+    ]);
+    expect(reports.every((report) => report.sent === 1)).toBe(true);
+  });
+
+  it("repeated hook reads are stable — reading twice neither duplicates nor grows the buffer", async () => {
+    const layer = await pmLayerWithGardenerSubscription();
+    const created = await layer.tasks.createTask({
+      description: "Deadhead the roses",
+    });
+    if (!created.ok) throw new Error("createTask refused a valid task");
+    const assigned = await layer.tasks.assignTask(created.task.id, GARDENER);
+    if (!assigned.ok) throw new Error("assignTask refused a valid assignment");
+    await flushPush();
+
+    const firstRead = pushReports();
+    const secondRead = pushReports();
+    expect(secondRead).toHaveLength(1);
+    expect(secondRead).toEqual(firstRead);
+    expect(pushReports()).toHaveLength(1);
+  });
+
+  it("mixed report classes share one buffer — a sent:1 and a sent:0 report both land with their own taskIds", async () => {
+    const layer = await pmLayerWithGardenerSubscription();
+    const subscribed = await layer.tasks.createTask({
+      description: "Pot the seedlings",
+    });
+    if (!subscribed.ok) throw new Error("createTask refused a valid task");
+    const assignedToSubscribed = await layer.tasks.assignTask(
+      subscribed.task.id,
+      GARDENER,
+    );
+    if (!assignedToSubscribed.ok) {
+      throw new Error("assignTask refused a valid assignment");
+    }
+    const unsubscribed = await layer.tasks.createTask({
+      description: "Lay mulch by the gate",
+    });
+    if (!unsubscribed.ok) throw new Error("createTask refused a valid task");
+    const assignedToUnsubscribed = await layer.tasks.assignTask(
+      unsubscribed.task.id,
+      LAWN,
+    );
+    if (!assignedToUnsubscribed.ok) {
+      throw new Error("assignTask refused a valid assignment");
+    }
+    await flushPush();
+
+    const reports = pushReports() as Array<{
+      taskId: string;
+      recipients: string[];
+      sent: number;
+    }>;
+    expect(reports).toHaveLength(2);
+    const byTask = new Map(reports.map((report) => [report.taskId, report]));
+    expect(byTask.get(subscribed.task.id)).toMatchObject({
+      recipients: [GARDENER],
+      sent: 1,
+    });
+    expect(byTask.get(unsubscribed.task.id)).toMatchObject({
+      recipients: [LAWN],
+      sent: 0,
+    });
+    // The two hooks tell one coherent story about the MIXED buffer too:
+    // exactly one send total (the subscribed recipient's).
+    const sends = (
+      (window as unknown as Record<string, unknown>)[
+        "__GW_PUSH_SENDS__"
+      ] as () => Array<{ recipient: string }>
+    )();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].recipient).toBe(GARDENER);
   });
 });
