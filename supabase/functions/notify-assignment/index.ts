@@ -16,6 +16,19 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
 import { handleNotifyAssignmentRequest } from "./handler.ts";
 
+// F-076 rework (PM note a, made loud): until NOTIFY_WEBHOOK_SECRET is set
+// the endpoint accepts unauthenticated POSTs — the deliberate local-dev
+// affordance handler.ts pins (a wrong bearer is 401 once the secret is set).
+// The posture must be visible at runtime, not only in this file's header:
+// deploy enablement MUST set the secret before the function serves traffic.
+if (Deno.env.get("NOTIFY_WEBHOOK_SECRET") === undefined) {
+  console.warn(
+    "[notify-assignment] NOTIFY_WEBHOOK_SECRET is unset — accepting " +
+      "unauthenticated POSTs (local-dev affordance only). Deploy " +
+      "enablement must set it: supabase secrets set NOTIFY_WEBHOOK_SECRET=<secret>",
+  );
+}
+
 Deno.serve((request) =>
   handleNotifyAssignmentRequest(request, {
     env: { get: (name) => Deno.env.get(name) },

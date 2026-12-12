@@ -5,3 +5,4 @@ devteam/worktree/
 *.local
 .superpowers/
 opencode.jsonc
+supabase/.temp/

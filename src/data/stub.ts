@@ -9,7 +9,7 @@ import {
   createRecordingPushSender,
   sendNotificationEvent,
 } from "../notify/notify-assignment";
-import type { NotifyPushDeps } from "../notify/notify-assignment";
+import type { NotifyPushDeps, NotifyPushReport } from "../notify/notify-assignment";
 import {
   createStubNotifications,
   createStubNotificationsState,
@@ -371,16 +371,29 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
   };
   // Dev diagnostics surface (AC 4): the harness hook exposes the recorded
   // sends as structured text. Guarded — stub.ts is imported under node too.
+  // F-076 rework (PM note b): the fire-and-forget's NotifyPushReport used to
+  // be discarded, so skips/prunes/errors were invisible to dev/E2E; the
+  // reports land in a sibling hook. Callers receive copies, never the buffer.
+  const pushReports: NotifyPushReport[] = [];
   if (typeof window !== "undefined") {
     (window as unknown as Record<string, unknown>).__GW_PUSH_SENDS__ = () =>
       recordingSender.sends();
+    (window as unknown as Record<string, unknown>).__GW_PUSH_REPORTS__ = () =>
+      pushReports.map((report) => ({
+        ...report,
+        skipped: report.skipped.map((skip) => ({ ...skip })),
+        pruned: [...report.pruned],
+        errors: [...report.errors],
+      }));
   }
   const tasks = withAssignmentPush(
     createStubTasks({ currentUser, now, offlineStore, outbox }),
     (task, assignee) => {
       // Fire-and-forget: the notification is best-effort by design (§3
       // line 82) — sendNotificationEvent never throws, and the assignment
-      // result returns without waiting on it.
+      // result returns without waiting on it. The resolved report (sent/
+      // skipped/pruned/errors) lands in the diagnostics buffer above instead
+      // of being discarded.
       void sendNotificationEvent(
         {
           kind: "assigned",
@@ -389,7 +402,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
           recipients: [assignee],
         },
         pushDeps,
-      );
+      ).then((report) => {
+        pushReports.push(report);
+      });
     },
   );
 
