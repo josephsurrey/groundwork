@@ -104,6 +104,37 @@ export type GroundworkDeletePushSubscriptionResult =
     };
 
 /**
+ * One recipient's recorded digest outcome (F-077, §7.10(c)): sent, or
+ * skipped with a reason (no-provider | not-property-manager | digest-off |
+ * no-email | send-failed). The skip record is the honesty surface — dev/E2E
+ * asserts the reason, never a silent nothing.
+ */
+export interface GroundworkDigestRecipientOutcome {
+  recipient: string;
+  outcome: "sent" | "skipped";
+  reason?: string;
+}
+
+/**
+ * One digest run's report (F-077, §7.10(c)): the two counts the design
+ * names plus the per-recipient outcomes. Counts are honest even when every
+ * send is skipped (no-provider reports still carry the real counts).
+ */
+export interface GroundworkDigestReport {
+  /** The run's local date (YYYY-MM-DD) — the counts' "today". */
+  date: string;
+  openCount: number;
+  overdueCount: number;
+  entries: GroundworkDigestRecipientOutcome[];
+  /** Logged failures that were not recorded skips (never thrown). */
+  errors: string[];
+}
+
+export type GroundworkSendTestDigestResult =
+  | { ok: true; report: GroundworkDigestReport }
+  | { ok: false; reason: "unauthorized" | "unavailable"; message: string };
+
+/**
  * §7.10 per-user notification surface on the data seam (F-074): every
  * method operates on the signed-in caller's OWN rows (owner-only, the
  * migration's RLS) — there is deliberately no role gate and no other-user
@@ -140,4 +171,12 @@ export interface GroundworkNotifications {
   deletePushSubscription(
     id: string,
   ): Promise<GroundworkDeletePushSubscriptionResult>;
+  /**
+   * PM-only "send test digest" (F-077, §7.10(c)): triggers the same
+   * daily-digest path the scheduled job runs, restricted to the caller.
+   * The recorded report (sent/skipped outcomes + the two counts) is what
+   * the settings screen renders — the human-checkable path for m7.md.
+   * Online-managed like the rest of the notifications surface.
+   */
+  sendTestDigest(): Promise<GroundworkSendTestDigestResult>;
 }

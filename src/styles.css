@@ -800,6 +800,32 @@ nav[aria-label="Primary"] a {
   margin: 0.75rem 0 0;
 }
 
+/* F-077: the PM-only test-digest action — the same glove-friendly button
+ * treatment the other screens pin (large tap target, flat, square). */
+[data-testid="settings-screen"] [data-testid="settings-row-test-digest"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0.75rem 0 0;
+}
+
+[data-testid="settings-screen"] button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  border: 1px solid #1a1a1a;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+[data-testid="settings-screen"] button:disabled {
+  background: #ffffff;
+  color: #1a1a1a;
+}
+
 [data-testid="settings-screen"] input[type="checkbox"] {
   display: inline-block;
   width: 44px;

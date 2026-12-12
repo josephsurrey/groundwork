@@ -20,8 +20,10 @@ import { createStubData, STUB_FIXTURE_PASSWORD } from "./data/stub";
 import { DEFAULT_VILLAGE_KEY } from "./data/types";
 import type { GroundworkSession } from "./data/types";
 import type {
+  GroundworkDigestReport,
   GroundworkNotificationPreferencesUpdate,
   GroundworkNotifications,
+  GroundworkSendTestDigestResult,
   GroundworkUpdateNotificationPreferencesResult,
 } from "./data/notification-types";
 
@@ -505,5 +507,172 @@ describe("settings screen (F-075) — gv-tester adversarial additions", () => {
     );
     expect(screen.queryByTestId("notification-settings")).toBeNull();
     expect(screen.queryByTestId("settings-load-error")).toBeNull();
+  });
+});
+
+/**
+ * F-077 (2026-12-12): the PM-only "send test digest" action beside the
+ * digest toggle — the same run the scheduled job performs, its RECORDED
+ * outcome rendered as text (deliverable 5). The stub's real sendTestDigest
+ * is overridden with scripted results where a specific outcome class must
+ * render; the control's absence for staff rides the same role gate as the
+ * digest toggle's (the F-075 pattern).
+ */
+describe("settings screen — send test digest (F-077)", () => {
+  const REPORT: GroundworkDigestReport = {
+    date: "2026-12-12",
+    openCount: 3,
+    overdueCount: 1,
+    entries: [{ recipient: "pm@groundwork.test", outcome: "sent" }],
+    errors: [],
+  };
+
+  function scriptedNotifications(
+    stub: Stub,
+    result:
+      | GroundworkSendTestDigestResult
+      | Promise<GroundworkSendTestDigestResult>,
+  ): GroundworkNotifications {
+    return {
+      ...stub.notifications,
+      sendTestDigest: () => Promise.resolve(result),
+    };
+  }
+
+  it("the PM's action renders the recorded outcome as text — the two counts and the delivery", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    const calls: number[] = [];
+    render(
+      <SettingsScreen
+        session={session}
+        notifications={scriptedNotifications(
+          stub,
+          (async () => {
+            calls.push(1);
+            return { ok: true, report: REPORT };
+          })(),
+        )}
+        pushSupported={true}
+      />,
+    );
+    expect(await screen.findByTestId("settings-send-test-digest")).toBeDefined();
+    fireEvent.click(screen.getByTestId("settings-send-test-digest"));
+    expect(
+      (await screen.findByTestId("settings-digest-outcome")).textContent,
+    ).toBe(
+      "Test digest 2026-12-12: 3 open, 1 overdue — sent to pm@groundwork.test.",
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a skipped outcome renders the recorded skip reason, not a faked sent", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <SettingsScreen
+        session={session}
+        notifications={scriptedNotifications(stub, {
+          ok: true,
+          report: {
+            ...REPORT,
+            entries: [
+              {
+                recipient: "pm@groundwork.test",
+                outcome: "skipped",
+                reason: "no-provider",
+              },
+            ],
+          },
+        })}
+        pushSupported={true}
+      />,
+    );
+    await screen.findByTestId("settings-send-test-digest");
+    fireEvent.click(screen.getByTestId("settings-send-test-digest"));
+    expect(
+      (await screen.findByTestId("settings-digest-outcome")).textContent,
+    ).toBe(
+      "Test digest 2026-12-12: 3 open, 1 overdue — skipped (no-provider).",
+    );
+  });
+
+  it("a refused action renders the seam's refusal in the established action-error affordance and no outcome", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    render(
+      <SettingsScreen
+        session={session}
+        notifications={scriptedNotifications(stub, {
+          ok: false,
+          reason: "unavailable",
+          message:
+            "Notifications are managed online; reconnect to send a test digest",
+        })}
+        pushSupported={true}
+      />,
+    );
+    await screen.findByTestId("settings-send-test-digest");
+    fireEvent.click(screen.getByTestId("settings-send-test-digest"));
+    expect(await screen.findByTestId("settings-action-error")).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Notifications are managed online; reconnect to send a test digest",
+    );
+    expect(screen.queryByTestId("settings-digest-outcome")).toBeNull();
+  });
+
+  it("staff see neither the test-digest control nor an outcome element", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "gardener@groundwork.test");
+    render(
+      <SettingsScreen
+        session={session}
+        notifications={scriptedNotifications(stub, {
+          ok: false,
+          reason: "unauthorized",
+          message: "Only the property manager can send a test digest",
+        })}
+        pushSupported={true}
+      />,
+    );
+    await screen.findByTestId("settings-push-toggle");
+    expect(screen.queryByTestId("settings-send-test-digest")).toBeNull();
+    expect(screen.queryByTestId("settings-row-test-digest")).toBeNull();
+    expect(screen.queryByTestId("settings-digest-outcome")).toBeNull();
+  });
+
+  it("the busy guard holds: an in-flight digest send disables the control exactly once", async () => {
+    const stub = createStubData();
+    const session = await makeSession(stub, "pm@groundwork.test");
+    let release: (() => void) | undefined;
+    let calls = 0;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    render(
+      <SettingsScreen
+        session={session}
+        notifications={scriptedNotifications(
+          stub,
+          (async () => {
+            calls += 1;
+            await gate;
+            return { ok: true, report: REPORT };
+          })(),
+        )}
+        pushSupported={true}
+      />,
+    );
+    await screen.findByTestId("settings-send-test-digest");
+    const control = screen.getByTestId("settings-send-test-digest");
+    fireEvent.click(control);
+    // The in-flight action disables the control (the shared busy flag).
+    expect((control as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(control);
+    release?.();
+    expect(
+      (await screen.findByTestId("settings-digest-outcome")).textContent,
+    ).toContain("sent to pm@groundwork.test");
+    expect(calls).toBe(1);
   });
 });
