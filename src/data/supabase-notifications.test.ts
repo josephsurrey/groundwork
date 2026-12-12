@@ -638,3 +638,147 @@ describe("supabase notifications adapter (F-074, mocked client)", () => {
     ).toBe(true);
   });
 });
+
+/**
+ * F-077 (2026-12-12): the PM-only "send test digest" POSTs the caller's JWT
+ * to the deployed daily-digest edge function (mode "test") and passes the
+ * function's report through as the seam's truth — with the
+ * unexpected-response guard the create-staff path pins. The fetch is
+ * injectable (the F-003 precedent), so the contract pins without network.
+ */
+describe("supabase notifications adapter — sendTestDigest (F-077)", () => {
+  const REPORT = {
+    date: "2026-12-12",
+    openCount: 2,
+    overdueCount: 1,
+    entries: [{ recipient: "pm@groundwork.test", outcome: "sent" }],
+    errors: [],
+  };
+
+  function tokenSession(): SupabaseAuthSession {
+    return { ...pmSession(), access_token: "pm-jwt" };
+  }
+
+  /** A fetch capture returning the given JSON body/status. */
+  function fetchJson(
+    body: unknown,
+    status = 200,
+  ): ReturnType<typeof vi.fn> & { calls: Array<{ url: string; init: RequestInit }> } {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(JSON.stringify(body), { status });
+    });
+    return Object.assign(fn, { calls });
+  }
+
+  function layerWithFetch(
+    fetchFn: typeof fetch,
+    options: { session?: SupabaseAuthSession | null; online?: boolean } = {},
+  ) {
+    const mock = mockClient({
+      session: options.session === undefined ? tokenSession() : options.session,
+    });
+    return {
+      layer: createSupabaseData(CONFIG, {
+        createClient: mock.createClient,
+        connectivity: manualConnectivity(options.online ?? true),
+        fetchFn,
+      }),
+      fetchFn,
+    };
+  }
+
+  it("offline is refused up front with no fetch (online-managed, the surface's rule)", async () => {
+    const fetchFn = fetchJson({ ok: true, report: REPORT });
+    const { layer } = layerWithFetch(fetchFn as unknown as typeof fetch, {
+      online: false,
+    });
+    const result = await layer.notifications.sendTestDigest();
+    expect(result).toMatchObject({ ok: false, reason: "unavailable" });
+    expect((fetchFn as { calls: unknown[] }).calls).toEqual([]);
+  });
+
+  it("signed out (no session token) is refused unauthorized with no fetch", async () => {
+    const fetchFn = fetchJson({ ok: true, report: REPORT });
+    const { layer } = layerWithFetch(fetchFn as unknown as typeof fetch, {
+      session: null,
+    });
+    expect(await layer.notifications.sendTestDigest()).toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+      message: "Sign in to send a test digest",
+    });
+    expect((fetchFn as { calls: unknown[] }).calls).toEqual([]);
+  });
+
+  it("POSTs the JWT to the project's daily-digest function with mode test and passes a well-formed report through verbatim", async () => {
+    const fetchFn = fetchJson({ ok: true, report: REPORT });
+    const { layer } = layerWithFetch(fetchFn as unknown as typeof fetch);
+    const result = await layer.notifications.sendTestDigest();
+    expect(result).toEqual({ ok: true, report: REPORT });
+    const { calls } = fetchFn as { calls: Array<{ url: string; init: RequestInit }> };
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`${CONFIG.supabaseUrl}/functions/v1/daily-digest`);
+    expect((calls[0].init.method)).toBe("POST");
+    expect(calls[0].init.headers).toEqual({
+      Authorization: "Bearer pm-jwt",
+      apikey: CONFIG.supabaseAnonKey,
+      "Content-Type": "application/json",
+    });
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ mode: "test" });
+  });
+
+  it("a malformed success body (missing report fields) refuses as unavailable — the seam never guesses a report", async () => {
+    const fetchFn = fetchJson({ ok: true, report: { date: "2026-12-12" } });
+    const { layer } = layerWithFetch(fetchFn as unknown as typeof fetch);
+    const result = await layer.notifications.sendTestDigest();
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+    });
+    if (!result.ok && result.reason === "unavailable") {
+      expect(result.message).toMatch(/unexpected response/i);
+    }
+  });
+
+  it("the function's refusals map by reason — unauthorized stays unauthorized, anything else is unavailable", async () => {
+    const denied = fetchJson(
+      { ok: false, reason: "unauthorized", message: "Not authorized" },
+      403,
+    );
+    const deniedLayer = layerWithFetch(denied as unknown as typeof fetch);
+    expect(await deniedLayer.layer.notifications.sendTestDigest()).toMatchObject({
+      ok: false,
+      reason: "unauthorized",
+      message: "Not authorized",
+    });
+    const broken = fetchJson(
+      { ok: false, reason: "digest-exploded", message: "boom" },
+      500,
+    );
+    const brokenLayer = layerWithFetch(broken as unknown as typeof fetch);
+    const result = await brokenLayer.layer.notifications.sendTestDigest();
+    expect(result).toMatchObject({ ok: false, reason: "unavailable" });
+    if (!result.ok && result.reason === "unavailable") {
+      expect(result.message).toBe("boom");
+    }
+  });
+
+  it("a network failure or a non-JSON body surfaces as unavailable, never a throw", async () => {
+    const failing = vi.fn(async () => {
+      throw new Error("getaddrinfo ENOTFOUND");
+    });
+    const failingLayer = layerWithFetch(failing as unknown as typeof fetch);
+    const refused = await failingLayer.layer.notifications.sendTestDigest();
+    expect(refused).toMatchObject({
+      ok: false,
+      reason: "unavailable",
+      message: "The digest service is unavailable",
+    });
+    const nonsense = vi.fn(async () => new Response("<html>502</html>", { status: 502 }));
+    const nonsenseLayer = layerWithFetch(nonsense as unknown as typeof fetch);
+    const unparseable = await nonsenseLayer.layer.notifications.sendTestDigest();
+    expect(unparseable).toMatchObject({ ok: false, reason: "unavailable" });
+  });
+});

@@ -214,6 +214,11 @@ const EXPECTED_INDEX_EXPORTS = [
   // F-074 (2026-12-09): the notification seam's types/constants/validators
   // join the public barrel (the proposal-types re-export precedent, F-064).
   "GroundworkDeletePushSubscriptionResult",
+  // F-077 (2026-12-12): the digest report/send types join the public
+  // barrel (the F-074 notification-types re-export precedent).
+  "GroundworkDigestRecipientOutcome",
+  "GroundworkDigestReport",
+  "GroundworkSendTestDigestResult",
   "GroundworkGetNotificationPreferencesResult",
   "GroundworkListPushSubscriptionsResult",
   "GroundworkNewPushSubscription",

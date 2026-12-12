@@ -1,4 +1,5 @@
 import { createDefaultConnectivity, createInMemoryOfflineStore, createOutboxQueue } from "./offline";
+import { normalizeIdentity } from "./task-validation";
 import { createSimulatedSyncBackend } from "./sim-backend";
 import type { SyncBackend } from "./sync";
 import { createSyncEngine } from "./sync";
@@ -10,6 +11,9 @@ import {
   sendNotificationEvent,
 } from "../notify/notify-assignment";
 import type { NotifyPushDeps, NotifyPushReport } from "../notify/notify-assignment";
+import type { GroundworkDigestReport } from "../data/notification-types";
+import { runDailyDigest } from "../notify/daily-digest";
+import { createRecordingEmailSender } from "../notify/email-sender";
 import {
   createStubNotifications,
   createStubNotificationsState,
@@ -21,7 +25,9 @@ import { createStubZones } from "./stub-zones";
 import type {
   GroundworkConnectivity,
   GroundworkData,
+  GroundworkNotifications,
   GroundworkRole,
+  GroundworkSendTestDigestResult,
   GroundworkSession,
   GroundworkTask,
   GroundworkTasks,
@@ -165,6 +171,20 @@ function withAssignmentPush(
       return result;
     },
   };
+}
+
+/**
+ * F-077: the PM-only "send test digest" action rides the notifications
+ * slice with the SAME shape the Supabase adapter returns — the in-memory
+ * slice implements the owner-only rows, the digest run needs the task read
+ * and the caller's role, so the composition root layers it on (the
+ * withAssignmentPush pattern; no side door into the seam).
+ */
+function withTestDigest(
+  notifications: Omit<GroundworkNotifications, "sendTestDigest">,
+  sendTestDigest: () => Promise<GroundworkSendTestDigestResult>,
+): GroundworkNotifications {
+  return { ...notifications, sendTestDigest };
 }
 
 export function createStubData(options: StubDataOptions = {}): GroundworkData {
@@ -353,6 +373,12 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
   // dev/E2E never sends real push (spec deliverable 4).
   const notificationsState = createStubNotificationsState();
   const recordingSender = createRecordingPushSender(now);
+  // F-077 (deliverable 2, stub side): the digest path's RECORDING email
+  // double — dev/E2E never sends real email; every send is assertable as
+  // text through the diagnostics hook below and the settings screen's
+  // rendered outcome.
+  const digestSender = createRecordingEmailSender(now);
+  const digestReports: GroundworkDigestReport[] = [];
   const pushDeps: NotifyPushDeps = {
     vapidConfigured: () => true,
     getPreferences: async (userId) =>
@@ -385,6 +411,9 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
         pruned: [...report.pruned],
         errors: [...report.errors],
       }));
+    // F-077: the recorded digest email sends, copy-out like the push hooks.
+    (window as unknown as Record<string, unknown>).__GW_DIGEST_SENDS__ = () =>
+      digestSender.sends();
   }
   const tasks = withAssignmentPush(
     createStubTasks({ currentUser, now, offlineStore, outbox }),
@@ -407,6 +436,66 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
       });
     },
   );
+
+  // F-077 (deliverable 3, stub side): the PM-only test digest runs the SAME
+  // core the scheduled function runs — restricted to the caller, reading the
+  // caller's stored preference (absent row = the false default) and the full
+  // in-memory task read (done included, so the core's done-exclusion is
+  // exercised end-to-end). The recording email double IS the provider in
+  // dev/E2E: sends record, nothing leaves the machine.
+  async function sendTestDigest(): Promise<GroundworkSendTestDigestResult> {
+    const user = currentUser();
+    if (user === null) {
+      return {
+        ok: false,
+        reason: "unauthorized",
+        message: "Sign in to send a test digest",
+      };
+    }
+    if (!connectivity.online) {
+      return {
+        ok: false,
+        reason: "unavailable",
+        message:
+          "Notifications are managed online; reconnect to send a test digest",
+      };
+    }
+    if (user.role !== "property-manager") {
+      return {
+        ok: false,
+        reason: "unauthorized",
+        message: "Only the property manager can send a test digest",
+      };
+    }
+    const userId = normalizeIdentity(user.email);
+    const report = await runDailyDigest({
+      now,
+      listDigestCandidates: async () => {
+        const row = notificationsState.preferences.get(userId);
+        return [
+          {
+            email: userId,
+            role: user.role,
+            digestEnabled: row?.digestEnabled === true,
+          },
+        ];
+      },
+      listTasks: async () => {
+        const queues = await tasks.listQueues({ includeDone: true });
+        if (!queues.ok) throw new Error(queues.message);
+        return queues.tasks.map((task) => ({
+          description: task.description,
+          status: task.status,
+          scheduledFor: task.scheduledFor,
+          residentName: task.resident?.requesterName,
+        }));
+      },
+      emailConfigured: () => true,
+      sender: digestSender,
+    });
+    digestReports.push(report);
+    return { ok: true, report };
+  }
 
   // Hoisted so the proposals slice below can apply through the SAME
   // schedule seam methods (F-064 — no side door).
@@ -463,12 +552,15 @@ export function createStubData(options: StubDataOptions = {}): GroundworkData {
      * subscriptions — owner-only rows (migration 0009's RLS), online-managed
      * like schedules/proposals; the injectable connectivity gates them.
      */
-    notifications: createStubNotifications({
-      currentUser,
-      now,
-      connectivity,
-      state: notificationsState,
-    }),
+    notifications: withTestDigest(
+      createStubNotifications({
+        currentUser,
+        now,
+        connectivity,
+        state: notificationsState,
+      }),
+      sendTestDigest,
+    ),
 
     /**
      * M4 (F-033/F-035, §7.9): connectivity state + the durable outbox view

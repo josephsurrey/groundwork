@@ -66,7 +66,9 @@ function updateFor(
  * Settings screen (F-075, §7.10): per-user notification tuning — push and
  * team-queue toggles for every signed-in user, the digest toggle visible
  * and editable to the property manager only (§7.10(c) sends the digest to
- * the PM; staff never see it). Values load from the seam; every change
+ * the PM; staff never see it). F-077 adds the PM-only "send test digest"
+ * action beside it: the same run the scheduled job performs, its recorded
+ * outcome rendered as text. Values load from the seam; every change
  * writes through and the seam's read-back row is what renders (the F-036
  * status-surface pattern — the seam's truth, never optimistic guesses).
  * Notifications are online-managed (F-074, the F-045 zones precedent), so
@@ -88,6 +90,7 @@ export default function SettingsScreen({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
+  const [digestOutcome, setDigestOutcome] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -127,6 +130,43 @@ export default function SettingsScreen({
         `${FIELD_LABELS[field]} saved ${
           result.preferences[field] ? "on" : "off"
         }`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * F-077 (deliverable 5): the PM-only "send test digest" triggers the same
+   * daily-digest path the scheduled job runs (the seam's truth, never an
+   * optimistic guess) and renders the RECORDED outcome as text — the
+   * human-checkable path for m7.md. A refusal renders in the established
+   * action-error affordance; the busy guard is shared with the toggles
+   * (one in-flight write at a time, the F-075 pattern).
+   */
+  async function handleSendTestDigest() {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    setConfirmation(null);
+    setDigestOutcome(null);
+    try {
+      const result = await notifications.sendTestDigest();
+      if (!result.ok) {
+        setActionError(result.message);
+        return;
+      }
+      const { report } = result;
+      const entry = report.entries[0];
+      const delivery = entry === undefined
+        ? "no recipients"
+        : entry.outcome === "sent"
+        ? `sent to ${entry.recipient}`
+        : `skipped (${entry.reason ?? "unknown"})`;
+      setDigestOutcome(
+        `Test digest ${report.date}: ${report.openCount} open, ${
+          report.overdueCount
+        } overdue — ${delivery}.`,
       );
     } finally {
       setBusy(false);
@@ -201,19 +241,36 @@ export default function SettingsScreen({
             </label>
           </p>
           {isPM ? (
-            <p data-testid="settings-row-digest">
-              <input
-                id="settings-digest-toggle"
-                type="checkbox"
-                data-testid="settings-digest-toggle"
-                checked={preferences.digestEnabled}
-                disabled={busy}
-                onChange={(event) =>
-                  void handleToggle("digestEnabled", event.target.checked)
-                }
-              />
-              <label htmlFor="settings-digest-toggle">Daily digest email</label>
-            </p>
+            <>
+              <p data-testid="settings-row-digest">
+                <input
+                  id="settings-digest-toggle"
+                  type="checkbox"
+                  data-testid="settings-digest-toggle"
+                  checked={preferences.digestEnabled}
+                  disabled={busy}
+                  onChange={(event) =>
+                    void handleToggle("digestEnabled", event.target.checked)
+                  }
+                />
+                <label htmlFor="settings-digest-toggle">Daily digest email</label>
+              </p>
+              <p data-testid="settings-row-test-digest">
+                <button
+                  type="button"
+                  data-testid="settings-send-test-digest"
+                  disabled={busy}
+                  onClick={() => void handleSendTestDigest()}
+                >
+                  Send test digest
+                </button>
+              </p>
+              {digestOutcome !== null ? (
+                <p role="status" data-testid="settings-digest-outcome">
+                  {digestOutcome}
+                </p>
+              ) : null}
+            </>
           ) : null}
         </fieldset>
       ) : null}

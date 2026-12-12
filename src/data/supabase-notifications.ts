@@ -14,7 +14,11 @@ import type {
   SupabasePushSubscriptionUpdate,
 } from "./supabase-client";
 import { newSubscriptionId } from "./supabase-rows";
-import type { GroundworkConnectivity, GroundworkUser } from "./types";
+import type {
+  GroundworkConnectivity,
+  GroundworkDigestReport,
+  GroundworkUser,
+} from "./types";
 import { DEFAULT_VILLAGE_KEY } from "./types";
 import type {
   GroundworkDeletePushSubscriptionResult,
@@ -24,6 +28,7 @@ import type {
   GroundworkNotifications,
   GroundworkPushSubscription,
   GroundworkSavePushSubscriptionResult,
+  GroundworkSendTestDigestResult,
   GroundworkUpdateNotificationPreferencesResult,
 } from "./notification-types";
 
@@ -31,6 +36,12 @@ export interface SupabaseNotificationsDeps {
   client: SupabaseDataClient;
   connectivity: GroundworkConnectivity;
   currentUser(): Promise<GroundworkUser | null>;
+  /** Injectable for tests; defaults to the runtime fetch (F-003 precedent). */
+  fetchFn?: typeof fetch;
+  /** The project URL — the edge-function base (the create-staff path). */
+  supabaseUrl: string;
+  /** The public anon key sent alongside the caller's JWT. */
+  supabaseAnonKey: string;
 }
 
 const NOTIFICATION_MESSAGES = {
@@ -54,6 +65,9 @@ export function createSupabaseNotifications(
   deps: SupabaseNotificationsDeps,
 ): GroundworkNotifications {
   const { client, connectivity, currentUser } = deps;
+  const fetchFn = deps.fetchFn ?? fetch;
+  const supabaseUrl = deps.supabaseUrl;
+  const supabaseAnonKey = deps.supabaseAnonKey;
 
   const offlineRefusal = (): {
     ok: false;
@@ -400,5 +414,94 @@ export function createSupabaseNotifications(
         };
       }
     },
+
+    /**
+     * PM-only "send test digest" (F-077): POSTs the caller's JWT to the
+     * deployed daily-digest edge function with mode "test" — the function
+     * re-verifies the property-manager role server-side (the create-staff
+     * authorization model) and runs the digest for the caller only. The
+     * function's report IS the seam's truth: passed through verbatim, with
+     * the unexpected-response guard the create-staff path pins.
+     */
+    async sendTestDigest(): Promise<GroundworkSendTestDigestResult> {
+      if (!connectivity.online) return offlineRefusal();
+      const { data } = await client.auth.getSession();
+      const token = data.session?.access_token;
+      if (typeof token !== "string" || token.length === 0) {
+        return {
+          ok: false,
+          reason: "unauthorized",
+          message: "Sign in to send a test digest",
+        };
+      }
+      try {
+        const response = await fetchFn(
+          `${supabaseUrl}/functions/v1/daily-digest`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              apikey: supabaseAnonKey,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ mode: "test" }),
+          },
+        );
+        const body: unknown = await response.json();
+        if (
+          body !== null &&
+          typeof body === "object" &&
+          (body as { ok?: unknown }).ok === true
+        ) {
+          const report = (body as { report?: unknown }).report;
+          if (isDigestReport(report)) {
+            return { ok: true, report };
+          }
+        }
+        if (
+          body !== null &&
+          typeof body === "object" &&
+          (body as { ok?: unknown }).ok === false
+        ) {
+          const refusal = body as {
+            reason?: unknown;
+            message?: unknown;
+          };
+          return {
+            ok: false,
+            reason:
+              refusal.reason === "unauthorized" ? "unauthorized" : "unavailable",
+            message:
+              typeof refusal.message === "string"
+                ? refusal.message
+                : "The digest service refused the request",
+          };
+        }
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: `Digest service returned an unexpected response (HTTP ${response.status})`,
+        };
+      } catch {
+        return {
+          ok: false,
+          reason: "unavailable",
+          message: "The digest service is unavailable",
+        };
+      }
+    },
   };
+}
+
+/** Shape guard for the function's digest report (the seam's truth). */
+function isDigestReport(value: unknown): value is GroundworkDigestReport {
+  if (value === null || typeof value !== "object") return false;
+  const report = value as Record<string, unknown>;
+  return (
+    typeof report.date === "string" &&
+    typeof report.openCount === "number" &&
+    typeof report.overdueCount === "number" &&
+    Array.isArray(report.entries) &&
+    Array.isArray(report.errors)
+  );
 }

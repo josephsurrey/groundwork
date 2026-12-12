@@ -69,10 +69,14 @@ const NOTIFICATION_MESSAGES = {
  * idempotence on save, and online-managed `unavailable` refusals (spec
  * AC 3). There is deliberately NO role gate: §7.10 tunes notifications
  * per-user in settings, so every signed-in role manages its own rows.
+ *
+ * Returns everything but F-077's `sendTestDigest`: the digest action needs
+ * the task read and role, so the composition root (stub.ts) layers it on
+ * over this slice — the withAssignmentPush pattern.
  */
 export function createStubNotifications(
   deps: StubNotificationsDeps,
-): GroundworkNotifications {
+): Omit<GroundworkNotifications, "sendTestDigest"> {
   const { currentUser, now, connectivity } = deps;
   const state = deps.state ?? createStubNotificationsState();
 

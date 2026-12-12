@@ -169,6 +169,8 @@ export { PROPOSAL_REASON_MAX_LENGTH } from "./proposal-types";
  */
 export type {
   GroundworkDeletePushSubscriptionResult,
+  GroundworkDigestRecipientOutcome,
+  GroundworkDigestReport,
   GroundworkGetNotificationPreferencesResult,
   GroundworkListPushSubscriptionsResult,
   GroundworkNewPushSubscription,
@@ -177,6 +179,7 @@ export type {
   GroundworkNotifications,
   GroundworkPushSubscription,
   GroundworkSavePushSubscriptionResult,
+  GroundworkSendTestDigestResult,
   GroundworkUpdateNotificationPreferencesResult,
 } from "./notification-types";
 export {

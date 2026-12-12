@@ -204,7 +204,14 @@ export function createSupabaseData(
    * like schedules/proposals; nothing here rides the outbox.
    */
   const notifications: GroundworkData["notifications"] =
-    createSupabaseNotifications({ client, connectivity, currentUser });
+    createSupabaseNotifications({
+      client,
+      connectivity,
+      currentUser,
+      fetchFn,
+      supabaseUrl,
+      supabaseAnonKey,
+    });
 
   /**
    * The Supabase sync backend (F-035 deliverable 1): replays outbox records
