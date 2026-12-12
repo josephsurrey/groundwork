@@ -410,3 +410,80 @@ describe("daily-digest test path (mode: test — the settings screen's PM action
     ]);
   });
 });
+
+describe("daily-digest identity normalization (F-077 tester, F-025 convention)", () => {
+  // F-025: every stored identity converges to trim + lowercase — the
+  // preferences adapter writes notification_preferences rows keyed by
+  // normalizeIdentity(user.email) (supabase-notifications.ts), and nothing
+  // normalizes the email before the auth account is created. A PM whose auth
+  // email carries case or padding therefore stores the row under the
+  // normalized key while the handler used to look the row up by the RAW auth
+  // email — the row is missed, digestEnabled resolves false, and the digest
+  // silently records digest-off for a PM who opted in. These tests pin the
+  // handler to the F-025 canonical key.
+
+  function testPost(auth: string): Request {
+    return new Request("https://fn.test/daily-digest", {
+      method: "POST",
+      headers: { Authorization: auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "test" }),
+    });
+  }
+
+  it("a mixed-case auth email still finds the F-025-normalized preference row (scheduled path sends)", async () => {
+    const { admin, queries } = makeAdmin({
+      preferenceRows: [{ user_id: "pm@groundwork.test", digest_enabled: true }],
+      taskRows: BASE_TASK_ROWS,
+    });
+    admin.auth.admin.listUsers = vi.fn(async () => ({
+      data: {
+        users: [pmUser({ id: "PM@Groundwork.test", email: "PM@Groundwork.test" })],
+      },
+      error: null,
+    }));
+    const sender = captureSender();
+    const deps = makeDeps(admin, {
+      env: { SUPABASE_ADMIN_KEY: "test-only-service-role", RESEND_API_KEY: "test-only-not-a-secret" },
+      sender,
+      now: () => `${TODAY}T08:00:00.000Z`,
+    });
+    const response = await handleDailyDigestRequest(post(), deps);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { ok: boolean; report: { entries: Array<{ recipient: string; outcome: string; reason?: string }> } };
+    const prefQueries = queries.filter((q) => q.table === "notification_preferences");
+    expect(prefQueries).toHaveLength(1);
+    // The lookup key is the F-025 canonical identity, not the raw auth email.
+    expect(prefQueries[0].value).toBe("pm@groundwork.test");
+    expect(body.report.entries).toEqual([
+      { recipient: "pm@groundwork.test", outcome: "sent" },
+    ]);
+    expect(sender.seen[0].to).toBe("pm@groundwork.test");
+  });
+
+  it("a padded mixed-case auth email is normalized on the test path too (send and lookup)", async () => {
+    const { admin, queries } = makeAdmin({
+      preferenceRows: [{ user_id: "pm@groundwork.test", digest_enabled: true }],
+      taskRows: BASE_TASK_ROWS,
+    });
+    admin.auth.getUser = vi.fn(async () => ({
+      data: { user: pmUser({ id: " PM@Groundwork.test ", email: " PM@Groundwork.test " }) },
+      error: null,
+    }));
+    const sender = captureSender();
+    const deps = makeDeps(admin, {
+      env: { SUPABASE_ADMIN_KEY: "test-only-service-role", RESEND_API_KEY: "test-only-not-a-secret" },
+      sender,
+      now: () => `${TODAY}T08:00:00.000Z`,
+    });
+    const response = await handleDailyDigestRequest(testPost("Bearer pm-jwt"), deps);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { ok: boolean; report: { entries: Array<{ recipient: string; outcome: string; reason?: string }> } };
+    const prefQueries = queries.filter((q) => q.table === "notification_preferences");
+    expect(prefQueries).toHaveLength(1);
+    expect(prefQueries[0].value).toBe("pm@groundwork.test");
+    expect(body.report.entries).toEqual([
+      { recipient: "pm@groundwork.test", outcome: "sent" },
+    ]);
+    expect(sender.seen[0].to).toBe("pm@groundwork.test");
+  });
+});

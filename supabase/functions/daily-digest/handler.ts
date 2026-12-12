@@ -34,6 +34,7 @@ import {
   type DigestTaskRead,
 } from "../../../src/notify/daily-digest";
 import type { EmailSender } from "../../../src/notify/email-sender";
+import { normalizeIdentity } from "../../../src/data/task-validation";
 
 /** The sliver of a Supabase auth user the handler reads. */
 export interface DigestAuthUser {
@@ -185,7 +186,12 @@ export async function handleDailyDigestRequest(
     }
     candidates = [
       {
-        email: typeof user.email === "string" ? user.email : "",
+        // F-025: the canonical stored identity is trim + lowercase — the
+        // preferences row is keyed by the normalized form, so the lookup
+        // (readDigestEnabled) and the send's recipient must both use it.
+        email: normalizeIdentity(
+          typeof user.email === "string" ? user.email : "",
+        ),
         role: roleOf(user),
       },
     ];
@@ -222,7 +228,11 @@ export async function handleDailyDigestRequest(
     candidates = (data?.users ?? [])
       .filter(isDeliverable)
       .map((user) => ({
-        email: typeof user.email === "string" ? user.email : "",
+        // F-025 canonical identity (see the test path above): the
+        // preferences row is keyed by normalizeIdentity(email).
+        email: normalizeIdentity(
+          typeof user.email === "string" ? user.email : "",
+        ),
         role: roleOf(user),
       }));
   }
